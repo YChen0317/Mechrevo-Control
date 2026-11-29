@@ -8,8 +8,8 @@
 
 | 组件 | 当前版本 | 状态与核心结果 |
 |---|---|---|
-| **Windows 服务后端** | `0.3.1` | 在 Dove4 Rev05（Core Ultra 7 256V）实机验证通过：普通权限管道 `Mechrevo.Control.v1` 可读档位/供电/电量/RAPL `packageW`/`cpuMHz`，支持 `balanced` ↔ `performance` 双向切档与恢复、固件热键流（`0x20`–`0x22`、`0x30`–`0x31`、`0x41`–`0x42`、`0x50`–`0x51`、`0xA1`–`0xA2`）及睡眠唤醒 `deviceGeneration` 重采样。实机专用工作集 `13.79 MB`。 |
-| **WPF 桌面前端** | `0.4.0` | 全新简体中文 WPF + 托盘 + 穿透 OSD + 独立 `--demo` 演示模式，.NET Framework 4.8 单文件编译（SHA-256 `1B1ED94F372315D07DB1B81F93E2DC11271239F16D1E12754DA070708035492E`）。<br>• **模拟验证**：`frontend/Test.ps1` **70 / 70 全部通过**。<br>• **Codex 审查**：已通过 `codex exec` 独立审计并修复 6 项协议与并发边界问题。<br>• **实机客户端验收**：`frontend/Test.ps1 -LiveVerify` 通过，连接 `0.3.1` 服务（`Rev=26414 -> 26418`），完成 `performance -> balanced -> performance` 双向切换与恢复。<br>• **常驻资源**：经 `RenderMode.SoftwareOnly` 等减重后，打开主窗口专用工作集 `31.81 MB`，托盘启动（`--minimized`）仅 `8.82 MB`（双进程常驻合计约 `22.61 MB`）。 |
+| **Windows 服务后端** | `0.3.1`（实机在线）<br>`0.4.0`（待升级验收） | • `0.3.1`：已通过 Dove4 Rev05 全量实机验收，专用工作集 `13.79 MB`。<br>• `0.4.0`（[Mechrevo-0.4.0.zip](../backend/dist/Mechrevo-0.4.0.zip)，SHA-256 `E486581DA754E760ED2226A3BAB23E05240B2B63AB328E14B2B929A8616A437F`）：已完成 `contracts/v1.json` 扩展及双风扇/EC/ACPI/VBUS/充放电功率/CPU%/智能选档/日用流畅实现，零警告编译通过，[Test.ps1](../backend/Test.ps1) **53 / 53** 通过；已打包至 `app\backend-tools\` 待提权 `Update.cmd` 升级实测。 |
+| **WPF 桌面前端** | `0.5.0` | 全新 3 标签页简体中文 WPF + 托盘 + 会话级 OSD + 独立 `--demo`（[MechrevoControl-Frontend-0.5.0.zip](../frontend/dist/MechrevoControl-Frontend-0.5.0.zip)，SHA-256 `E9D58544D8F7DB08465FE00B67A7AC18F4D50B0544ABCEDF30FD2EDEFB8EFA03`）。<br>• **模拟验证**：`frontend/Test.ps1` **93 / 93 全部通过**。<br>• **实机验证**：连接 `0.3.1` 向下兼容回归通过（`performance -> balanced -> performance`）；`SessionHardware` 实测 `2880x1800 @ 120 Hz`（`60, 120`）、CoreAudio 麦克风静音状态、`Win32_PnPEntity` 摄像头与 Wi-Fi 状态正常读回。<br>• **常驻资源**：开窗专用工作集 `33.64 MB`，托盘启动（`--minimized`）仅 `9.20 MB`。 |
 | **引用双烤功耗基线** | [switch-validation.md](../backend/switch-validation.md) / [dove4-mode-measurements.md](research/dove4-mode-measurements.md) | 同机 CPU+GPU 双烤末段稳态 `packageW`：插电平衡约 `17.09 W`（~1.3 GHz）、插电性能约 `29.91 W`（~1.95–2.0 GHz）；离电平衡约 `16.80 W`、离电性能约 `30.17 W`。 |
 
 ---

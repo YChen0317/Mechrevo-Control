@@ -11,6 +11,7 @@
   - `frontend/src/RevisionTracker.cs`：状态与热键独立修订号、`instanceId`、`deviceGeneration` 与断线跳号校验
   - `frontend/src/Formatting.cs`：简体中文文案、错误解释与 OSD 事件映射
   - `frontend/src/NamedPipeDeviceClient.cs`：实机命名管道客户端（RPC、状态订阅、热键独立订阅、断线旧快照保留与重连刷新）
+  - `frontend/src/SessionHardware.cs`：普通用户会话侧硬件适配器（60/120 Hz 显示刷新率、CoreAudio 麦克风静音状态、PnP 摄像头与无线只读状态）
   - `frontend/src/DemoDeviceClient.cs`：独立演示客户端（明确标注「演示数据」）
   - `frontend/src/MainWindow.cs`、`TrayManager.cs`、`OsdWindow.cs`、`Theme.cs`、`App.cs`：简体中文主窗口、托盘与可开关穿透 OSD
   - `frontend/Build.ps1` / `frontend/Test.ps1`：构建打包与自动化测试脚本
@@ -20,7 +21,7 @@
 ### 方式 A：直接运行发布包（推荐）
 
 1. 确保目标机已安装并运行 `0.3.1` 后端服务（若未安装，请先解压 `backend/dist/Mechrevo-0.3.1.zip`，右键 `Install.cmd` 以管理员身份运行；可用 `MechrevoCheck.exe` 核对）。
-2. 解压 `frontend/dist/MechrevoControl-Frontend-0.4.0.zip` 到任意文件夹。
+2. 解压 `frontend/dist/MechrevoControl-Frontend-0.5.0.zip` 到任意文件夹。
 3. **实机模式**：直接双击 **`MechrevoControl.exe`**（普通用户权限即可）。
 4. **演示模式**：直接双击 **`Start-Demo.cmd`**（等价于 `MechrevoControl.exe --demo`，无需本机服务）。
 
@@ -32,7 +33,7 @@
 powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 ```
 
-编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.4.0.zip`。
+编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.5.0.zip`。
 
 ### 权限说明
 
@@ -44,7 +45,7 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 - **切档**：提供「平衡」「性能」两档；点击后显示请求等待状态，单次请求不自动重试，等待固件读回确认后再更新界面；若发生 `ReadbackMismatch` / `Timeout` / 断线则保留或刷新固件实际值并提示原因。
 - **断线与重连**：状态订阅断线时保留最后一次确认的快照并显示黄色「旧快照」横幅，禁用写入；重连后自动重新拉取 `getCapabilities` 与 `getSnapshot` 并恢复最新状态。
 - **未知值与零值**：`null` 显示「不可用」或「未知」，合法 `0` 显示 `0%`、`0.0 W`、`0 MHz`、`未充电`。
-- **托盘与 OSD**：关闭主窗口后保留托盘与后台状态/热键订阅；托盘菜单可打开主窗口、查看当前档位、切换档位、开关本应用 OSD 及退出。实机默认关闭本应用 OSD，需要验证触摸板/键盘背光提示时可手动打开（建议同时在原厂控制中心关闭原厂 OSD 以避免重复弹窗）。麦克风静音键与刷新率切换键在 `state: null` 时提示「已收到按键，状态未知」。
+- **托盘与 OSD**：关闭主窗口后保留托盘与后台状态/热键订阅；托盘菜单可打开主窗口、查看当前档位、切换档位、开关本应用 OSD 及退出。实机默认关闭本应用 OSD，需要验证触摸板/键盘背光提示时可手动打开（建议同时在原厂控制中心关闭原厂 OSD 以避免重复弹窗）。麦克风静音键与刷新率切换键在 `state: null` 时延迟读取当前会话实态；读取失败时显示「已收到按键，状态未知」。
 
 ## 自动化测试
 
@@ -62,6 +63,6 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.4.0.zip` SHA-256：`1B1ED94F372315D07DB1B81F93E2DC11271239F16D1E12754DA070708035492E`
+- `frontend/dist/MechrevoControl-Frontend-0.5.0.zip` SHA-256：`E9D58544D8F7DB08465FE00B67A7AC18F4D50B0544ABCEDF30FD2EDEFB8EFA03`
 
-
+前端 0.5.0 支持 0.4.0 后端的智能选档、日用流畅与扩展传感器；连接 0.3.1 时这些能力显示不可用。会话刷新率和麦克风控制仅在用户点击时写入。

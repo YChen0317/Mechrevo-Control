@@ -30,7 +30,7 @@ namespace MechrevoControl.Frontend
             var caps = BuildCapabilities(modeWritable: true, modeReason: null, readable: true);
             var snap = new DeviceSnapshot
             {
-                ServiceVersion = "0.3.1-demo",
+                ServiceVersion = "0.4.0-demo",
                 InstanceId = _instanceId,
                 DeviceGeneration = 1,
                 Revision = _revision,
@@ -43,7 +43,7 @@ namespace MechrevoControl.Frontend
                 BatteryPercent = 82,
                 Charging = false,
                 PackageW = 6.4,
-                CpuMHz = 2100
+                CpuMHz = 2100, CpuPercent = 12.5, BatteryRateW = 0, Fan1Raw = 0, Fan2Raw = 0, EcTempRaw = 42, AcpiTempC = 42.5, TypeCVbusRaw = 0, Policy = "manual", SmartOnBattery = false, DailySmooth = false
             };
 
             return new DeviceClientState
@@ -105,6 +105,9 @@ namespace MechrevoControl.Frontend
                 Writable = false,
                 Reason = null
             };
+            foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw", "policy", "dailySmooth" }) caps.All[key] = new FeatureCapability { Readable = readable, Writable = readable && modeWritable && (key == "policy" || key == "dailySmooth") };
+            caps.Policy = caps.Get("policy"); caps.DailySmooth = caps.Get("dailySmooth");
+            caps.CpuPercent = caps.Get("cpuPercent"); caps.BatteryRateW = caps.Get("batteryRateW"); caps.Fan1Raw = caps.Get("fan1Raw"); caps.Fan2Raw = caps.Get("fan2Raw"); caps.EcTempRaw = caps.Get("ecTempRaw"); caps.AcpiTempC = caps.Get("acpiTempC"); caps.TypeCVbusRaw = caps.Get("typeCVbusRaw");
             caps.Mode = caps.Get("mode");
             caps.Ac = caps.Get("ac");
             caps.BatteryPercent = caps.Get("batteryPercent");
@@ -176,6 +179,31 @@ namespace MechrevoControl.Frontend
                     _state.StaleReason = null;
                 }
                 RaiseStateChangedLocked();
+            }
+        }
+
+        public Task<PolicySwitchResult> SetPerformancePolicyAsync(string policy, bool smartOnBattery, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested(); lock (_gate) {
+                if (policy != "manual" && policy != "smart") return Task.FromResult(new PolicySwitchResult { ErrorCode = "InvalidRequest" });
+                if (_state.Phase != ConnectionPhase.Connected || _state.Capabilities.Policy == null || !_state.Capabilities.Policy.Writable) return Task.FromResult(new PolicySwitchResult { ErrorCode = "CapabilityUnavailable", ErrorMessage = "需 0.4.0 及以上后端服务" });
+                _state.Snapshot.Policy = policy; _state.Snapshot.SmartOnBattery = smartOnBattery; _state.Snapshot.DailySmooth = false; RaiseStateChangedLocked();
+                return Task.FromResult(new PolicySwitchResult { Success = true, Policy = policy, SmartOnBattery = smartOnBattery, Mode = _state.Snapshot.Mode });
+            }
+        }
+        public Task<DailySmoothResult> SetDailySmoothAsync(bool enabled, CancellationToken ct)
+        {
+            ct.ThrowIfCancellationRequested(); lock (_gate) {
+                if (_state.Phase != ConnectionPhase.Connected || _state.Capabilities.DailySmooth == null || !_state.Capabilities.DailySmooth.Writable) return Task.FromResult(new DailySmoothResult { ErrorCode = "CapabilityUnavailable", ErrorMessage = "需 0.4.0 及以上后端服务" });
+                _state.Snapshot.DailySmooth = enabled; if (enabled) _state.Snapshot.Policy = "manual"; RaiseStateChangedLocked(); return Task.FromResult(new DailySmoothResult { Success = true, DailySmooth = enabled });
+            }
+        }
+        public void SimulateLegacy()
+        {
+            lock (_gate) {
+                _state.Snapshot.ServiceVersion = "0.3.1-demo"; _state.Snapshot.CpuPercent = null; _state.Snapshot.BatteryRateW = null; _state.Snapshot.Fan1Raw = null; _state.Snapshot.Fan2Raw = null; _state.Snapshot.EcTempRaw = null; _state.Snapshot.AcpiTempC = null; _state.Snapshot.TypeCVbusRaw = null; _state.Snapshot.Policy = null; _state.Snapshot.SmartOnBattery = null; _state.Snapshot.DailySmooth = null;
+                foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw", "policy", "dailySmooth" }) _state.Capabilities.All.Remove(key);
+                _state.Capabilities = _state.Capabilities.Clone(); RaiseStateChangedLocked();
             }
         }
 
@@ -291,6 +319,8 @@ namespace MechrevoControl.Frontend
                 {
                     _state.Snapshot = BuildInitialState().Snapshot;
                 }
+                _state.Snapshot.ServiceVersion = "0.4.0-demo";
+                _state.Snapshot.CpuPercent = 12.5; _state.Snapshot.BatteryRateW = 0; _state.Snapshot.Fan1Raw = 0; _state.Snapshot.Fan2Raw = 0; _state.Snapshot.EcTempRaw = 42; _state.Snapshot.AcpiTempC = 42.5; _state.Snapshot.TypeCVbusRaw = 0; _state.Snapshot.Policy = "manual"; _state.Snapshot.SmartOnBattery = false; _state.Snapshot.DailySmooth = false;
                 _state.Snapshot.Model = "WUJIE Series (演示数据)";
                 if (string.IsNullOrEmpty(_state.Snapshot.Mode))
                 {
@@ -378,7 +408,7 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(false, "Reading unavailable", false);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.3.1-demo",
+                    ServiceVersion = "0.4.0-demo",
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,
@@ -408,7 +438,7 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(true, null, true);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.3.1-demo",
+                    ServiceVersion = "0.4.0-demo",
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,

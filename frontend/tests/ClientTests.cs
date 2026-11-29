@@ -52,12 +52,33 @@ internal static class ClientTests
         }
 
         RunProtocolAndFormattingTests();
+        RunSprintBTests();
         RunRevisionTrackerTests();
         RunDemoClientTests();
         RunMockPipeIntegrationTests();
 
         Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
         return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunSprintBTests()
+    {
+        var data = new Dictionary<string, object>();
+        foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw" }) data[key] = 0;
+        data["policy"] = "smart"; data["smartOnBattery"] = false; data["dailySmooth"] = false;
+        DeviceSnapshot s = IpcProtocol.ParseSnapshot(data);
+        AssertTrue(s.CpuPercent == 0 && s.BatteryRateW == 0 && s.Fan1Raw == 0 && s.Fan2Raw == 0 && s.EcTempRaw == 0 && s.AcpiTempC == 0 && s.TypeCVbusRaw == 0, "New zero readings survive parsing");
+        AssertTrue(s.Policy == "smart" && s.SmartOnBattery == false && s.DailySmooth == false, "Policy and false values survive parsing");
+        DeviceSnapshot old = IpcProtocol.ParseSnapshot(new Dictionary<string, object>());
+        AssertTrue(!old.CpuPercent.HasValue && !old.BatteryRateW.HasValue && !old.Fan1Raw.HasValue && !old.Fan2Raw.HasValue && !old.EcTempRaw.HasValue && !old.AcpiTempC.HasValue && !old.TypeCVbusRaw.HasValue && old.Policy == null && !old.SmartOnBattery.HasValue && !old.DailySmooth.HasValue, "Legacy snapshot missing new fields is null");
+        DeviceCapabilities oldCaps = IpcProtocol.ParseCapabilities(new Dictionary<string, object>());
+        AssertTrue(oldCaps.Policy == null && oldCaps.DailySmooth == null && oldCaps.CpuPercent == null, "Legacy capabilities are null");
+        var caps = new Dictionary<string, object>(); foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw", "policy", "dailySmooth" }) caps[key] = new Dictionary<string, object> { { "readable", true }, { "writable", false } };
+        DeviceCapabilities parsed = IpcProtocol.ParseCapabilities(caps).Clone(); AssertTrue(parsed.Policy.Readable && parsed.DailySmooth.Readable && parsed.CpuPercent.Readable && parsed.TypeCVbusRaw.Readable, "New capabilities parse and clone");
+        AssertEqual("0.0%", Formatting.FormatCpuPercent(0), "CPU zero formatted"); AssertEqual("0.0 W 空闲", Formatting.FormatBatteryRateW(0), "Battery zero formatted"); AssertEqual("+18.5 W 充电", Formatting.FormatBatteryRateW(18.5), "Battery charging formatted"); AssertEqual("-14.2 W 放电", Formatting.FormatBatteryRateW(-14.2), "Battery discharging formatted"); AssertEqual("0 (原始值)", Formatting.FormatFanRaw(0), "Fan zero formatted"); AssertEqual("不可用", Formatting.FormatAcpiTempC(null), "Missing temperature formatted");
+        string request = IpcProtocol.SerializeRequestWithParams("x", "setPerformancePolicy", new Dictionary<string, object> { { "policy", "smart" }, { "smartOnBattery", false } }); AssertTrue(request.Contains("\"smartOnBattery\":false") && request.EndsWith("\n"), "Policy request serializes parameters");
+        try { SessionHardware.ReadDisplayRefreshInfo(); SessionHardware.ReadMicMuted(); SessionHardware.ReadCameraConnected(); AssertTrue(true, "Session hardware reads do not throw"); } catch { AssertTrue(false, "Session hardware reads do not throw"); }
+        using (var demo = new DemoDeviceClient()) { AssertTrue(demo.SetPerformancePolicyAsync("smart", false, CancellationToken.None).Result.Success, "Demo smart policy"); AssertTrue(demo.SetDailySmoothAsync(true, CancellationToken.None).Result.Success, "Demo daily smooth"); demo.SimulateLegacy(); AssertTrue(demo.GetState().Capabilities.Policy == null && !demo.SetDailySmoothAsync(true, CancellationToken.None).Result.Success, "Demo legacy gates new controls"); }
     }
 
     private static void RunProtocolAndFormattingTests()
@@ -131,6 +152,9 @@ internal static class ClientTests
         AssertTrue(!tracker.AcceptHotkey("inst-1", 1), "Duplicate hotkey rev dropped");
         AssertTrue(tracker.AcceptHotkeyHeartbeat("inst-1", 2), "Hotkey heartbeat accepted");
         AssertTrue(tracker.AcceptHotkey("inst-1", 2), "Hotkey rev 2 after heartbeat with same rev 2 accepted");
+        bool gap;
+        AssertTrue(tracker.AcceptHotkey("inst-1", 4, out gap) && gap, "Hotkey revision gap detected");
+        AssertTrue(tracker.AcceptHotkey("inst-1", 5, out gap) && !gap, "Consecutive hotkey has no gap");
         AssertTrue(tracker.AcceptHotkey("inst-2", 1), "New instanceId hotkey rev 1 accepted");
     }
 
@@ -218,6 +242,11 @@ internal static class ClientTests
                 bool hotkeyRecovered = WaitUntil(() => client.GetState().HotkeyStreamAvailable, 4000);
                 AssertTrue(hotkeyRecovered, "Hotkey stream reconnects cleanly");
 
+                AssertTrue(client.SetPerformancePolicyAsync("smart", true, CancellationToken.None).GetAwaiter().GetResult().Success, "Pipe policy write response");
+                AssertTrue(client.SetDailySmoothAsync(true, CancellationToken.None).GetAwaiter().GetResult().Success, "Pipe daily smooth write response");
+                mock.NextWriteErrorCode = "InvalidRequest"; AssertEqual("InvalidRequest", client.SetPerformancePolicyAsync("manual", false, CancellationToken.None).GetAwaiter().GetResult().ErrorCode, "Legacy policy InvalidRequest");
+                mock.NextWriteErrorCode = "CapabilityUnavailable"; AssertEqual("CapabilityUnavailable", client.SetDailySmoothAsync(true, CancellationToken.None).GetAwaiter().GetResult().ErrorCode, "Legacy daily smooth CapabilityUnavailable");
+
                 // Error paths: ReadbackMismatch, CapabilityUnavailable, Busy
                 mock.NextWriteErrorCode = "ReadbackMismatch";
                 ModeSwitchResult swMismatch = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
@@ -231,6 +260,10 @@ internal static class ClientTests
                 mock.NextWriteErrorCode = "Busy";
                 ModeSwitchResult swBusy = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
                 AssertTrue(!swBusy.Success && swBusy.ErrorCode == "Busy", "Client reports Busy");
+
+                mock.NextWriteErrorCode = "Timeout";
+                ModeSwitchResult swTimeout = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!swTimeout.Success && swTimeout.ErrorCode == "Timeout" && swTimeout.OutcomeUnknown, "Server timeout reports unknown outcome");
 
                 // Disconnect during in-flight write: verify OutcomeUnknown and NO automatic write retry
                 mock.DropNextWriteConnection = true;
@@ -576,6 +609,13 @@ internal static class ClientTests
                                 writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { mode = _mode } }));
                                 BroadcastSnapshot();
                             }
+                        }
+                        else if (method == "setPerformancePolicy" || method == "setDailySmooth")
+                        {
+                            string err = NextWriteErrorCode; NextWriteErrorCode = null;
+                            if (err != null) writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, error = new { code = err, message = err } }));
+                            else if (method == "setPerformancePolicy") writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { policy = req["policy"], smartOnBattery = req["smartOnBattery"], mode = _mode } }));
+                            else writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { dailySmooth = req["enabled"] } }));
                         }
                         else if (method == "subscribeStatus")
                         {

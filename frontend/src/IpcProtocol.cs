@@ -33,6 +33,13 @@ namespace MechrevoControl.Frontend
 
         public static string SerializeRequest(string requestId, string method, string mode)
         {
+            var extra = new Dictionary<string, object>();
+            if (mode != null) extra["mode"] = mode;
+            return SerializeRequestWithParams(requestId, method, extra);
+        }
+
+        public static string SerializeRequestWithParams(string requestId, string method, Dictionary<string, object> extraParams)
+        {
             if (string.IsNullOrEmpty(requestId) || requestId.Length > 128)
             {
                 throw new ArgumentException("requestId must be 1..128 characters.", "requestId");
@@ -46,9 +53,13 @@ namespace MechrevoControl.Frontend
             payload["v"] = ProtocolVersion;
             payload["requestId"] = requestId;
             payload["method"] = method;
-            if (mode != null)
+            if (extraParams != null)
             {
-                payload["mode"] = mode;
+                foreach (var entry in extraParams)
+                {
+                    if (payload.ContainsKey(entry.Key)) throw new ArgumentException("Reserved request field");
+                    payload[entry.Key] = entry.Value;
+                }
             }
 
             string json = new JavaScriptSerializer().Serialize(payload) + "\n";
@@ -198,7 +209,17 @@ namespace MechrevoControl.Frontend
                 BatteryPercent = ToNullableDouble(GetValue(dict, "batteryPercent")),
                 Charging = ToNullableBool(GetValue(dict, "charging")),
                 PackageW = ToNullableDouble(GetValue(dict, "packageW")),
-                CpuMHz = ToNullableDouble(GetValue(dict, "cpuMHz"))
+                CpuMHz = ToNullableDouble(GetValue(dict, "cpuMHz")),
+                CpuPercent = ToNullableDouble(GetValue(dict, "cpuPercent")),
+                BatteryRateW = ToNullableDouble(GetValue(dict, "batteryRateW")),
+                Fan1Raw = ToNullableInt(GetValue(dict, "fan1Raw")),
+                Fan2Raw = ToNullableInt(GetValue(dict, "fan2Raw")),
+                EcTempRaw = ToNullableInt(GetValue(dict, "ecTempRaw")),
+                AcpiTempC = ToNullableDouble(GetValue(dict, "acpiTempC")),
+                TypeCVbusRaw = ToNullableInt(GetValue(dict, "typeCVbusRaw")),
+                Policy = ToStringOrNull(GetValue(dict, "policy")),
+                SmartOnBattery = ToNullableBool(GetValue(dict, "smartOnBattery")),
+                DailySmooth = ToNullableBool(GetValue(dict, "dailySmooth"))
             };
         }
 
@@ -262,6 +283,16 @@ namespace MechrevoControl.Frontend
             caps.PackageW = caps.Get("packageW");
             caps.CpuMHz = caps.Get("cpuMHz");
             caps.Hotkeys = caps.Get("hotkeys");
+            caps.CpuPercent = caps.Get("cpuPercent");
+            caps.BatteryRateW = caps.Get("batteryRateW");
+            caps.Fan1Raw = caps.Get("fan1Raw");
+            caps.Fan2Raw = caps.Get("fan2Raw");
+            caps.EcTempRaw = caps.Get("ecTempRaw");
+            caps.AcpiTempC = caps.Get("acpiTempC");
+            caps.TypeCVbusRaw = caps.Get("typeCVbusRaw");
+            caps.Policy = caps.Get("policy");
+            caps.DailySmooth = caps.Get("dailySmooth");
+
             return caps;
         }
 

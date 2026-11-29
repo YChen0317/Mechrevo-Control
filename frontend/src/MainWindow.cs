@@ -28,6 +28,15 @@ namespace MechrevoControl.Frontend
         private DateTime _lastSparklineTimeUtc = DateTime.MinValue;
         private string _lastCapsFingerprint;
 
+        private TextBlock _extraTelemetry, _sensorText, _policyStatus, _sessionStatus;
+        private Button _smartButton, _dailyButton;
+        private CheckBox _batteryOption;
+        private WrapPanel _refreshRates;
+        private SessionHardwareSnapshot _session;
+        private bool _extensionBusy;
+        private string _extensionFeedback;
+        private bool _batteryInitialized;
+
         // Header & banners
         private TextBlock _deviceModelText;
         private Border _demoBadge;
@@ -182,19 +191,54 @@ namespace MechrevoControl.Frontend
             var stack = new StackPanel();
             stack.Children.Add(BuildHeader());
             stack.Children.Add(BuildBanners());
-            stack.Children.Add(BuildModeCard());
-            stack.Children.Add(BuildTelemetryGrid());
-            stack.Children.Add(BuildHotkeyCard());
-            stack.Children.Add(BuildCapabilitiesCard());
-
-            if (isDemo)
-            {
-                stack.Children.Add(BuildDemoPanel());
-            }
+            var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+            var console = new StackPanel(); var sensors = new StackPanel(); var diagnostics = new StackPanel();
+            console.Children.Add(BuildModeCard()); console.Children.Add(BuildPolicyCard()); console.Children.Add(BuildTelemetryGrid()); console.Children.Add(BuildExtraTelemetry()); console.Children.Add(BuildSessionCard());
+            sensors.Children.Add(BuildSensorsCard()); sensors.Children.Add(BuildHotkeyCard());
+            diagnostics.Children.Add(BuildCapabilitiesCard()); if (isDemo) diagnostics.Children.Add(BuildDemoPanel());
+            StackPanel[] pages = new StackPanel[] { console, sensors, diagnostics };
+            string[] labels = new string[] { "控制台", "设备与传感器", "能力与诊断" };
+            for (int i = 0; i < pages.Length; i++) { int index = i; Button button = CreateSecondaryButton(labels[i]); button.Margin = new Thickness(0, 0, 6, 0); button.Click += delegate { for (int j = 0; j < pages.Length; j++) pages[j].Visibility = j == index ? Visibility.Visible : Visibility.Collapsed; }; tabs.Children.Add(button); pages[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed; }
+            stack.Children.Add(tabs); foreach (StackPanel page in pages) stack.Children.Add(page);
 
             rootScroll.Content = stack;
             return rootScroll;
         }
+
+        private bool _isClosing;
+        private bool CanUpdateWindow { get { return !_isClosing && IsLoaded; } }
+
+        private UIElement BuildPolicyCard()
+        {
+            Border card = CreateCard(); var panel = new StackPanel();
+            panel.Children.Add(new TextBlock { Text = "策略与固件实态", FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Theme.TextPrimary });
+            _policyStatus = new TextBlock { Foreground = Theme.TextSecondary, Margin = new Thickness(0, 6, 0, 6), TextWrapping = TextWrapping.Wrap }; panel.Children.Add(_policyStatus);
+            _batteryOption = new CheckBox { Content = "离电允许自动升档", Foreground = Theme.TextPrimary, Margin = new Thickness(0, 4, 0, 8) }; panel.Children.Add(_batteryOption);
+            var row = new WrapPanel(); _smartButton = CreateSecondaryButton("切换智能选档"); _dailyButton = CreateSecondaryButton("切换日用流畅");
+            _smartButton.Click += async delegate { DeviceSnapshot snap = _client.GetState().Snapshot; bool battery = _batteryOption.IsChecked == true; _extensionFeedback = null; _extensionBusy = true; UpdateUi(_client.GetState()); try { PolicySwitchResult result = await _client.SetPerformancePolicyAsync(snap != null && snap.Policy == "smart" ? "manual" : "smart", battery, CancellationToken.None); if (CanUpdateWindow && !result.Success) _extensionFeedback = result.ErrorMessage ?? result.ErrorCode; } catch (OperationCanceledException) { } finally { _extensionBusy = false; if (CanUpdateWindow) UpdateUi(_client.GetState()); } };
+            _dailyButton.Click += async delegate { DeviceSnapshot snap = _client.GetState().Snapshot; _extensionFeedback = null; _extensionBusy = true; UpdateUi(_client.GetState()); try { DailySmoothResult result = await _client.SetDailySmoothAsync(!(snap != null && snap.DailySmooth == true), CancellationToken.None); if (CanUpdateWindow && !result.Success) _extensionFeedback = result.ErrorMessage ?? result.ErrorCode; } catch (OperationCanceledException) { } finally { _extensionBusy = false; if (CanUpdateWindow) UpdateUi(_client.GetState()); } };
+            row.Children.Add(_smartButton); row.Children.Add(_dailyButton); panel.Children.Add(row); card.Child = panel; return card;
+        }
+        private UIElement BuildExtraTelemetry() { Border card = CreateCard(); _extraTelemetry = new TextBlock { Foreground = Theme.TextPrimary, TextWrapping = TextWrapping.Wrap }; card.Child = _extraTelemetry; return card; }
+        private UIElement BuildSensorsCard() { Border card = CreateCard(); _sensorText = new TextBlock { Foreground = Theme.TextPrimary, TextWrapping = TextWrapping.Wrap, LineHeight = 25 }; card.Child = _sensorText; return card; }
+        private UIElement BuildSessionCard()
+        {
+            Border card = CreateCard(); var panel = new StackPanel(); panel.Children.Add(new TextBlock { Text = "会话快捷控制", FontWeight = FontWeights.Bold, Foreground = Theme.TextPrimary });
+            _sessionStatus = new TextBlock { Text = "读取中…", Foreground = Theme.TextSecondary, Margin = new Thickness(0, 6, 0, 6) }; panel.Children.Add(_sessionStatus);
+            _refreshRates = new WrapPanel(); panel.Children.Add(_refreshRates);
+            Button mic = CreateSecondaryButton("切换麦克风静音"); mic.IsEnabled = !_client.GetState().IsDemo; mic.Click += async delegate { try { bool? before = await Task.Run(() => SessionHardware.ReadMicMuted()); if (!CanUpdateWindow) return; if (before.HasValue) await Task.Run(() => SessionHardware.SetMicMuted(!before.Value)); if (CanUpdateWindow) await RefreshSessionAsync(); } catch (OperationCanceledException) { } }; panel.Children.Add(mic);
+            Button refresh = CreateSecondaryButton("刷新会话状态"); refresh.Click += async delegate { try { await RefreshSessionAsync(); } catch (OperationCanceledException) { } }; panel.Children.Add(refresh); card.Child = panel; Loaded += async delegate { try { await RefreshSessionAsync(); } catch (OperationCanceledException) { } }; return card;
+        }
+        private async Task RefreshSessionAsync()
+        {
+            SessionHardwareSnapshot session = await Task.Run(() => SessionHardware.ReadSnapshot());
+            if (!CanUpdateWindow) return;
+            _session = session;
+            _sessionStatus.Text = "刷新率：" + (_session.RefreshHz.HasValue ? _session.RefreshHz.Value.ToString() + " Hz" : "不可用") + " · 麦克风：" + (_session.MicMuted.HasValue ? (_session.MicMuted.Value ? "已静音" : "已开启") : "未知");
+            _refreshRates.Children.Clear(); foreach (int hz in _session.SupportedRefreshHz) { int target = hz; Button b = CreateSecondaryButton(hz.ToString() + " Hz"); b.IsEnabled = !_client.GetState().IsDemo && hz != _session.RefreshHz; b.Click += async delegate { try { RefreshRateResult result = await Task.Run(() => SessionHardware.SetRefreshRate(target)); if (!CanUpdateWindow) return; await RefreshSessionAsync(); if (CanUpdateWindow && !result.Ok) _sessionStatus.Text += " · " + result.Error; } catch (OperationCanceledException) { } }; _refreshRates.Children.Add(b); }
+            UpdateUi(_client.GetState());
+        }
+        private static string SessionBool(bool? value) { return value.HasValue ? (value.Value ? "是" : "否") : "未知"; }
 
         private UIElement BuildHeader()
         {
@@ -288,9 +332,10 @@ namespace MechrevoControl.Frontend
                 {
                     await _client.RefreshNowAsync(CancellationToken.None);
                 }
+                catch (OperationCanceledException) { }
                 finally
                 {
-                    _refreshBtn.IsEnabled = true;
+                    if (CanUpdateWindow) _refreshBtn.IsEnabled = true;
                 }
             };
 
@@ -665,11 +710,12 @@ namespace MechrevoControl.Frontend
 
             _liveCapsPanel = new WrapPanel { Margin = new Thickness(0, 0, 0, 8) };
             _futureCapsPanel = new WrapPanel();
+            stack.Children.Add(new TextBlock { Text = "会话能力：刷新率、麦克风、摄像头、Wi-Fi、蓝牙（读取结果见控制台与传感器）", Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) });
 
             stack.Children.Add(_liveCapsPanel);
             stack.Children.Add(new TextBlock
             {
-                Text = "后续规划功能（按后端能力逐步接入）",
+                Text = "扩展能力",
                 FontSize = 11.5,
                 Foreground = Theme.TextMuted,
                 Margin = new Thickness(0, 2, 0, 6)
@@ -744,6 +790,9 @@ namespace MechrevoControl.Frontend
                 if (demoClient != null) demoClient.SetScenarioZeroValues();
             }));
 
+            stateRow.Children.Add(CreateDemoButton("智能选档演示", async delegate { if (demoClient != null) { demoClient.SetScenarioNormal(false); await demoClient.SetPerformancePolicyAsync("smart", false, CancellationToken.None); } }));
+            stateRow.Children.Add(CreateDemoButton("日用流畅演示", async delegate { if (demoClient != null) { demoClient.SetScenarioNormal(false); await demoClient.SetDailySmoothAsync(true, CancellationToken.None); } }));
+            stateRow.Children.Add(CreateDemoButton("模拟 0.3.1 旧版后端", delegate { if (demoClient != null) demoClient.SimulateLegacy(); }));
             var osdRow = new WrapPanel();
             osdRow.Children.Add(CreateDemoButton("OSD：触摸板关", delegate { TriggerDemoHotkey(demoClient, "touchpad", "off", 0x30); }));
             osdRow.Children.Add(CreateDemoButton("OSD：触摸板开", delegate { TriggerDemoHotkey(demoClient, "touchpad", "on", 0x31); }));
@@ -787,6 +836,7 @@ namespace MechrevoControl.Frontend
             try
             {
                 ModeSwitchResult result = await _client.SetPerformanceModeAsync(targetMode, CancellationToken.None);
+                if (!CanUpdateWindow) return;
                 if (result.Success)
                 {
                     _modeFeedbackText.Foreground = Theme.AccentSuccess;
@@ -798,15 +848,17 @@ namespace MechrevoControl.Frontend
                     _modeFeedbackText.Text = result.ErrorMessage ?? "切档失败，已保持固件实际档位。";
                 }
             }
+            catch (OperationCanceledException) { }
             catch (Exception ex)
             {
+                if (!CanUpdateWindow) return;
                 _modeFeedbackText.Foreground = Theme.AccentDanger;
                 _modeFeedbackText.Text = "切档异常：" + ex.GetBaseException().Message;
             }
             finally
             {
                 _isSwitchingMode = false;
-                UpdateUi(_client.GetState());
+                if (CanUpdateWindow) UpdateUi(_client.GetState());
             }
         }
 
@@ -930,6 +982,15 @@ namespace MechrevoControl.Frontend
                 _hotkeyStreamText.Foreground = Theme.TextSecondary;
             }
 
+            DeviceSnapshot extraSnap = state.Snapshot;
+            _extraTelemetry.Text = "CPU 占用：" + Formatting.FormatCpuPercent(extraSnap != null ? extraSnap.CpuPercent : null) + "    充放电功率：" + Formatting.FormatBatteryRateW(extraSnap != null ? extraSnap.BatteryRateW : null);
+            _sensorText.Text = "固件与系统传感（原始值，单位待标定）\n风扇 1：" + Formatting.FormatFanRaw(extraSnap != null ? extraSnap.Fan1Raw : null) + "   风扇 2：" + Formatting.FormatFanRaw(extraSnap != null ? extraSnap.Fan2Raw : null) + "\nEC TSR4：" + Formatting.FormatEcTempRaw(extraSnap != null ? extraSnap.EcTempRaw : null) + "   ACPI TZ00：" + Formatting.FormatAcpiTempC(extraSnap != null ? extraSnap.AcpiTempC : null) + "\nType-C VBUS：" + Formatting.FormatTypeCVbusRaw(extraSnap != null ? extraSnap.TypeCVbusRaw : null) + "\n摄像头连接：" + SessionBool(_session != null ? _session.CameraConnected : null) + "   Wi-Fi 连接：" + SessionBool(_session != null ? _session.WifiConnected : null) + "   蓝牙存在：" + SessionBool(_session != null ? _session.BluetoothPresent : null) + "\nIPC v1 · 实例：" + (extraSnap != null ? extraSnap.InstanceId : "未知");
+            FeatureCapability policyCap = state.Capabilities != null ? state.Capabilities.Policy : null; FeatureCapability dailyCap = state.Capabilities != null ? state.Capabilities.DailySmooth : null;
+            _smartButton.IsEnabled = !_extensionBusy && state.Phase == ConnectionPhase.Connected && policyCap != null && policyCap.Writable; _batteryOption.IsEnabled = _smartButton.IsEnabled;
+            _dailyButton.IsEnabled = !_extensionBusy && state.Phase == ConnectionPhase.Connected && dailyCap != null && dailyCap.Writable;
+            _policyStatus.Text = "当前策略：" + Formatting.FormatPolicy(extraSnap != null ? extraSnap.Policy : null) + " · 固件实态：" + Formatting.FormatMode(extraSnap != null ? extraSnap.Mode : null) + " · 日用流畅：" + SessionBool(extraSnap != null ? extraSnap.DailySmooth : null) + (policyCap == null || dailyCap == null ? "\n需 0.4.0 及以上后端服务" : "");
+            if (!_batteryInitialized && extraSnap != null && extraSnap.SmartOnBattery.HasValue) { _batteryOption.IsChecked = extraSnap.SmartOnBattery.Value; _batteryInitialized = true; }
+            if (!string.IsNullOrEmpty(_extensionFeedback)) _policyStatus.Text += "\n" + _extensionFeedback;
             RenderCapabilityBadges(state.Capabilities);
         }
 
@@ -970,7 +1031,7 @@ namespace MechrevoControl.Frontend
         private void RenderCapabilityBadges(DeviceCapabilities caps)
         {
             string[] coreKeys = new string[] { "mode", "ac", "batteryPercent", "charging", "packageW", "cpuMHz", "hotkeys" };
-            string[] futureKeys = new string[] { "smartMode", "dailySmooth", "chargeLimit", "fanControl", "wireless", "camera", "winKeyLock" };
+            string[] futureKeys = new string[] { "policy", "dailySmooth", "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw" };
 
             var fpBuilder = new System.Text.StringBuilder();
             for (int i = 0; i < coreKeys.Length; i++)
@@ -1023,7 +1084,8 @@ namespace MechrevoControl.Frontend
             // Show any future backend-reported capabilities dynamically, or show planned placeholders.
             var futureLabels = new Dictionary<string, string>
             {
-                { "smartMode", "智能选档" },
+                { "policy", "智能选档" },
+                { "cpuPercent", "CPU 占用" }, { "batteryRateW", "充放电功率" }, { "fan1Raw", "风扇 1" }, { "fan2Raw", "风扇 2" }, { "ecTempRaw", "EC 温度" }, { "acpiTempC", "ACPI 温度" }, { "typeCVbusRaw", "Type-C VBUS" },
                 { "dailySmooth", "日用流畅" },
                 { "chargeLimit", "充电上限" },
                 { "fanControl", "风扇控制" },
@@ -1229,6 +1291,7 @@ namespace MechrevoControl.Frontend
 
         private void OnWindowClosing(object sender, CancelEventArgs e)
         {
+            _isClosing = true;
             // MainWindow genuinely closes so its WPF visual tree and memory can be reclaimed
             // while App.cs keeps TrayManager, IDeviceClient, and OsdWindow alive.
         }

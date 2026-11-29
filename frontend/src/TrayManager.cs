@@ -100,7 +100,8 @@ namespace MechrevoControl.Frontend
             bool canWriteMode = connected && !modeSwitchBusy && modeCap != null && modeCap.Writable;
 
             string statusSuffix = state.IsSnapshotStale ? " (旧快照)" : (!connected ? " (" + Formatting.FormatConnectionPhase(state.Phase, state.IsDemo) + ")" : "");
-            _statusItem.Text = "当前档位：" + modeText + statusSuffix;
+            string policyText = snap != null && snap.Policy == "smart" ? "智能" : snap != null && snap.Policy == "manual" ? "手动" : null;
+            _statusItem.Text = "当前档位：" + modeText + (policyText != null ? " · " + policyText : "") + statusSuffix;
 
             _balancedItem.Enabled = canWriteMode;
             _performanceItem.Enabled = canWriteMode;
@@ -110,7 +111,7 @@ namespace MechrevoControl.Frontend
             string wattsText = snap != null ? Formatting.FormatPackageW(snap.PackageW) : "不可用";
             string tip = string.Format("机械革命控制台{0}\n档位：{1}{2}\n封装功耗：{3}",
                 state.IsDemo ? " [演示]" : "",
-                modeText,
+                modeText + (policyText != null ? " · " + policyText : ""),
                 state.IsSnapshotStale ? " [旧]" : "",
                 wattsText);
             if (tip.Length > 63)

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -92,8 +93,11 @@ namespace MechrevoControl.Frontend
                 var powerHistory = new Queue<double>();
                 DateTime lastSampleUtc = DateTime.MinValue;
                 HotkeyEventData lastHotkey = null;
+                long hotkeySequence = 0;
                 bool isSwitchingFromTray = false;
                 bool isShuttingDown = false;
+                var shutdownCts = new CancellationTokenSource();
+                CancellationToken shutdownToken = shutdownCts.Token;
                 bool trayHintShown = false;
 
                 Action refreshTray = delegate
@@ -108,6 +112,8 @@ namespace MechrevoControl.Frontend
                         return;
                     }
                     isShuttingDown = true;
+                    shutdownCts.Cancel();
+                    shutdownCts.Dispose();
                     client.Stop();
                     client.Dispose();
                     if (osdWindow != null)
@@ -213,22 +219,38 @@ namespace MechrevoControl.Frontend
 
                 client.HotkeyReceived += delegate(object sender, HotkeyEventData evt)
                 {
-                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
+                    long eventSequence = Interlocked.Increment(ref hotkeySequence);
+                    Action post = delegate
                     {
-                        lastHotkey = evt;
-                        if (mainWindow != null)
+                        if (shutdownToken.IsCancellationRequested) return;
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
                         {
-                            mainWindow.RecordHotkeyEvent(evt);
-                        }
-                        if (prefs.OsdEnabled)
-                        {
-                            if (osdWindow == null)
+                            if (isShuttingDown || eventSequence != Interlocked.Read(ref hotkeySequence)) return;
+                            lastHotkey = evt;
+                            if (mainWindow != null) mainWindow.RecordHotkeyEvent(evt);
+                            if (prefs.OsdEnabled)
                             {
-                                osdWindow = new OsdWindow();
+                                if (osdWindow == null) osdWindow = new OsdWindow();
+                                osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
                             }
-                            osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
-                        }
-                    }));
+                        }));
+                    };
+                    if (!isDemo && evt.State == null && (evt.Action == "microphoneMute" || evt.Action == "refreshRate"))
+                    {
+                        Task.Run(async delegate
+                        {
+                            try
+                            {
+                                await Task.Delay(120, shutdownToken).ConfigureAwait(false);
+                                shutdownToken.ThrowIfCancellationRequested();
+                                if (evt.Action == "microphoneMute") { bool? muted = SessionHardware.ReadMicMuted(); if (muted.HasValue) { evt.State = muted.Value ? "muted" : "unmuted"; evt.SessionMeasured = true; } }
+                                else { DisplayRefreshInfo info = SessionHardware.ReadDisplayRefreshInfo(); if (info.CurrentHz.HasValue) { evt.State = info.CurrentHz.Value.ToString() + " Hz"; evt.SessionMeasured = true; } }
+                                post();
+                            }
+                            catch (OperationCanceledException) { }
+                        });
+                    }
+                    else post();
                 };
 
                 tray.OpenRequested += delegate

@@ -80,6 +80,13 @@ namespace MechrevoControl.Frontend
 
         public bool AcceptHotkey(string instanceId, long revision)
         {
+            bool gapDetected;
+            return AcceptHotkey(instanceId, revision, out gapDetected);
+        }
+
+        public bool AcceptHotkey(string instanceId, long revision, out bool gapDetected)
+        {
+            gapDetected = false;
             if (revision <= 0)
             {
                 return false;
@@ -100,6 +107,7 @@ namespace MechrevoControl.Frontend
                     return false;
                 }
 
+                gapDetected = _hotkeyRevision > 0 && revision - _hotkeyRevision > 1;
                 _hotkeyRevision = revision;
                 return true;
             }
