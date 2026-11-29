@@ -1,0 +1,309 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+
+namespace MechrevoControl.Frontend
+{
+    public enum ConnectionPhase
+    {
+        Connecting,
+        Connected,
+        Reconnecting,
+        Disconnected
+    }
+
+    public enum OsdTone
+    {
+        Neutral,
+        Positive,
+        Warning,
+        Info
+    }
+
+    public sealed class DeviceSnapshot
+    {
+        public string ServiceVersion { get; set; }
+        public string InstanceId { get; set; }
+        public int? DeviceGeneration { get; set; }
+        public long Revision { get; set; }
+        public DateTime? TimestampUtc { get; set; }
+        public string TimestampRaw { get; set; }
+        public string Model { get; set; }
+        public string Mode { get; set; }
+        public string ModeError { get; set; }
+        public bool? Ac { get; set; }
+        public double? BatteryPercent { get; set; }
+        public bool? Charging { get; set; }
+        public double? PackageW { get; set; }
+        public double? CpuMHz { get; set; }
+
+        public DeviceSnapshot Clone()
+        {
+            return new DeviceSnapshot
+            {
+                ServiceVersion = ServiceVersion,
+                InstanceId = InstanceId,
+                DeviceGeneration = DeviceGeneration,
+                Revision = Revision,
+                TimestampUtc = TimestampUtc,
+                TimestampRaw = TimestampRaw,
+                Model = Model,
+                Mode = Mode,
+                ModeError = ModeError,
+                Ac = Ac,
+                BatteryPercent = BatteryPercent,
+                Charging = Charging,
+                PackageW = PackageW,
+                CpuMHz = CpuMHz
+            };
+        }
+    }
+
+    public sealed class FeatureCapability
+    {
+        public bool Readable { get; set; }
+        public bool Writable { get; set; }
+        public string[] Values { get; set; }
+        public string Reason { get; set; }
+
+        public FeatureCapability()
+        {
+            Values = new string[0];
+        }
+
+        public FeatureCapability Clone()
+        {
+            string[] copy = new string[Values != null ? Values.Length : 0];
+            if (Values != null && Values.Length > 0)
+            {
+                Array.Copy(Values, copy, Values.Length);
+            }
+            return new FeatureCapability
+            {
+                Readable = Readable,
+                Writable = Writable,
+                Values = copy,
+                Reason = Reason
+            };
+        }
+    }
+
+    public sealed class DeviceCapabilities
+    {
+        public FeatureCapability Mode { get; set; }
+        public FeatureCapability Ac { get; set; }
+        public FeatureCapability BatteryPercent { get; set; }
+        public FeatureCapability Charging { get; set; }
+        public FeatureCapability PackageW { get; set; }
+        public FeatureCapability CpuMHz { get; set; }
+        public FeatureCapability Hotkeys { get; set; }
+        public Dictionary<string, FeatureCapability> All { get; set; }
+
+        public DeviceCapabilities()
+        {
+            All = new Dictionary<string, FeatureCapability>(StringComparer.Ordinal);
+        }
+
+        public FeatureCapability Get(string key)
+        {
+            if (All == null || string.IsNullOrEmpty(key))
+            {
+                return null;
+            }
+            FeatureCapability cap;
+            return All.TryGetValue(key, out cap) ? cap : null;
+        }
+
+        public DeviceCapabilities Clone()
+        {
+            var copy = new DeviceCapabilities();
+            if (All != null)
+            {
+                foreach (var kv in All)
+                {
+                    copy.All[kv.Key] = kv.Value != null ? kv.Value.Clone() : null;
+                }
+            }
+            copy.Mode = copy.Get("mode");
+            copy.Ac = copy.Get("ac");
+            copy.BatteryPercent = copy.Get("batteryPercent");
+            copy.Charging = copy.Get("charging");
+            copy.PackageW = copy.Get("packageW");
+            copy.CpuMHz = copy.Get("cpuMHz");
+            copy.Hotkeys = copy.Get("hotkeys");
+            return copy;
+        }
+    }
+
+    public sealed class HotkeyEventData
+    {
+        public string Id { get; set; }
+        public DateTime? TimestampUtc { get; set; }
+        public string TimestampRaw { get; set; }
+        public string Action { get; set; }
+        public string State { get; set; }
+        public int? Code { get; set; }
+        public string InstanceId { get; set; }
+        public long Revision { get; set; }
+    }
+
+    public sealed class HotkeyHeartbeatData
+    {
+        public string InstanceId { get; set; }
+        public long Revision { get; set; }
+        public bool Available { get; set; }
+    }
+
+    public sealed class IpcError
+    {
+        public string Code { get; set; }
+        public string Message { get; set; }
+    }
+
+    public sealed class ModeSwitchResult
+    {
+        public bool Success { get; set; }
+        public string ConfirmedMode { get; set; }
+        public string ErrorCode { get; set; }
+        public string ErrorMessage { get; set; }
+        public bool OutcomeUnknown { get; set; }
+    }
+
+    public sealed class OsdPayload
+    {
+        public string Title { get; set; }
+        public string StatusText { get; set; }
+        public string IconKind { get; set; }
+        public bool IsStateUnknown { get; set; }
+        public int LevelIndex { get; set; }
+        public int LevelCount { get; set; }
+        public OsdTone Tone { get; set; }
+    }
+
+    public sealed class DeviceClientState
+    {
+        public bool IsDemo { get; set; }
+        public string SourceLabel { get; set; }
+        public ConnectionPhase Phase { get; set; }
+        public bool IsSnapshotStale { get; set; }
+        public string StaleReason { get; set; }
+        public bool HotkeyStreamAvailable { get; set; }
+        public string HotkeyStreamReason { get; set; }
+        public DeviceSnapshot Snapshot { get; set; }
+        public DeviceCapabilities Capabilities { get; set; }
+        public IpcError LastError { get; set; }
+        public DateTime? LastConfirmedAtUtc { get; set; }
+
+        public DeviceClientState Clone()
+        {
+            return new DeviceClientState
+            {
+                IsDemo = IsDemo,
+                SourceLabel = SourceLabel,
+                Phase = Phase,
+                IsSnapshotStale = IsSnapshotStale,
+                StaleReason = StaleReason,
+                HotkeyStreamAvailable = HotkeyStreamAvailable,
+                HotkeyStreamReason = HotkeyStreamReason,
+                Snapshot = Snapshot != null ? Snapshot.Clone() : null,
+                Capabilities = Capabilities != null ? Capabilities.Clone() : null,
+                LastError = LastError != null ? new IpcError { Code = LastError.Code, Message = LastError.Message } : null,
+                LastConfirmedAtUtc = LastConfirmedAtUtc
+            };
+        }
+    }
+
+    public sealed class UserPreferences
+    {
+        public bool OsdEnabled { get; set; }
+        public bool CloseToTray { get; set; }
+        public bool ShowCpuFrequency { get; set; }
+        public int OsdDurationMs { get; set; }
+
+        public UserPreferences()
+        {
+            OsdEnabled = false;
+            CloseToTray = true;
+            ShowCpuFrequency = true;
+            OsdDurationMs = 1400;
+        }
+
+        public static string GetDefaultPath()
+        {
+            string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            return Path.Combine(Path.Combine(appData, "MechrevoControl"), "settings.json");
+        }
+
+        public static UserPreferences Load(string path)
+        {
+            var prefs = new UserPreferences();
+            try
+            {
+                if (string.IsNullOrEmpty(path) || !File.Exists(path))
+                {
+                    return prefs;
+                }
+                string json = File.ReadAllText(path, new UTF8Encoding(false, true));
+                var serializer = new JavaScriptSerializer();
+                var dict = serializer.Deserialize<Dictionary<string, object>>(json);
+                if (dict == null)
+                {
+                    return prefs;
+                }
+                object val;
+                if (dict.TryGetValue("osdEnabled", out val) && val is bool)
+                {
+                    prefs.OsdEnabled = (bool)val;
+                }
+                if (dict.TryGetValue("closeToTray", out val) && val is bool)
+                {
+                    prefs.CloseToTray = (bool)val;
+                }
+                if (dict.TryGetValue("showCpuFrequency", out val) && val is bool)
+                {
+                    prefs.ShowCpuFrequency = (bool)val;
+                }
+                if (dict.TryGetValue("osdDurationMs", out val))
+                {
+                    int ms = Convert.ToInt32(val);
+                    if (ms >= 600 && ms <= 5000)
+                    {
+                        prefs.OsdDurationMs = ms;
+                    }
+                }
+            }
+            catch
+            {
+            }
+            return prefs;
+        }
+
+        public void Save(string path)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(path))
+                {
+                    return;
+                }
+                string dir = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                {
+                    Directory.CreateDirectory(dir);
+                }
+                var payload = new Dictionary<string, object>();
+                payload["osdEnabled"] = OsdEnabled;
+                payload["closeToTray"] = CloseToTray;
+                payload["showCpuFrequency"] = ShowCpuFrequency;
+                payload["osdDurationMs"] = OsdDurationMs;
+                string json = new JavaScriptSerializer().Serialize(payload);
+                File.WriteAllText(path, json, new UTF8Encoding(false));
+            }
+            catch
+            {
+            }
+        }
+    }
+}
