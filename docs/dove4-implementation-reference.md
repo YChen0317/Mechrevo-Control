@@ -15,4 +15,4 @@
 
 优先使用 Windows 自带的 WMI/ACPI、音频、显示与无线接口。该机型的 HWMI 绑定微软 wmiacpi.sys，已有多项固件读取通过管理员会话验证。待实现具体功能时，再判断是否需要额外服务或设备驱动。原厂通用包带有其他机型路径，涉及写入的接口须按本机固件与方法编号核实。
 
-细节见[原厂接口与运行路径](dove4-interfaces.md)、[WMI 类与固件方法](dove4-wmi-map.md)、[双烤数据](dove4-mode-measurements.md)和[热键与灯光](dove4-hotkeys-and-lighting.md)。
+细节见[原厂接口与运行路径](research/dove4-interfaces.md)、[WMI 类与固件方法](research/dove4-wmi-map.md)、[双烤数据](research/dove4-mode-measurements.md)和[热键与灯光](research/dove4-hotkeys-and-lighting.md)。

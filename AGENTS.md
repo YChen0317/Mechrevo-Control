@@ -33,7 +33,8 @@ See [docs/collaboration-and-roadmap.md](docs/collaboration-and-roadmap.md) for t
 - **Protocol & Service**: `contracts/v1.json`, `backend/ControlService.cs`, `backend/README.md`
 - **Frontend**: `frontend/README.md`, `frontend/Build.ps1`, `frontend/Test.ps1`
 - **Planning & Handoffs**: `docs/collaboration-and-roadmap.md`, `docs/frontend-handoff.md`, `docs/backend-handoff.md`
-- **Hardware Research**: `docs/dove4-implementation-reference.md`, `docs/dove4-wmi-map.md`, `docs/dove4-hotkeys-and-lighting.md`, `docs/dove4-mode-measurements.md`, `docs/dove4-daily-smooth.md`
-- **Local Machine Dev Artifacts (Read-Only Reference, Outside Repo)**:
-  - `C:\Users\Carbon\Desktop\Driver\Package` — 25 OEM driver/utility packages (`20_OSD`, `21_机械革命控制中心`, Intel IPF/DTT/PPM/HID, etc.) for static/INF reference.
-  - `C:\Users\Carbon\Desktop\Mechrevo-0.3.0-Integration` — Legacy `0.3.0`/`0.3.1` integration drop superseded by `backend/dist/Mechrevo-0.3.1.zip` and `frontend/dist/MechrevoControl-Frontend-0.4.0.zip`.
+- **Hardware Research**: `docs/dove4-implementation-reference.md`, `docs/research/dove4-wmi-map.md`, `docs/research/dove4-hotkeys-and-lighting.md`, `docs/research/dove4-mode-measurements.md`, `docs/research/dove4-daily-smooth.md`
+- **Local Machine Unified Workspace (Outside Git Repo)**:
+  - `C:\Users\Carbon\Desktop\Mechrevo-Control\repo\` — Git repository working copy (`main`).
+  - `C:\Users\Carbon\Desktop\Mechrevo-Control\app\` — Ready-to-run frontend (`MechrevoControl.exe`, `Start-Demo.cmd`) & `backend-tools\` (`MechrevoCheck.exe`, `Install.cmd`, `OemPowerTest.cmd`, etc.).
+  - `C:\Users\Carbon\Desktop\Mechrevo-Control\Driver\Package\` — 25 OEM driver/utility packages (`20_OSD`, `21_机械革命控制中心`, Intel IPF/DTT/PPM/HID, etc.) for read-only reference.

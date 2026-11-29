@@ -72,7 +72,7 @@
 
 ## 日用流畅档（独立实验）
 
-后端负责[日用流畅档实机验证](dove4-daily-smooth.md)，在固定平衡档下检验 Windows 交互提示对帧时间与空闲功耗的影响。可与双向切档验证并行。验收后将能力、应用状态和恢复操作纳入共享契约，硬件档位沿用现有读回。智能选档和日用流畅按各自的验收结果开放。
+后端负责[日用流畅档实机验证](research/dove4-daily-smooth.md)，在固定平衡档下检验 Windows 交互提示对帧时间与空闲功耗的影响。可与双向切档验证并行。验收后将能力、应用状态和恢复操作纳入共享契约，硬件档位沿用现有读回。智能选档和日用流畅按各自的验收结果开放。
 
 ## 前端交付前的后端验收
 
@@ -99,8 +99,8 @@
 4. **热键和设备按项接替。** 按上表逐项交付，登记每项的动作执行方、状态来源、已测 BIOS 和原厂组件依赖。按一次只执行一次；关闭本应用 OSD 后动作仍生效；原厂程序未运行时复测需要替代的动作。
 5. **合并、出包和恢复。** 集成人在 Windows 上构建前后端，打包服务、普通权限 UI 和所需会话组件，提供安装、启动、诊断、卸载与恢复原厂的简明步骤。分别验证新装、更新、卸载和服务异常。迁移以可恢复方式逐项停用原厂用户态组件；完成对应回归后才将组件列为可替代。产物附版本、目标机实测清单及仍只读的项目。
 
-每个 PR 写明改动、验证环境、可复现结果与仍待真机确认的项目。研究口径以[实现底稿](dove4-implementation-reference.md)、[WMI 映射](dove4-wmi-map.md)、[热键与灯光](dove4-hotkeys-and-lighting.md)、[接口路径](dove4-interfaces.md)和[双烤实测](dove4-mode-measurements.md)为准。页面行为见[前端交接](frontend-handoff.md)。
+每个 PR 写明改动、验证环境、可复现结果与仍待真机确认的项目。研究口径以[实现底稿](dove4-implementation-reference.md)、[WMI 映射](research/dove4-wmi-map.md)、[热键与灯光](research/dove4-hotkeys-and-lighting.md)、[接口路径](research/dove4-interfaces.md)和[双烤实测](research/dove4-mode-measurements.md)为准。页面行为见[前端交接](frontend-handoff.md)。
 
-## 可直接贴到新对话（Codex 后端 / 性能优化 / 修补接手指令）
+## 可直接贴到新对话（Codex 后端 / 功能补全 / 收口优化接手指令）
 
-> 请接手 `YChen0317/Mechrevo-Control` 的**后端开发、性能优化与功能修补**工作。目前项目总体规划与前端由 Gemini 负责（`0.4.0` WPF 前端已提交至 `frontend/windows-wpf-v1` / PR #5）。请先阅读根目录 [AGENTS.md](../AGENTS.md)、[docs/collaboration-and-roadmap.md](collaboration-and-roadmap.md)、[docs/backend-handoff.md](backend-handoff.md) 和 [contracts/v1.json](../contracts/v1.json)。当前优先事项：1）配合完成 P0 原厂后台独立性双烤对照（`backend/OemPowerTest.cmd`）；2）推进 P1 常驻资源与性能剖析优化（降低 `ControlService.cs` 2 秒轮询 `Win32_Processor` 的 CPU/WMI 开销并支持无订阅降频）；3）按 P2 路线图推进日用流畅档、智能选档及热键实态补全实验。任何 IPC 契约变更先更新 `contracts/v1.json`，需要真机按键或测试时明确告知用户具体步骤与预期结果。
+> 请接手 `YChen0317/Mechrevo-Control` 的**后端开发、硬件功能补全与后续收口优化**工作。目前项目总体规划与前端由 Gemini 负责（`0.4.0` WPF 前端已合入 `main`）。请先阅读根目录 [AGENTS.md](../AGENTS.md)、[docs/collaboration-and-roadmap.md](collaboration-and-roadmap.md)、[docs/backend-handoff.md](backend-handoff.md) 和 [contracts/v1.json](../contracts/v1.json)。当前按「先补全全部功能、最后统一性能优化」顺序推进：1）配合完成原厂后台独立性双烤对照（`backend/OemPowerTest.cmd`）；2）依次验证并开放日用流畅档、智能选档、麦克风/刷新率真实状态与风扇/温区标定、键盘背光/Win 键锁/电池限充安全写入；3）全部功能稳定后，再统一优化 `ControlService.cs` 2 秒轮询 `Win32_Processor` 的资源开销。任何 IPC 契约变更先更新 `contracts/v1.json`，需要真机按键或测试时明确告知用户具体步骤与预期结果。

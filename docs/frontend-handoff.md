@@ -41,4 +41,4 @@
 
 提交可双击运行的 Windows 构建、源码、启动说明和演示入口。先用演示或模拟管道覆盖成功、失败、断线、重连和未知值，再用目标机验证真实读数、两个方向切档、恢复起始档、托盘与 OSD。真实响应来自 0.3.1 服务，前端安装权限按新技术栈的实际需要写清楚。对需要用户参与的操作，给出具体按键和预期结果。
 
-[控制台实现底稿](dove4-implementation-reference.md) · [热键行为](dove4-hotkeys-and-lighting.md) · [双烤记录](dove4-mode-measurements.md) · [可复制的前端交接 prompt](frontend-agent-prompt.md)
+[控制台实现底稿](dove4-implementation-reference.md) · [热键行为](research/dove4-hotkeys-and-lighting.md) · [双烤记录](research/dove4-mode-measurements.md) · [前端使用说明](../frontend/README.md)

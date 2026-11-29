@@ -15,16 +15,16 @@
 
 ## 日用流畅档实验
 
-[实机验证计划](docs/dove4-daily-smooth.md)记录两档的 Core Temp 功耗观察、桌面动画对照方法及前后端分工，供开发时独立验收。
+[实机验证计划](docs/research/dove4-daily-smooth.md)记录两档的 Core Temp 功耗观察、桌面动画对照方法及前后端分工，供开发时独立验收。
 
 ## 当前进度
 
-- `Get-PowerPlan.ps1` 读取当前 Windows 电源计划。已在目标机器验证输出与 `powercfg /getactivescheme` 一致。
+- `analysis/Get-PowerPlan.ps1` 读取当前 Windows 电源计划。已在目标机器验证输出与 `powercfg /getactivescheme` 一致。
 - `analysis/Read-OemIl.ps1` 使用 PowerShell 7 和 .NET 元数据 API 读取原厂程序集中的方法指令，运行时只打开文件。
-- **0.3.1 后端服务**（[PR #4](https://github.com/YChen0317/Mechrevo-Control/pull/4)）已在 Dove4 Rev05 实机验证双向切档、封装功耗、触摸板与背光事件以及睡眠恢复。[服务包与使用说明](backend/README.md)
-- **0.4.0 WPF 前端**（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）已完成从零重写并接入 `0.3.1` 管道：模拟验证 **70 / 70** 通过，通过 Codex 独立审查并修复 6 项边界问题，实机普通权限完成双向切档与恢复验收。[前端构建与打包说明](frontend/README.md) · [发布包](frontend/dist/MechrevoControl-Frontend-0.4.0.zip)
-- [调查记录](docs/oem-research.md) 记录已确认的 WinUI 消息路径、服务端限制与复查命令。原厂独立性对照与充电设置的写入仍待后续实机验证。
+- **0.3.1 后端服务**已在 Dove4 Rev05 实机验证双向切档、封装功耗、触摸板与背光事件以及睡眠恢复。[服务包与使用说明](backend/README.md)
+- **0.4.0 WPF 前端**已完成重写并接入 `0.3.1` 管道：模拟验证 **70 / 70** 通过，经 `RenderMode.SoftwareOnly` 等减重后托盘常驻仅 `8.82 MB`（开窗 `31.81 MB`），实机普通权限完成双向切档与恢复验收。[前端构建与打包说明](frontend/README.md) · [发布包](frontend/dist/MechrevoControl-Frontend-0.4.0.zip)
+- [调查记录](docs/research/oem-research.md) 记录已确认的 WinUI 消息路径、服务端限制与复查命令。原厂独立性对照与后续硬件功能接入按 [路线图](docs/collaboration-and-roadmap.md) 推进。
 
 ## 运行只读脚本
 
-在仓库目录的 PowerShell 中运行 `./Get-PowerPlan.ps1`。这个脚本显示的是 Windows 电源计划。原厂档位的界面逻辑另外通过 MQTT 发送请求。
+在仓库目录的 PowerShell 中运行 `./analysis/Get-PowerPlan.ps1`。这个脚本显示的是 Windows 电源计划。原厂档位的界面逻辑另外通过 MQTT 发送请求。
