@@ -244,7 +244,8 @@ namespace MechrevoControl.Frontend
                         {
                             Success = false,
                             ErrorCode = response.Error.Code,
-                            ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message)
+                            ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message),
+                            OutcomeUnknown = string.Equals(response.Error.Code, "Timeout", StringComparison.Ordinal)
                         };
                     }
 
@@ -299,6 +300,44 @@ namespace MechrevoControl.Frontend
                     }
                 }
             }
+        }
+
+        private async Task<ParsedIpcResponse> WriteExtensionAsync(string method, System.Collections.Generic.Dictionary<string, object> args, CancellationToken cancellationToken)
+        {
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
+            {
+                CancellationToken ct = linked.Token;
+                await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    ParsedIpcResponse response = null; IpcError caught = null;
+                    try { response = await SendRequestWithParamsAsync(method, args, WriteTimeoutMs, ct).ConfigureAwait(false); }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) { caught = ToIpcError(ex); if (ex is TimeoutException) caught.Code = "Timeout"; }
+                    if (caught != null) { await TryQuietRefreshAfterErrorAsync(caught, ct).ConfigureAwait(false); return new ParsedIpcResponse { Error = caught }; }
+                    try { await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { throw; } catch { }
+                    return response;
+                }
+                finally { try { _writeGate.Release(); } catch (ObjectDisposedException) { } }
+            }
+        }
+        public async Task<PolicySwitchResult> SetPerformancePolicyAsync(string policy, bool smartOnBattery, CancellationToken ct)
+        {
+            if (policy != "manual" && policy != "smart") return new PolicySwitchResult { ErrorCode = "InvalidRequest", ErrorMessage = "策略无效" };
+            var args = new System.Collections.Generic.Dictionary<string, object>(); args["policy"] = policy; args["smartOnBattery"] = smartOnBattery;
+            ParsedIpcResponse response = await WriteExtensionAsync("setPerformancePolicy", args, ct).ConfigureAwait(false);
+            if (response.Error != null) return new PolicySwitchResult { ErrorCode = response.Error.Code, ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message), OutcomeUnknown = response.Error.Code == "Timeout" || response.Error.Code == "ServiceOffline" };
+            string actual = IpcProtocol.ToStringOrNull(IpcProtocol.GetValue(response.Result, "policy"));
+            bool? battery = IpcProtocol.ToNullableBool(IpcProtocol.GetValue(response.Result, "smartOnBattery"));
+            return new PolicySwitchResult { Success = actual == policy && battery == smartOnBattery, Policy = actual, SmartOnBattery = battery, Mode = IpcProtocol.ToStringOrNull(IpcProtocol.GetValue(response.Result, "mode")), ErrorCode = actual == policy && battery == smartOnBattery ? null : "ReadbackMismatch" };
+        }
+        public async Task<DailySmoothResult> SetDailySmoothAsync(bool enabled, CancellationToken ct)
+        {
+            var args = new System.Collections.Generic.Dictionary<string, object>(); args["enabled"] = enabled;
+            ParsedIpcResponse response = await WriteExtensionAsync("setDailySmooth", args, ct).ConfigureAwait(false);
+            if (response.Error != null) return new DailySmoothResult { ErrorCode = response.Error.Code, ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message), OutcomeUnknown = response.Error.Code == "Timeout" || response.Error.Code == "ServiceOffline" };
+            bool? actual = IpcProtocol.ToNullableBool(IpcProtocol.GetValue(response.Result, "dailySmooth"));
+            return new DailySmoothResult { Success = actual == enabled, DailySmooth = actual, ErrorCode = actual == enabled ? null : "ReadbackMismatch" };
         }
 
         private async Task TryQuietRefreshAfterErrorAsync(IpcError err, CancellationToken cancellationToken)
@@ -477,6 +516,7 @@ namespace MechrevoControl.Frontend
                             throw new PipeIpcException(ack.Error.Code, ack.Error.Message);
                         }
 
+                        await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false);
                         attempt = 0;
                         UpdateState(s =>
                         {
@@ -504,13 +544,15 @@ namespace MechrevoControl.Frontend
 
                             if (string.Equals(evt.EventName, "hotkey", StringComparison.Ordinal) && evt.Hotkey != null)
                             {
-                                if (_tracker.AcceptHotkey(evt.InstanceId, evt.Revision))
+                                bool gapDetected;
+                                if (_tracker.AcceptHotkey(evt.InstanceId, evt.Revision, out gapDetected))
                                 {
                                     UpdateState(s =>
                                     {
                                         s.HotkeyStreamAvailable = true;
                                         s.HotkeyStreamReason = null;
                                     });
+                                    if (gapDetected) await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false);
                                     RaiseHotkeyReceived(evt.Hotkey);
                                 }
                             }
@@ -629,7 +671,13 @@ namespace MechrevoControl.Frontend
             return IpcProtocol.ParseSnapshot(response.Result);
         }
 
-        private async Task<ParsedIpcResponse> SendRequestAsync(string method, string mode, int readTimeoutMs, CancellationToken ct)
+        private Task<ParsedIpcResponse> SendRequestAsync(string method, string mode, int readTimeoutMs, CancellationToken ct)
+        {
+            var args = new System.Collections.Generic.Dictionary<string, object>();
+            if (mode != null) args["mode"] = mode;
+            return SendRequestWithParamsAsync(method, args, readTimeoutMs, ct);
+        }
+        private async Task<ParsedIpcResponse> SendRequestWithParamsAsync(string method, System.Collections.Generic.Dictionary<string, object> args, int readTimeoutMs, CancellationToken ct)
         {
             NamedPipeClientStream pipe = null;
             CancellationTokenRegistration reg = default(CancellationTokenRegistration);
@@ -646,7 +694,7 @@ namespace MechrevoControl.Frontend
                     writer.NewLine = "\n";
 
                     string requestId = Guid.NewGuid().ToString("N");
-                    string req = IpcProtocol.SerializeRequest(requestId, method, mode);
+                    string req = IpcProtocol.SerializeRequestWithParams(requestId, method, args);
                     await writer.WriteAsync(req).ConfigureAwait(false);
                     await writer.FlushAsync().ConfigureAwait(false);
 

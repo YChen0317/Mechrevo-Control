@@ -39,6 +39,17 @@ namespace MechrevoControl.Frontend
         public double? PackageW { get; set; }
         public double? CpuMHz { get; set; }
 
+        public double? CpuPercent { get; set; }
+        public double? BatteryRateW { get; set; }
+        public int? Fan1Raw { get; set; }
+        public int? Fan2Raw { get; set; }
+        public int? EcTempRaw { get; set; }
+        public double? AcpiTempC { get; set; }
+        public int? TypeCVbusRaw { get; set; }
+        public string Policy { get; set; }
+        public bool? SmartOnBattery { get; set; }
+        public bool? DailySmooth { get; set; }
+
         public DeviceSnapshot Clone()
         {
             return new DeviceSnapshot
@@ -56,7 +67,17 @@ namespace MechrevoControl.Frontend
                 BatteryPercent = BatteryPercent,
                 Charging = Charging,
                 PackageW = PackageW,
-                CpuMHz = CpuMHz
+                CpuMHz = CpuMHz,
+                CpuPercent = CpuPercent,
+                BatteryRateW = BatteryRateW,
+                Fan1Raw = Fan1Raw,
+                Fan2Raw = Fan2Raw,
+                EcTempRaw = EcTempRaw,
+                AcpiTempC = AcpiTempC,
+                TypeCVbusRaw = TypeCVbusRaw,
+                Policy = Policy,
+                SmartOnBattery = SmartOnBattery,
+                DailySmooth = DailySmooth
             };
         }
     }
@@ -99,6 +120,15 @@ namespace MechrevoControl.Frontend
         public FeatureCapability PackageW { get; set; }
         public FeatureCapability CpuMHz { get; set; }
         public FeatureCapability Hotkeys { get; set; }
+        public FeatureCapability CpuPercent { get; set; }
+        public FeatureCapability BatteryRateW { get; set; }
+        public FeatureCapability Fan1Raw { get; set; }
+        public FeatureCapability Fan2Raw { get; set; }
+        public FeatureCapability EcTempRaw { get; set; }
+        public FeatureCapability AcpiTempC { get; set; }
+        public FeatureCapability TypeCVbusRaw { get; set; }
+        public FeatureCapability Policy { get; set; }
+        public FeatureCapability DailySmooth { get; set; }
         public Dictionary<string, FeatureCapability> All { get; set; }
 
         public DeviceCapabilities()
@@ -133,6 +163,16 @@ namespace MechrevoControl.Frontend
             copy.PackageW = copy.Get("packageW");
             copy.CpuMHz = copy.Get("cpuMHz");
             copy.Hotkeys = copy.Get("hotkeys");
+            copy.CpuPercent = copy.Get("cpuPercent");
+            copy.BatteryRateW = copy.Get("batteryRateW");
+            copy.Fan1Raw = copy.Get("fan1Raw");
+            copy.Fan2Raw = copy.Get("fan2Raw");
+            copy.EcTempRaw = copy.Get("ecTempRaw");
+            copy.AcpiTempC = copy.Get("acpiTempC");
+            copy.TypeCVbusRaw = copy.Get("typeCVbusRaw");
+            copy.Policy = copy.Get("policy");
+            copy.DailySmooth = copy.Get("dailySmooth");
+
             return copy;
         }
     }
@@ -142,6 +182,7 @@ namespace MechrevoControl.Frontend
         public string Id { get; set; }
         public DateTime? TimestampUtc { get; set; }
         public string TimestampRaw { get; set; }
+        public bool SessionMeasured { get; set; }
         public string Action { get; set; }
         public string State { get; set; }
         public int? Code { get; set; }
@@ -171,6 +212,24 @@ namespace MechrevoControl.Frontend
         public bool OutcomeUnknown { get; set; }
     }
 
+    public sealed class PolicySwitchResult
+    {
+        public bool Success { get; set; }
+        public string Policy { get; set; }
+        public bool? SmartOnBattery { get; set; }
+        public string Mode { get; set; }
+        public string ErrorCode { get; set; }
+        public string ErrorMessage { get; set; }
+        public bool OutcomeUnknown { get; set; }
+    }
+    public sealed class DailySmoothResult
+    {
+        public bool Success { get; set; }
+        public bool? DailySmooth { get; set; }
+        public string ErrorCode { get; set; }
+        public string ErrorMessage { get; set; }
+        public bool OutcomeUnknown { get; set; }
+    }
     public sealed class OsdPayload
     {
         public string Title { get; set; }

@@ -19,7 +19,7 @@ internal sealed class ControlService : ServiceBase
     const string Pipe = "Mechrevo.Control.v1";
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly string Instance = Guid.NewGuid().ToString();
-    const string Version = "0.3.1";
+    const string Version = "0.4.0";
     const string VerifiedBios = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05";
     static readonly object DeviceGate = new object();
     static readonly AutoResetEvent SampleWake = new AutoResetEvent(false);
@@ -38,6 +38,11 @@ internal sealed class ControlService : ServiceBase
     }
     static volatile bool verifiedBios;
     static volatile bool biosChecked;
+    static string policy = "manual";
+    static bool smartOnBattery;
+    static string policyError;
+    static readonly SmartPolicyEngine Smart = new SmartPolicyEngine();
+    static readonly DailySmooth Daily = new DailySmooth();
     static readonly object HotkeyGate = new object();
     static readonly List<BlockingCollection<HotkeyNotice>> HotkeyClients = new List<BlockingCollection<HotkeyNotice>>();
     static volatile bool hotkeysReady;
@@ -80,7 +85,7 @@ internal sealed class ControlService : ServiceBase
                 Generation = generation,
                 Data = new {id = Instance + ":" + sequence, timestamp = DateTime.UtcNow.ToString("o"), action, state, code}
             };
-            foreach(var client in HotkeyClients) client.TryAdd(notice);
+            foreach(var client in HotkeyClients) if(!client.IsAddingCompleted && !client.TryAdd(notice)) client.CompleteAdding();
         }
     }
 
@@ -131,6 +136,7 @@ internal sealed class ControlService : ServiceBase
                             writer.WriteLine(Json(new {v = 1, @event = "hotkey", instanceId = Instance,
                                 revision = notice.Revision, data = notice.Data}));
                     } else {
+                        if(events.IsCompleted) return;
                         writer.WriteLine(Json(new {v = 1, @event = "hotkeyHeartbeat", instanceId = Instance,
                             revision = Interlocked.Read(ref hotkeyRevision), data = new {available = hotkeysReady}}));
                         if(!hotkeysReady) return;
@@ -152,13 +158,16 @@ internal sealed class ControlService : ServiceBase
         object value; return row.TryGetValue(key,out value) ? value : null;
     }
     static ulong InvokeMode(string method, ulong input) {
+        return InvokeUInt64Method("EmdAcpi_PowerPlanMode", method, input);
+    }
+    static ulong InvokeUInt64Method(string cls, string method, ulong input) {
         const string wmiNamespace = "root/wmi";
         using(var session = CimSession.Create(null))
         using(var options = new Microsoft.Management.Infrastructure.Options.CimOperationOptions {
             Timeout = TimeSpan.FromSeconds(3)
         }) {
             foreach(var row in session.QueryInstances(wmiNamespace, "WQL",
-                    "SELECT * FROM EmdAcpi_PowerPlanMode WHERE Active=TRUE", options)) using(row)
+                    "SELECT * FROM " + cls + " WHERE Active=TRUE", options)) using(row)
             using(var parameters = new CimMethodParametersCollection()) {
                 parameters.Add(CimMethodParameter.Create("Data", input, Microsoft.Management.Infrastructure.CimType.UInt64, CimFlags.In));
                 using(var output = session.InvokeMethod(wmiNamespace, row, method, parameters, options)) {
@@ -171,7 +180,7 @@ internal sealed class ControlService : ServiceBase
                 }
             }
         }
-        throw new InvalidOperationException("No active EmdAcpi_PowerPlanMode instance.");
+        throw new InvalidOperationException("No active " + cls + " instance.");
     }
 
     static string ReadMode() {
@@ -214,6 +223,11 @@ internal sealed class ControlService : ServiceBase
             lock(Gate) {
                 if(snapshot == null || hardwareSuspended) { error = "Busy"; return; }
                 generation = deviceGeneration;
+            }
+            policy = "manual"; policyError = null; Smart.Reset(); SampleWake.Set();
+            if(Daily.Active) {
+                try { Daily.Set(false); }
+                catch(Exception ex) { error = "CapabilityUnavailable"; message = ex.Message; return; }
             }
             string initial;
             try { initial = ReadMode(); }
@@ -265,11 +279,31 @@ internal sealed class ControlService : ServiceBase
         return null;
     }
     static object Try(Func<object> read) { try {return read();} catch(Exception) {return null;} }
+    static object BatteryRate() {
+        using(var q = new ManagementObjectSearcher(@"root\wmi", "SELECT Charging, Discharging, ChargeRate, DischargeRate FROM BatteryStatus WHERE Active=TRUE"))
+        using(var rows = q.Get()) foreach(ManagementObject row in rows) using(row) {
+            if(row["Charging"] == null || row["Discharging"] == null) return null;
+            bool charging = Convert.ToBoolean(row["Charging"]), discharging = Convert.ToBoolean(row["Discharging"]);
+            if(charging) {
+                if(row["ChargeRate"] == null || Convert.ToUInt32(row["ChargeRate"]) == uint.MaxValue) return null;
+                return SensorMath.BatteryRate(true, false, Convert.ToDouble(row["ChargeRate"]), 0);
+            }
+            if(discharging) {
+                if(row["DischargeRate"] == null || Convert.ToUInt32(row["DischargeRate"]) == uint.MaxValue) return null;
+                return SensorMath.BatteryRate(false, true, 0, Convert.ToDouble(row["DischargeRate"]));
+            }
+            return 0.0;
+        }
+        return null;
+    }
     static void Sample() {
-        using(var packagePower = new PackagePowerCounter()) Sample(packagePower);
+        using(var packagePower = new PackagePowerCounter())
+        using(var cpu = new PdhReading(@"\Processor Information(_Total)\% Processor Utility", @"\Processor Information(_Total)\% Processor Time"))
+        using(var temp = new PdhReading(@"\Thermal Zone Information(\_TZ.TZ00)\High Precision Temperature", null))
+            Sample(packagePower, cpu, temp);
     }
 
-    static void Sample(PackagePowerCounter packagePower) {
+    static void Sample(PackagePowerCounter packagePower, PdhReading cpu, PdhReading temp) {
         object model=Try(()=>First("Win32_ComputerSystem","Model"));
         verifiedBios = string.Equals(Try(()=>First("Win32_BIOS","SMBIOSBIOSVersion")) as string, VerifiedBios, StringComparison.Ordinal);
         biosChecked = true;
@@ -281,7 +315,8 @@ internal sealed class ControlService : ServiceBase
             }
             int generation = deviceGeneration;
             if(generation != priorGeneration) {
-                packagePower.Dispose();
+                packagePower.Dispose(); cpu.Dispose(); temp.Dispose();
+                lock(DeviceGate) Smart.Reset();
                 priorGeneration = generation;
             }
             var power=SystemInformation.PowerStatus;
@@ -290,16 +325,48 @@ internal sealed class ControlService : ServiceBase
             var percent=power.BatteryLifePercent;
             object packageW = Try(() => packagePower.ReadWatts());
             object cpuMHz = Try(()=>First("Win32_Processor","CurrentClockSpeed"));
+            object cpuPercent = Try(() => { double? v = cpu.Read(); return v.HasValue ? (object)Math.Round(Math.Max(0, Math.Min(100, v.Value)), 1) : null; });
+            object acpiTemp = Try(() => { double? v = temp.Read(); return v.HasValue ? (object)Math.Round(v.Value / 10.0 - 273.15, 1) : null; });
+            object batteryRate = Try(() => BatteryRate());
             lock(DeviceGate) {
                 if(hardwareSuspended || generation != deviceGeneration) continue;
                 string mode = null, modeError = null;
                 try {mode = ReadMode();} catch(Exception ex) {modeError = ex.Message;}
+                object fan1 = verifiedBios ? Try(() => SensorMath.Word(InvokeUInt64Method("EmdAcpi_FanControl", "GetFanSpeed", 1UL))) : null;
+                object fan2 = verifiedBios ? Try(() => SensorMath.Word(InvokeUInt64Method("EmdAcpi_FanControl", "GetFanSpeed", 2UL))) : null;
+                object ecTemp = verifiedBios ? Try(() => SensorMath.Byte(InvokeUInt64Method("EmdAcpi_ECInformation", "GetCpuTemperature", 0x62UL))) : null;
+                object vbus = verifiedBios ? Try(() => SensorMath.Byte(InvokeUInt64Method("EmdAcpi_GetTypeCVBUS", "GetTypeCVbus", 0UL))) : null;
+                bool? ac = power.PowerLineStatus == PowerLineStatus.Unknown ? (bool?)null : power.PowerLineStatus == PowerLineStatus.Online;
+                if(policy == "smart" && verifiedBios) {
+                    string target = Smart.Sample(mode, ac, smartOnBattery, cpuPercent as double?, packageW as double?);
+                    if(target != null) {
+                        bool writeConfirmed = false;
+                        try {
+                            InvokeMode("SetPowerPlanMode", target == "balanced" ? 1UL : 3UL);
+                            string observed = ReadMode();
+                            if(observed == null) throw new InvalidOperationException("Firmware mode readback unavailable.");
+                            writeConfirmed = true;
+                            mode = observed;
+                            if(observed != target) throw new InvalidOperationException("Requested " + target + ", read back " + observed);
+                            Smart.Success();
+                        } catch(Exception ex) {
+                            if(!writeConfirmed) mode = null;
+                            modeError = ex.Message;
+                            if(!writeConfirmed || Smart.Failure()) {
+                                policy = "manual";
+                                policyError = (!writeConfirmed ? "Smart policy stopped because the write outcome is unknown: " : "Smart policy stopped after three firmware write failures: ") + ex.Message;
+                            }
+                        }
+                    }
+                }
                 var row=new Dictionary<string,object> {
-                    {"serviceVersion",Version},{"instanceId",Instance},{"deviceGeneration",generation},{"revision",++revision},{"model",model},{"mode",mode},{"modeError",modeError},
+                    {"serviceVersion",Version},{"instanceId",Instance},{"deviceGeneration",generation},{"revision",++revision},{"model",model},{"mode",mode},{"modeError",policyError ?? modeError},
                     {"ac",power.PowerLineStatus==PowerLineStatus.Unknown ? null : (object)(power.PowerLineStatus==PowerLineStatus.Online)},
                     {"batteryPercent",battery && percent>=0 && percent<=1 ? (object)Math.Round(percent*100) : null},
                     {"charging",battery ? (object)((flag & BatteryChargeStatus.Charging)!=0) : null},
-                    {"packageW",packageW},{"cpuMHz",cpuMHz},
+                    {"packageW",packageW},{"cpuMHz",cpuMHz}, {"cpuPercent",cpuPercent}, {"batteryRateW",batteryRate},
+                    {"fan1Raw",fan1}, {"fan2Raw",fan2}, {"ecTempRaw",ecTemp}, {"typeCVbusRaw",vbus}, {"acpiTempC",acpiTemp},
+                    {"policy",policy}, {"smartOnBattery",smartOnBattery}, {"dailySmooth",Daily.Active},
                     {"timestamp",DateTime.UtcNow.ToString("o")}
                 };
                 lock(Gate) {
@@ -333,6 +400,30 @@ internal sealed class ControlService : ServiceBase
                     else if(!object.Equals(Get(req,"v"),1)) error="VersionMismatch";
                     else if(method=="setPerformanceMode")
                         ChangeMode(pipe, Get(req,"mode") as string, out error, out message, out result);
+                    else if(method=="setPerformancePolicy" || method=="setDailySmooth") {
+                        if(!IsInteractiveClient(pipe)) error = "AccessDenied";
+                        else if(!Monitor.TryEnter(DeviceGate, 1000)) error = "Busy";
+                        else try {
+                            if(method == "setPerformancePolicy") {
+                                string requested = Get(req, "policy") as string;
+                                object batteryOption = Get(req, "smartOnBattery");
+                                if((requested != "manual" && requested != "smart") || (batteryOption != null && !(batteryOption is bool))) error = "InvalidRequest";
+                                else if(!verifiedBios) { error = "CapabilityUnavailable"; message = "Firmware writes require the verified Dove4 Rev05 BIOS."; }
+                                else if(hardwareSuspended) error = "Busy";
+                                else {
+                                    if(Daily.Active) Daily.Set(false);
+                                    string currentMode = ReadMode();
+                                    policy = requested; smartOnBattery = batteryOption != null && (bool)batteryOption; policyError = null; Smart.Reset();
+                                    result = new {policy, smartOnBattery, mode = currentMode}; SampleWake.Set();
+                                }
+                            } else {
+                                object enabled = Get(req, "enabled");
+                                if(!(enabled is bool)) error = "InvalidRequest";
+                                else { Daily.Set((bool)enabled); if((bool)enabled) { policy = "manual"; Smart.Reset(); } result = new {dailySmooth = Daily.Active}; SampleWake.Set(); }
+                            }
+                        } catch(Exception ex) { error = "CapabilityUnavailable"; message = ex.Message; }
+                        finally { Monitor.Exit(DeviceGate); }
+                    }
                     else if(method=="subscribeHotkey") {
                         if(hotkeysReady) { StreamHotkeys(writer, id); return; }
                         error = "CapabilityUnavailable";
@@ -342,11 +433,15 @@ internal sealed class ControlService : ServiceBase
                     else if(method=="getSnapshot") result=row;
                     else if(method=="getCapabilities") {
                         var caps=new Dictionary<string,object>();
-                        foreach(var field in new[]{"mode","ac","batteryPercent","charging","packageW","cpuMHz"})
+                        foreach(var field in new[]{"mode","ac","batteryPercent","charging","packageW","cpuMHz","cpuPercent","batteryRateW","fan1Raw","fan2Raw","ecTempRaw","acpiTempC","typeCVbusRaw"})
                             caps[field]=Cap(row[field],field=="mode" && verifiedBios && row[field]!=null,
                                 field=="mode"?new[]{"balanced","performance"}:new string[0],
                                 field=="mode"?(row["modeError"] as string ?? (verifiedBios ? null : "Firmware writes require Dove4 Rev05"))
                                     :row[field]==null?"Reading unavailable":null);
+                        caps["policy"] = Cap(row["policy"], verifiedBios && row["mode"] != null, new[]{"manual", "smart"}, !verifiedBios ? "Firmware writes require Dove4 Rev05" : row["mode"] == null ? "Mode reading unavailable" : null);
+                        string dailyReason = null; bool dailyWritable = false;
+                        try { dailyWritable = Daily.Available(); } catch(Exception ex) { dailyReason = ex.Message; }
+                        caps["dailySmooth"] = Cap(row["dailySmooth"], dailyWritable, new string[0], dailyWritable ? null : (dailyReason ?? "Power setting unavailable"));
                         caps["hotkeys"] = new {readable = hotkeysReady, writable = false,
                             values = new string[0], reason = hotkeysReady ? null : "OEM hotkey event source unavailable"};
                         result=caps;
@@ -570,3 +665,153 @@ internal sealed class PackagePowerCounter : IDisposable
     [DllImport("pdh.dll", ExactSpelling = true)]
     static extern uint PdhCloseQuery(IntPtr query);
 }
+
+internal static class SensorMath
+{
+    internal static int Word(ulong value) { return (int)((value >> 16) & 0xffff); }
+    internal static int Byte(ulong value) { return (int)((value >> 16) & 0xff); }
+    internal static double BatteryRate(bool charging, bool discharging, double charge, double discharge) {
+        return charging ? charge / 1000.0 : discharging ? -discharge / 1000.0 : 0.0;
+    }
+}
+
+internal sealed class SmartPolicyEngine
+{
+    int ramp, cool, battery, failures;
+    internal void Reset() { ramp = cool = battery = failures = 0; }
+    internal void Success() { Reset(); }
+    internal bool Failure() { return ++failures >= 3; }
+    internal string Sample(string mode, bool? ac, bool onBattery, double? cpu, double? watts) {
+        if(mode == "balanced") {
+            cool = battery = 0;
+            ramp = ((ac == true || onBattery) && ((cpu.HasValue && cpu.Value >= 55) || (watts.HasValue && watts.Value >= 15))) ? ramp + 1 : 0;
+            return ramp >= 5 ? "performance" : null;
+        }
+        if(mode == "performance") {
+            ramp = 0;
+            battery = ac == false && !onBattery ? battery + 1 : 0;
+            cool = (cpu.HasValue || watts.HasValue) && (!cpu.HasValue || cpu.Value <= 25) && (!watts.HasValue || watts.Value <= 9) ? cool + 1 : 0;
+            return battery >= 3 || cool >= 12 ? "balanced" : null;
+        }
+        ramp = cool = battery = 0; return null;
+    }
+}
+
+internal sealed class PdhReading : IDisposable
+{
+    readonly string primary, fallback;
+    IntPtr query, counter;
+    bool primed, useFallback;
+    internal PdhReading(string primary, string fallback) { this.primary = primary; this.fallback = fallback; }
+    internal double? Read() {
+        if(query == IntPtr.Zero) {
+            if(Open(null, UIntPtr.Zero, out query) != 0) return null;
+            if(Add(query, useFallback ? fallback : primary, UIntPtr.Zero, out counter) != 0) {
+                if(!useFallback && fallback != null) { useFallback = true; if(Add(query, fallback, UIntPtr.Zero, out counter) != 0) { Dispose(); return null; } }
+                else { Dispose(); return null; }
+            }
+        }
+        if(Collect(query) != 0) { Dispose(); if(fallback != null) useFallback = true; return null; }
+        if(!primed) { primed = true; return null; }
+        Value v;
+        if(Format(counter, 0x00000200 | 0x00008000, IntPtr.Zero, out v) != 0 || v.Status > 1 || double.IsNaN(v.Number) || double.IsInfinity(v.Number)) { Dispose(); if(fallback != null) useFallback = true; return null; }
+        return v.Number;
+    }
+    public void Dispose() { if(query != IntPtr.Zero) Close(query); query = counter = IntPtr.Zero; primed = false; }
+    [StructLayout(LayoutKind.Sequential)] struct Value { internal uint Status; internal double Number; }
+    [DllImport("pdh.dll", EntryPoint="PdhOpenQueryW", CharSet=CharSet.Unicode)] static extern uint Open(string source, UIntPtr data, out IntPtr query);
+    [DllImport("pdh.dll", EntryPoint="PdhAddEnglishCounterW", CharSet=CharSet.Unicode)] static extern uint Add(IntPtr query, string path, UIntPtr data, out IntPtr counter);
+    [DllImport("pdh.dll", EntryPoint="PdhCollectQueryData")] static extern uint Collect(IntPtr query);
+    [DllImport("pdh.dll", EntryPoint="PdhGetFormattedCounterValue")] static extern uint Format(IntPtr counter, uint format, IntPtr type, out Value value);
+    [DllImport("pdh.dll", EntryPoint="PdhCloseQuery")] static extern uint Close(IntPtr query);
+}
+
+internal sealed class DailyBackup
+{
+    public string scheme { get; set; }
+    public string setting { get; set; }
+    public int ac { get; set; }
+    public int dc { get; set; }
+}
+
+internal sealed class DailySmooth
+{
+    readonly string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), @"MechrevoControl\daily-smooth-backup.json");
+    internal bool Active { get { if(!File.Exists(path)) return false; if(new FileInfo(path).Length == 0) { File.Delete(path); return false; } Load(); return true; } }
+    static string Run(string arguments) {
+        var start = new System.Diagnostics.ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "powercfg.exe"), arguments);
+        start.UseShellExecute = false; start.CreateNoWindow = true; start.RedirectStandardOutput = true; start.RedirectStandardError = true;
+        using(var process = System.Diagnostics.Process.Start(start)) {
+            var output = process.StandardOutput.ReadToEndAsync(); var error = process.StandardError.ReadToEndAsync();
+            if(!process.WaitForExit(10000)) {
+                try { process.Kill(); } catch { }
+                try { System.Threading.Tasks.Task.WaitAll(new System.Threading.Tasks.Task[] { output, error }, 1000); } catch { }
+                throw new System.TimeoutException("powercfg timed out.");
+            }
+            System.Threading.Tasks.Task.WaitAll(output, error);
+            if(process.ExitCode != 0) throw new InvalidOperationException("powercfg failed: " + error.Result);
+            return output.Result;
+        }
+    }
+    static DailyBackup Query(string scheme, string setting) {
+        string output = Run("/qh " + scheme + " SUB_PROCESSOR " + setting);
+        return ParsePowerSetting(output, scheme, setting);
+    }
+    internal static DailyBackup ParsePowerSetting(string output, string scheme, string setting) {
+        var matches = System.Text.RegularExpressions.Regex.Match(output, @"(?m)^ {4}\S[^\r\n]*:[ \t]*(0x[0-9a-fA-F]{8})[ \t]*\r?\n {4}\S[^\r\n]*:[ \t]*(0x[0-9a-fA-F]{8})[ \t]*\r?\n?\s*$");
+        if(!matches.Success) throw new InvalidOperationException("Power setting values unavailable: " + setting);
+        return new DailyBackup {scheme = scheme, setting = setting,
+            ac = Convert.ToInt32(matches.Groups[1].Value.Substring(2), 16), dc = Convert.ToInt32(matches.Groups[2].Value.Substring(2), 16)};
+    }
+    static DailyBackup Probe() {
+        string output = Run("/getactivescheme");
+        var match = System.Text.RegularExpressions.Regex.Match(output, @"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
+        if(!match.Success) throw new InvalidOperationException("Active power scheme unavailable.");
+        foreach(string setting in new[]{"LATENCYHINTEPP", "PERFLATENCYHINT", "PERFEPP"}) {
+            try { return Query(match.Value, setting); } catch(Exception) { }
+        }
+        throw new InvalidOperationException("No supported processor power setting found.");
+    }
+    internal bool Available() { if(Active) { Load(); return true; } Probe(); return true; }
+    internal static DailyBackup ParseBackup(string json) {
+        var serializer = new JavaScriptSerializer();
+        var values = serializer.DeserializeObject(json) as Dictionary<string, object>;
+        Guid scheme;
+        if(values == null || !values.ContainsKey("scheme") || !values.ContainsKey("setting") || !values.ContainsKey("ac") || !values.ContainsKey("dc") ||
+           !(values["scheme"] is string) || !Guid.TryParse((string)values["scheme"], out scheme) || !(values["setting"] is string) ||
+           ((string)values["setting"] != "LATENCYHINTEPP" && (string)values["setting"] != "PERFLATENCYHINT" && (string)values["setting"] != "PERFEPP") ||
+           !(values["ac"] is int) || !(values["dc"] is int) || (int)values["ac"] < 0 || (int)values["dc"] < 0)
+            throw new InvalidDataException("Invalid Daily Smooth backup.");
+        return serializer.Deserialize<DailyBackup>(json);
+    }
+    internal DailyBackup Load() { return ParseBackup(File.ReadAllText(path, Encoding.UTF8)); }
+    static void Write(DailyBackup backup, int ac, int dc) {
+        Run("/setacvalueindex " + backup.scheme + " SUB_PROCESSOR " + backup.setting + " " + ac);
+        Run("/setdcvalueindex " + backup.scheme + " SUB_PROCESSOR " + backup.setting + " " + dc);
+        string active = Run("/getactivescheme");
+        if(active.IndexOf(backup.scheme, StringComparison.OrdinalIgnoreCase) >= 0) Run("/setactive " + backup.scheme);
+        DailyBackup check = Query(backup.scheme, backup.setting);
+        if(check.ac != ac || check.dc != dc) throw new InvalidOperationException("Power setting readback mismatch.");
+    }
+    internal void Set(bool enabled) {
+        if(!enabled) {
+            if(!Active) return;
+            DailyBackup original = Load(); Write(original, original.ac, original.dc); File.Delete(path); return;
+        }
+        if(Active) return;
+        DailyBackup backup = Probe();
+        Directory.CreateDirectory(Path.GetDirectoryName(path));
+        string temp = path + ".tmp";
+        byte[] data = new UTF8Encoding(false).GetBytes(new JavaScriptSerializer().Serialize(backup));
+        using(var file = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None)) { file.Write(data, 0, data.Length); file.Flush(true); }
+        ParseBackup(File.ReadAllText(temp, Encoding.UTF8));
+        if(File.Exists(path)) File.Replace(temp, path, null); else File.Move(temp, path);
+        try { int target = backup.setting == "PERFLATENCYHINT" ? 1 : 0; Write(backup, target, target); }
+        catch(Exception ex) {
+            try { Write(backup, backup.ac, backup.dc); File.Delete(path); }
+            catch(Exception restore) { throw new InvalidOperationException("Apply failed: " + ex.Message + "; restore failed: " + restore.Message); }
+            throw;
+        }
+    }
+}
+

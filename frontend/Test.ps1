@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$LiveVerify
 )
 
@@ -15,6 +15,7 @@ $csc = Join-Path $framework 'csc.exe'
 
 $coreSources = @(
     (Join-Path $srcDir 'Models.cs'),
+    (Join-Path $srcDir 'SessionHardware.cs'),
     (Join-Path $srcDir 'Formatting.cs'),
     (Join-Path $srcDir 'IpcProtocol.cs'),
     (Join-Path $srcDir 'RevisionTracker.cs'),
@@ -30,9 +31,11 @@ $cscArgs = @(
     '/target:exe',
     '/platform:x64',
     '/utf8output',
+    '/warnaserror+',
     '/codepage:65001',
     "/out:$testExe",
     '/r:System.Core.dll',
+    '/r:System.Management.dll',
     '/r:System.Web.Extensions.dll'
 ) + $coreSources
 

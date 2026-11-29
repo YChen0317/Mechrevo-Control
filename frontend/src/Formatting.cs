@@ -177,6 +177,14 @@ namespace MechrevoControl.Frontend
             return "不可用";
         }
 
+        public static string FormatCpuPercent(double? value) { return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + "%" : "不可用"; }
+        public static string FormatBatteryRateW(double? value) { return !value.HasValue ? "不可用" : (value.Value > 0 ? "+" : "") + value.Value.ToString("0.0", CultureInfo.InvariantCulture) + " W " + (value.Value > 0 ? "充电" : value.Value < 0 ? "放电" : "空闲"); }
+        public static string FormatFanRaw(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) + " (原始值)" : "不可用"; }
+        public static string FormatEcTempRaw(int? value) { return FormatFanRaw(value); }
+        public static string FormatTypeCVbusRaw(int? value) { return FormatFanRaw(value); }
+        public static string FormatAcpiTempC(double? value) { return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + " °C" : "不可用"; }
+        public static string FormatPolicy(string value) { return value == "smart" ? "智能选档" : value == "manual" ? "手动固定" : "未知"; }
+
         public static OsdPayload FormatHotkeyOsd(HotkeyEventData evt)
         {
             string action = evt != null ? evt.Action : null;
@@ -355,6 +363,7 @@ namespace MechrevoControl.Frontend
                 {
                     text = state;
                 }
+                if (!unknown && evt.SessionMeasured) text += " (会话实测)";
                 return new OsdPayload
                 {
                     Title = "麦克风静音键",
