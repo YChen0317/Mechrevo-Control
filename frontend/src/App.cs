@@ -87,6 +87,7 @@ namespace MechrevoControl.Frontend
                     : (IDeviceClient)new NamedPipeDeviceClient(pipeName);
 
                 var tray = new TrayManager(isDemo, prefs.OsdEnabled);
+                var winKeyLocker = new WinKeyLocker();
                 MainWindow mainWindow = null;
                 OsdWindow osdWindow = null;
 
@@ -127,6 +128,7 @@ namespace MechrevoControl.Frontend
                         mainWindow.Close();
                         mainWindow = null;
                     }
+                    winKeyLocker.Dispose();
                     tray.Dispose();
                     if (activateEvent != null)
                     {
@@ -143,7 +145,8 @@ namespace MechrevoControl.Frontend
                     }
                     if (mainWindow == null)
                     {
-                        mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey);
+                        mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey, winKeyLocker);
+                        mainWindow.WinKeyChanged += delegate { tray.SetWinKeyLocked(winKeyLocker.IsHookActive); };
                         mainWindow.OsdEnabledChanged += delegate(object sender, bool enabled)
                         {
                             prefs.OsdEnabled = enabled;
@@ -252,6 +255,8 @@ namespace MechrevoControl.Frontend
                     }
                     else post();
                 };
+
+                tray.WinKeyToggleRequested += delegate { if (winKeyLocker.IsHookActive) winKeyLocker.Disable(); else winKeyLocker.Enable(); tray.SetWinKeyLocked(winKeyLocker.IsHookActive); if (mainWindow != null) mainWindow.SyncWinKey(); };
 
                 tray.OpenRequested += delegate
                 {

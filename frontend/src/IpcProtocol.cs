@@ -219,7 +219,17 @@ namespace MechrevoControl.Frontend
                 TypeCVbusRaw = ToNullableInt(GetValue(dict, "typeCVbusRaw")),
                 Policy = ToStringOrNull(GetValue(dict, "policy")),
                 SmartOnBattery = ToNullableBool(GetValue(dict, "smartOnBattery")),
-                DailySmooth = ToNullableBool(GetValue(dict, "dailySmooth"))
+                DailySmooth = ToNullableBool(GetValue(dict, "dailySmooth")),
+                BatteryDesignMWh = ToNullableInt(GetValue(dict, "batteryDesignMWh")),
+                BatteryFullMWh = ToNullableInt(GetValue(dict, "batteryFullMWh")),
+                BatteryHealthPercent = ToNullableDouble(GetValue(dict, "batteryHealthPercent")),
+                BatteryCycles = ToNullableInt(GetValue(dict, "batteryCycles")),
+                ChargeLimitMin = ToNullableInt(GetValue(dict, "chargeLimitMin")),
+                ChargeLimitMax = ToNullableInt(GetValue(dict, "chargeLimitMax")),
+                ChargeMode = ToNullableInt(GetValue(dict, "chargeMode")),
+                TouchpadEnabled = ToNullableBool(GetValue(dict, "touchpadEnabled")),
+                FnLockRaw = ToNullableInt(GetValue(dict, "fnLockRaw")),
+                KeyboardBacklight = ToStringOrNull(GetValue(dict, "keyboardBacklight"))
             };
         }
 
@@ -292,6 +302,14 @@ namespace MechrevoControl.Frontend
             caps.TypeCVbusRaw = caps.Get("typeCVbusRaw");
             caps.Policy = caps.Get("policy");
             caps.DailySmooth = caps.Get("dailySmooth");
+            caps.BatteryDesignMWh = caps.Get("batteryDesignMWh");
+            caps.BatteryFullMWh = caps.Get("batteryFullMWh");
+            caps.BatteryHealthPercent = caps.Get("batteryHealthPercent");
+            caps.BatteryCycles = caps.Get("batteryCycles");
+            caps.ChargeLimit = caps.Get("chargeLimit");
+            caps.TouchpadEnabled = caps.Get("touchpadEnabled");
+            caps.FnLockRaw = caps.Get("fnLockRaw");
+            caps.KeyboardBacklight = caps.Get("keyboardBacklight");
 
             return caps;
         }

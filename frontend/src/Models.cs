@@ -50,6 +50,17 @@ namespace MechrevoControl.Frontend
         public bool? SmartOnBattery { get; set; }
         public bool? DailySmooth { get; set; }
 
+        public int? BatteryDesignMWh { get; set; }
+        public int? BatteryFullMWh { get; set; }
+        public double? BatteryHealthPercent { get; set; }
+        public int? BatteryCycles { get; set; }
+        public int? ChargeLimitMin { get; set; }
+        public int? ChargeLimitMax { get; set; }
+        public int? ChargeMode { get; set; }
+        public bool? TouchpadEnabled { get; set; }
+        public int? FnLockRaw { get; set; }
+        public string KeyboardBacklight { get; set; }
+
         public DeviceSnapshot Clone()
         {
             return new DeviceSnapshot
@@ -77,7 +88,17 @@ namespace MechrevoControl.Frontend
                 TypeCVbusRaw = TypeCVbusRaw,
                 Policy = Policy,
                 SmartOnBattery = SmartOnBattery,
-                DailySmooth = DailySmooth
+                DailySmooth = DailySmooth,
+                BatteryDesignMWh = BatteryDesignMWh,
+                BatteryFullMWh = BatteryFullMWh,
+                BatteryHealthPercent = BatteryHealthPercent,
+                BatteryCycles = BatteryCycles,
+                ChargeLimitMin = ChargeLimitMin,
+                ChargeLimitMax = ChargeLimitMax,
+                ChargeMode = ChargeMode,
+                TouchpadEnabled = TouchpadEnabled,
+                FnLockRaw = FnLockRaw,
+                KeyboardBacklight = KeyboardBacklight
             };
         }
     }
@@ -129,6 +150,14 @@ namespace MechrevoControl.Frontend
         public FeatureCapability TypeCVbusRaw { get; set; }
         public FeatureCapability Policy { get; set; }
         public FeatureCapability DailySmooth { get; set; }
+        public FeatureCapability BatteryDesignMWh { get; set; }
+        public FeatureCapability BatteryFullMWh { get; set; }
+        public FeatureCapability BatteryHealthPercent { get; set; }
+        public FeatureCapability BatteryCycles { get; set; }
+        public FeatureCapability ChargeLimit { get; set; }
+        public FeatureCapability TouchpadEnabled { get; set; }
+        public FeatureCapability FnLockRaw { get; set; }
+        public FeatureCapability KeyboardBacklight { get; set; }
         public Dictionary<string, FeatureCapability> All { get; set; }
 
         public DeviceCapabilities()
@@ -172,6 +201,14 @@ namespace MechrevoControl.Frontend
             copy.TypeCVbusRaw = copy.Get("typeCVbusRaw");
             copy.Policy = copy.Get("policy");
             copy.DailySmooth = copy.Get("dailySmooth");
+            copy.BatteryDesignMWh = copy.Get("batteryDesignMWh");
+            copy.BatteryFullMWh = copy.Get("batteryFullMWh");
+            copy.BatteryHealthPercent = copy.Get("batteryHealthPercent");
+            copy.BatteryCycles = copy.Get("batteryCycles");
+            copy.ChargeLimit = copy.Get("chargeLimit");
+            copy.TouchpadEnabled = copy.Get("touchpadEnabled");
+            copy.FnLockRaw = copy.Get("fnLockRaw");
+            copy.KeyboardBacklight = copy.Get("keyboardBacklight");
 
             return copy;
         }

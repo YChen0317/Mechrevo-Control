@@ -19,7 +19,7 @@ internal sealed class ControlService : ServiceBase
     const string Pipe = "Mechrevo.Control.v1";
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly string Instance = Guid.NewGuid().ToString();
-    const string Version = "0.4.0";
+    const string Version = "0.5.0";
     const string VerifiedBios = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05";
     static readonly object DeviceGate = new object();
     static readonly AutoResetEvent SampleWake = new AutoResetEvent(false);
@@ -31,7 +31,8 @@ internal sealed class ControlService : ServiceBase
             hardwareSuspended = suspended;
             deviceGeneration++;
             snapshot = null;
-            hotkeysReady = false;
+            touchpadState = null; keyboardState = null; touchpadEventRevision++;
+            hotkeysReady = false; activeHotkeyWatcher = null;
             Monitor.PulseAll(Gate);
         }
         SampleWake.Set();
@@ -47,6 +48,10 @@ internal sealed class ControlService : ServiceBase
     static readonly List<BlockingCollection<HotkeyNotice>> HotkeyClients = new List<BlockingCollection<HotkeyNotice>>();
     static volatile bool hotkeysReady;
     static long hotkeyRevision;
+    static bool? touchpadState;
+    static string keyboardState;
+    static object activeHotkeyWatcher;
+    static long touchpadEventRevision;
 
     sealed class HotkeyNotice {
         public long Revision;
@@ -54,7 +59,7 @@ internal sealed class ControlService : ServiceBase
         public object Data;
     }
 
-    static void OnFirmwareEvent(int generation, EventArrivedEventArgs evt) {
+    static void OnFirmwareEvent(int generation, object watcherToken, EventArrivedEventArgs evt) {
         uint code;
         using(var row = evt.NewEvent) {
             try { code = Convert.ToUInt32(row["Force"]); }
@@ -77,15 +82,27 @@ internal sealed class ControlService : ServiceBase
             case 0xA2: action = "refreshRate"; state = null; break;
             default: return;
         }
-        lock(HotkeyGate) {
-            if(hardwareSuspended || generation != deviceGeneration) return;
-            long sequence = ++hotkeyRevision;
-            var notice = new HotkeyNotice {
-                Revision = sequence,
-                Generation = generation,
-                Data = new {id = Instance + ":" + sequence, timestamp = DateTime.UtcNow.ToString("o"), action, state, code}
-            };
-            foreach(var client in HotkeyClients) if(!client.IsAddingCompleted && !client.TryAdd(notice)) client.CompleteAdding();
+        lock(Gate) {
+            if(hardwareSuspended || generation != deviceGeneration || watcherToken != activeHotkeyWatcher) return;
+            if(code == 0x30 || code == 0x31) { touchpadState = code == 0x31; touchpadEventRevision++; }
+            if(code >= 0x20 && code <= 0x22) keyboardState = state;
+            if(snapshot != null && (code == 0x30 || code == 0x31 || (code >= 0x20 && code <= 0x22))) {
+                snapshot = new Dictionary<string, object>(snapshot);
+                snapshot["touchpadEnabled"] = touchpadState;
+                snapshot["keyboardBacklight"] = keyboardState;
+                snapshot["revision"] = ++revision;
+                snapshot["timestamp"] = DateTime.UtcNow.ToString("o");
+                Monitor.PulseAll(Gate);
+            }
+            lock(HotkeyGate) {
+                long sequence = ++hotkeyRevision;
+                var notice = new HotkeyNotice {
+                    Revision = sequence,
+                    Generation = generation,
+                    Data = new {id = Instance + ":" + sequence, timestamp = DateTime.UtcNow.ToString("o"), action, state, code}
+                };
+                foreach(var client in HotkeyClients) if(!client.IsAddingCompleted && !client.TryAdd(notice)) client.CompleteAdding();
+            }
         }
     }
 
@@ -101,24 +118,43 @@ internal sealed class ControlService : ServiceBase
             }
             int generation = deviceGeneration;
             var ended = new object();
+            object watcherToken = new object();
             bool wasStopped = false;
             try {
                 using(var watcher = new ManagementEventWatcher(@"root\wmi", "SELECT * FROM OemWMIEvent")) {
-                    watcher.EventArrived += (_, evt) => OnFirmwareEvent(generation, evt);
+                    watcher.EventArrived += (_, evt) => OnFirmwareEvent(generation, watcherToken, evt);
                     watcher.Stopped += (_, args) => {
-                        lock(ended) { wasStopped = true; Monitor.PulseAll(ended); }
+                        lock(ended) {
+                            wasStopped = true;
+                            lock(Gate) if(activeHotkeyWatcher == watcherToken) { activeHotkeyWatcher = null; hotkeysReady = false; }
+                            Monitor.PulseAll(ended);
+                        }
                     };
+                    lock(Gate) activeHotkeyWatcher = watcherToken;
                     watcher.Start();
                     lock(ended) {
                         lock(Gate) hotkeysReady = !wasStopped && !hardwareSuspended && generation == deviceGeneration;
                         while(!stopping && !hardwareSuspended && generation == deviceGeneration && !wasStopped)
                             Monitor.Wait(ended, 500);
-                        hotkeysReady = false;
+                        lock(Gate) { hotkeysReady = false; if(activeHotkeyWatcher == watcherToken) activeHotkeyWatcher = null; }
                     }
                 }
             } catch(Exception ex) {
                 hotkeysReady = false;
                 System.Diagnostics.Trace.WriteLine(ex);
+            }
+            lock(Gate) {
+                if(activeHotkeyWatcher == watcherToken) activeHotkeyWatcher = null;
+                if(generation == deviceGeneration && !hotkeysReady) {
+                    keyboardState = null;
+                    if(snapshot != null && snapshot["keyboardBacklight"] != null) {
+                        snapshot = new Dictionary<string, object>(snapshot);
+                        snapshot["keyboardBacklight"] = null;
+                        snapshot["revision"] = ++revision;
+                        snapshot["timestamp"] = DateTime.UtcNow.ToString("o");
+                        Monitor.PulseAll(Gate);
+                    }
+                }
             }
             if(!stopping && generation == deviceGeneration) Thread.Sleep(3000);
         }
@@ -279,6 +315,32 @@ internal sealed class ControlService : ServiceBase
         return null;
     }
     static object Try(Func<object> read) { try {return read();} catch(Exception) {return null;} }
+    static object BatteryField(string cls, string field) {
+        using(var q = new ManagementObjectSearcher(@"root\wmi", "SELECT " + field + " FROM " + cls + " WHERE Active=TRUE"))
+        using(var rows = q.Get()) foreach(ManagementObject row in rows) using(row) {
+            if(row[field] == null) return null;
+            uint value = Convert.ToUInt32(row[field]);
+            return value <= int.MaxValue ? (object)(int)value : null;
+        }
+        return null;
+    }
+    static byte[] ReadOemCommand(byte command) {
+        const string wmiNamespace = "root/wmi";
+        using(var session = CimSession.Create(null))
+        using(var options = new Microsoft.Management.Infrastructure.Options.CimOperationOptions { Timeout = TimeSpan.FromSeconds(3) }) {
+            foreach(var row in session.QueryInstances(wmiNamespace, "WQL", "SELECT * FROM OemWMIMethod WHERE Active=TRUE", options)) using(row)
+            using(var parameters = new CimMethodParametersCollection()) {
+                byte[] input = new byte[64]; input[0] = 0x03; input[1] = command;
+                parameters.Add(CimMethodParameter.Create("u8Input", input, Microsoft.Management.Infrastructure.CimType.UInt8Array, CimFlags.In));
+                using(var output = session.InvokeMethod(wmiNamespace, row, "OemWMIfun", parameters, options)) {
+                    if(output == null || output.ReturnValue == null || output.ReturnValue.Value == null || !Convert.ToBoolean(output.ReturnValue.Value)) return null;
+                    var result = output.OutParameters["u8Output"];
+                    return result == null ? null : result.Value as byte[];
+                }
+            }
+        }
+        return null;
+    }
     static object BatteryRate() {
         using(var q = new ManagementObjectSearcher(@"root\wmi", "SELECT Charging, Discharging, ChargeRate, DischargeRate FROM BatteryStatus WHERE Active=TRUE"))
         using(var rows = q.Get()) foreach(ManagementObject row in rows) using(row) {
@@ -308,6 +370,8 @@ internal sealed class ControlService : ServiceBase
         verifiedBios = string.Equals(Try(()=>First("Win32_BIOS","SMBIOSBIOSVersion")) as string, VerifiedBios, StringComparison.Ordinal);
         biosChecked = true;
         int priorGeneration = -1;
+        object design = null, full = null, cycles = null, chargeMin = null, chargeMax = null, chargeMode = null, fnRaw = null;
+        long lastSlow = 0;
         while(!stopping) {
             if(hardwareSuspended) {
                 SampleWake.WaitOne(2000);
@@ -318,6 +382,9 @@ internal sealed class ControlService : ServiceBase
                 packagePower.Dispose(); cpu.Dispose(); temp.Dispose();
                 lock(DeviceGate) Smart.Reset();
                 priorGeneration = generation;
+                design = null;
+                full = cycles = chargeMin = chargeMax = chargeMode = fnRaw = null;
+                lastSlow = 0;
             }
             var power=SystemInformation.PowerStatus;
             var flag=power.BatteryChargeStatus;
@@ -330,6 +397,20 @@ internal sealed class ControlService : ServiceBase
             object batteryRate = Try(() => BatteryRate());
             lock(DeviceGate) {
                 if(hardwareSuspended || generation != deviceGeneration) continue;
+                if(lastSlow == 0 || System.Diagnostics.Stopwatch.GetTimestamp() - lastSlow >= 30L * System.Diagnostics.Stopwatch.Frequency) {
+                    lastSlow = System.Diagnostics.Stopwatch.GetTimestamp();
+                    if(design == null) design = Try(() => BatteryField("BatteryStaticData", "DesignedCapacity"));
+                    full = Try(() => BatteryField("BatteryFullChargedCapacity", "FullChargedCapacity"));
+                    cycles = Try(() => BatteryField("BatteryCycleCount", "CycleCount"));
+                    object limit = verifiedBios ? Try(() => InvokeUInt64Method("EmdAcpi_BatteryChargeRationing", "GetBatteryChargeRationing", 0UL)) : null;
+                    chargeMin = limit == null ? null : (object)SensorMath.Byte((ulong)limit);
+                    chargeMax = limit == null ? null : (object)SensorMath.HighByte((ulong)limit);
+                    chargeMode = verifiedBios ? Try(() => SensorMath.Byte(InvokeUInt64Method("EmdAcpi_Battery_Charge_Mode", "Get_Battery_Charge_Mode", 0UL))) : null;
+                    long observedRevision; lock(Gate) observedRevision = touchpadEventRevision;
+                    object touch = verifiedBios ? Try(() => SensorMath.Touchpad(ReadOemCommand(0x07))) : null;
+                    fnRaw = verifiedBios ? Try(() => SensorMath.FnLock(ReadOemCommand(0x03))) : null;
+                    lock(Gate) if(generation == deviceGeneration && observedRevision == touchpadEventRevision) touchpadState = touch as bool?;
+                }
                 string mode = null, modeError = null;
                 try {mode = ReadMode();} catch(Exception ex) {modeError = ex.Message;}
                 object fan1 = verifiedBios ? Try(() => SensorMath.Word(InvokeUInt64Method("EmdAcpi_FanControl", "GetFanSpeed", 1UL))) : null;
@@ -360,17 +441,23 @@ internal sealed class ControlService : ServiceBase
                     }
                 }
                 var row=new Dictionary<string,object> {
-                    {"serviceVersion",Version},{"instanceId",Instance},{"deviceGeneration",generation},{"revision",++revision},{"model",model},{"mode",mode},{"modeError",policyError ?? modeError},
+                    {"serviceVersion",Version},{"instanceId",Instance},{"deviceGeneration",generation},{"model",model},{"mode",mode},{"modeError",policyError ?? modeError},
                     {"ac",power.PowerLineStatus==PowerLineStatus.Unknown ? null : (object)(power.PowerLineStatus==PowerLineStatus.Online)},
                     {"batteryPercent",battery && percent>=0 && percent<=1 ? (object)Math.Round(percent*100) : null},
                     {"charging",battery ? (object)((flag & BatteryChargeStatus.Charging)!=0) : null},
                     {"packageW",packageW},{"cpuMHz",cpuMHz}, {"cpuPercent",cpuPercent}, {"batteryRateW",batteryRate},
                     {"fan1Raw",fan1}, {"fan2Raw",fan2}, {"ecTempRaw",ecTemp}, {"typeCVbusRaw",vbus}, {"acpiTempC",acpiTemp},
+                    {"batteryDesignMWh",design}, {"batteryFullMWh",full}, {"batteryCycles",cycles},
+                    {"batteryHealthPercent",SensorMath.BatteryHealth(design as int?, full as int?)},
+                    {"chargeLimitMin",chargeMin}, {"chargeLimitMax",chargeMax}, {"chargeMode",chargeMode},
+                    {"fnLockRaw",fnRaw},
                     {"policy",policy}, {"smartOnBattery",smartOnBattery}, {"dailySmooth",Daily.Active},
                     {"timestamp",DateTime.UtcNow.ToString("o")}
                 };
                 lock(Gate) {
                     if(!hardwareSuspended && generation == deviceGeneration) {
+                        row["revision"] = ++revision;
+                        row["touchpadEnabled"] = touchpadState; row["keyboardBacklight"] = keyboardState;
                         snapshot = row;
                         Monitor.PulseAll(Gate);
                     }
@@ -438,6 +525,12 @@ internal sealed class ControlService : ServiceBase
                                 field=="mode"?new[]{"balanced","performance"}:new string[0],
                                 field=="mode"?(row["modeError"] as string ?? (verifiedBios ? null : "Firmware writes require Dove4 Rev05"))
                                     :row[field]==null?"Reading unavailable":null);
+                        foreach(var field in new[]{"batteryDesignMWh","batteryFullMWh","batteryHealthPercent","batteryCycles"})
+                            caps[field] = Cap(row[field], false, new string[0], row[field] == null ? "Reading unavailable" : null);
+                        caps["chargeLimit"] = Cap(row["chargeLimitMin"] ?? row["chargeLimitMax"] ?? row["chargeMode"], false, new string[0], "Firmware charge-limit writes disabled: WMDA setter lacks zero guard");
+                        caps["touchpadEnabled"] = Cap(row["touchpadEnabled"], false, new string[0], "Firmware touchpad writes disabled: persistence unverified");
+                        caps["fnLockRaw"] = Cap(row["fnLockRaw"], false, new string[0], "Firmware Fn lock writes disabled: polarity unverified");
+                        caps["keyboardBacklight"] = Cap(row["keyboardBacklight"], false, new[]{"off", "low", "high"}, "Read via hotkey events only (GKBT mutates EC)");
                         caps["policy"] = Cap(row["policy"], verifiedBios && row["mode"] != null, new[]{"manual", "smart"}, !verifiedBios ? "Firmware writes require Dove4 Rev05" : row["mode"] == null ? "Mode reading unavailable" : null);
                         string dailyReason = null; bool dailyWritable = false;
                         try { dailyWritable = Daily.Available(); } catch(Exception ex) { dailyReason = ex.Message; }
@@ -668,6 +761,17 @@ internal sealed class PackagePowerCounter : IDisposable
 
 internal static class SensorMath
 {
+    internal static double? BatteryHealth(int? design, int? full) {
+        return design.HasValue && design.Value > 0 && full.HasValue && full.Value >= 0 ? (double?)Math.Round(full.Value * 100.0 / design.Value, 1) : null;
+    }
+    internal static int HighByte(ulong value) { return (int)((value >> 24) & 0xff); }
+    internal static bool? Touchpad(byte[] output) {
+        if(output == null || output.Length < 2 || output[0] != 0 || output[1] > 1) return null;
+        return output[1] == 1;
+    }
+    internal static int? FnLock(byte[] output) {
+        return output != null && output.Length >= 2 && output[0] == 0 ? (int?)output[1] : null;
+    }
     internal static int Word(ulong value) { return (int)((value >> 16) & 0xffff); }
     internal static int Byte(ulong value) { return (int)((value >> 16) & 0xff); }
     internal static double BatteryRate(bool charging, bool discharging, double charge, double discharge) {

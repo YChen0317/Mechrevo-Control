@@ -16,6 +16,7 @@ $csc = Join-Path $framework 'csc.exe'
 $coreSources = @(
     (Join-Path $srcDir 'Models.cs'),
     (Join-Path $srcDir 'SessionHardware.cs'),
+    (Join-Path $srcDir 'WinKeyLocker.cs'),
     (Join-Path $srcDir 'Formatting.cs'),
     (Join-Path $srcDir 'IpcProtocol.cs'),
     (Join-Path $srcDir 'RevisionTracker.cs'),

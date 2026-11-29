@@ -10,7 +10,8 @@
 
 IPC 使用 `Mechrevo.Control.v1`。客户端按服务 ACL 请求读取、写入数据和同步所需的权限，提供 Identification 级别身份供服务检查。客户端请求示例见 `ControlService.cs` 的 `Request`。切档后刷新快照。断线恢复后，先读取实际档位再处理下一次用户请求。
 
-[0.3.1 实机基线包](dist/Mechrevo-0.3.1.zip) · [0.4.0 候选扩展包（含智能选档 / 日用流畅 / 扩展传感器）](dist/Mechrevo-0.4.0.zip) · [IPC v1](../contracts/v1.json) · [切档实机记录](switch-validation.md) · [前端重写交接](../docs/frontend-handoff.md)
+[0.3.1 实机基线包](dist/Mechrevo-0.3.1.zip) · [0.4.0 实机已升级包](dist/Mechrevo-0.4.0.zip) · [0.5.0 候选扩展包（含电池健康/只读限充/触摸板Fn背光追踪）](dist/Mechrevo-0.5.0.zip) · [IPC v1](../contracts/v1.json) · [切档实机记录](switch-validation.md) · [AML 安全调研](../docs/research/dove4-aml-controls.md) · [前端重写交接](../docs/frontend-handoff.md)
 
-- `backend/dist/Mechrevo-0.3.1.zip` SHA-256：`D350FD02E23DAB007DC5405297E28EBBFD798516AC6E3C86C63C2CC2D54688CD`（已全量实机验收）
-- `backend/dist/Mechrevo-0.4.0.zip` SHA-256：`E486581DA754E760ED2226A3BAB23E05240B2B63AB328E14B2B929A8616A437F`（已通过 53/53 单元测试，待管理员双击 `Update.cmd` 升级后执行真机受控验收）
+- `backend/dist/Mechrevo-0.3.1.zip` SHA-256：`D350FD02E23DAB007DC5405297E28EBBFD798516AC6E3C86C63C2CC2D54688CD`
+- `backend/dist/Mechrevo-0.4.0.zip` SHA-256：`E486581DA754E760ED2226A3BAB23E05240B2B63AB328E14B2B929A8616A437F`（已在目标机升级上线）
+- `backend/dist/Mechrevo-0.5.0.zip` SHA-256：`FB58EF694B390F9B4DBFCC2014526A20EDA0C9E5A3BD7CB8177A6E576241B095`（已通过 60/60 单元测试与 3 秒 CIM 超时安全修补，待管理员双击 `Update.cmd` 升级实测）
