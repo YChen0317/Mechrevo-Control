@@ -1,0 +1,677 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipes;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using MechrevoControl.Frontend;
+
+internal static class ClientTests
+{
+    private static int _passed;
+    private static int _failed;
+
+    private static void AssertTrue(bool cond, string name)
+    {
+        if (cond)
+        {
+            _passed++;
+            Console.WriteLine("[PASS] " + name);
+        }
+        else
+        {
+            _failed++;
+            Console.WriteLine("[FAIL] " + name);
+        }
+    }
+
+    private static void AssertEqual(object expected, object actual, string name)
+    {
+        bool eq = (expected == null && actual == null) || (expected != null && expected.Equals(actual));
+        if (eq)
+        {
+            _passed++;
+            Console.WriteLine("[PASS] " + name);
+        }
+        else
+        {
+            _failed++;
+            Console.WriteLine(string.Format("[FAIL] {0}: expected='{1}', actual='{2}'", name, expected, actual));
+        }
+    }
+
+    private static int Main(string[] args)
+    {
+        bool liveVerify = args != null && args.Length > 0 && string.Equals(args[0], "--live", StringComparison.OrdinalIgnoreCase);
+        if (liveVerify)
+        {
+            return RunLiveVerify();
+        }
+
+        RunProtocolAndFormattingTests();
+        RunRevisionTrackerTests();
+        RunDemoClientTests();
+        RunMockPipeIntegrationTests();
+
+        Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunProtocolAndFormattingTests()
+    {
+        string req = IpcProtocol.SerializeRequest("req-1", "setPerformanceMode", "performance");
+        AssertTrue(req.EndsWith("\n") && !req.EndsWith("\r\n"), "Request uses LF termination without CRLF");
+        AssertTrue(IpcProtocol.Utf8NoBom.GetByteCount(req) <= 4096, "Request stays within 4096 bytes");
+
+        string zeroSnapJson = "{\"v\":1,\"requestId\":\"r1\",\"result\":{\"serviceVersion\":\"0.3.1\",\"instanceId\":\"id-1\",\"deviceGeneration\":2,\"revision\":5,\"timestamp\":\"2026-11-29T10:00:00Z\",\"model\":\"WUJIE Series\",\"mode\":\"balanced\",\"modeError\":null,\"ac\":false,\"batteryPercent\":0,\"charging\":false,\"packageW\":0,\"cpuMHz\":0}}";
+        ParsedIpcResponse zeroResp = IpcProtocol.ParseResponse(zeroSnapJson, "r1");
+        DeviceSnapshot zeroSnap = IpcProtocol.ParseSnapshot(zeroResp.Result);
+        AssertEqual(false, zeroSnap.Ac, "Zero snapshot ac=false preserved");
+        AssertEqual(0.0, zeroSnap.BatteryPercent, "Zero snapshot batteryPercent=0 preserved");
+        AssertEqual(false, zeroSnap.Charging, "Zero snapshot charging=false preserved");
+        AssertEqual(0.0, zeroSnap.PackageW, "Zero snapshot packageW=0 preserved");
+        AssertEqual(0.0, zeroSnap.CpuMHz, "Zero snapshot cpuMHz=0 preserved");
+
+        AssertEqual("0%", Formatting.FormatBatteryPercent(zeroSnap.BatteryPercent), "Format zero batteryPercent as 0%");
+        AssertEqual("0.0 W", Formatting.FormatPackageW(zeroSnap.PackageW), "Format zero packageW as 0.0 W");
+        AssertEqual("0 MHz", Formatting.FormatCpuMHz(zeroSnap.CpuMHz), "Format zero cpuMHz as 0 MHz");
+        AssertEqual("未充电", Formatting.FormatCharging(false, false), "Format false/false charging as 未充电");
+        AssertEqual("已接电，未充电", Formatting.FormatCharging(false, true), "Format false/true charging as 已接电，未充电");
+
+        AssertEqual("不可用", Formatting.FormatBatteryPercent(null), "Format null batteryPercent as 不可用");
+        AssertEqual("不可用", Formatting.FormatPackageW(null), "Format null packageW as 不可用");
+        AssertEqual("不可用", Formatting.FormatCpuMHz(null), "Format null cpuMHz as 不可用");
+        AssertEqual("未知", Formatting.FormatCharging(null, true), "Format null charging as 未知");
+        AssertEqual("未知", Formatting.FormatMode(null), "Format null mode as 未知");
+
+        OsdPayload tpOff = Formatting.FormatHotkeyOsd(new HotkeyEventData { Action = "touchpad", State = "off", Code = 0x30 });
+        AssertEqual("触摸板", tpOff.Title, "Touchpad OSD title");
+        AssertEqual("已关闭", tpOff.StatusText, "Touchpad off OSD status");
+        AssertTrue(!tpOff.IsStateUnknown, "Touchpad off is known");
+
+        OsdPayload kbLow = Formatting.FormatHotkeyOsd(new HotkeyEventData { Action = "keyboardBacklight", State = "low", Code = 0x21 });
+        AssertEqual("半亮", kbLow.StatusText, "Keyboard backlight low OSD status");
+        AssertEqual(1, kbLow.LevelIndex, "Keyboard backlight level index");
+
+        OsdPayload micUnknown = Formatting.FormatHotkeyOsd(new HotkeyEventData { Action = "microphoneMute", State = null, Code = 0xA1 });
+        AssertTrue(micUnknown.IsStateUnknown, "Microphone null state flagged unknown");
+        AssertEqual("已收到按键，状态未知", micUnknown.StatusText, "Microphone null state text");
+
+        OsdPayload rrUnknown = Formatting.FormatHotkeyOsd(new HotkeyEventData { Action = "refreshRate", State = null, Code = 0xA2 });
+        AssertTrue(rrUnknown.IsStateUnknown, "Refresh rate null state flagged unknown");
+    }
+
+    private static void RunRevisionTrackerTests()
+    {
+        var tracker = new RevisionTracker();
+        bool needCaps;
+
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 10 }, out needCaps), "Initial snapshot accepted");
+        AssertTrue(needCaps, "Initial snapshot requests capabilities refresh");
+
+        AssertTrue(!tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 10 }, out needCaps), "Duplicate revision dropped");
+        AssertTrue(!tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 9 }, out needCaps), "Older revision dropped");
+
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 11 }, out needCaps), "Next revision accepted");
+        AssertTrue(!needCaps, "Contiguous revision does not force capabilities refresh");
+
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 14 }, out needCaps), "Gap revision accepted");
+        AssertTrue(needCaps, "Gap revision requests capabilities refresh");
+
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 2, Revision = 15 }, out needCaps), "Generation bump accepted");
+        AssertTrue(needCaps, "Generation bump requests capabilities refresh");
+
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-2", DeviceGeneration = 0, Revision = 1 }, out needCaps), "New instanceId resets revision cleanly");
+        AssertTrue(needCaps, "New instanceId requests capabilities refresh");
+
+        AssertTrue(tracker.AcceptHotkey("inst-1", 1), "Hotkey rev 1 accepted");
+        AssertTrue(!tracker.AcceptHotkey("inst-1", 1), "Duplicate hotkey rev dropped");
+        AssertTrue(tracker.AcceptHotkeyHeartbeat("inst-1", 2), "Hotkey heartbeat accepted");
+        AssertTrue(tracker.AcceptHotkey("inst-1", 2), "Hotkey rev 2 after heartbeat with same rev 2 accepted");
+        AssertTrue(tracker.AcceptHotkey("inst-2", 1), "New instanceId hotkey rev 1 accepted");
+    }
+
+    private static void RunDemoClientTests()
+    {
+        using (var demo = new DemoDeviceClient())
+        {
+            demo.Start();
+            DeviceClientState s0 = demo.GetState();
+            AssertTrue(s0.IsDemo, "Demo state marked IsDemo");
+            AssertEqual("balanced", s0.Snapshot.Mode, "Demo initial mode balanced");
+
+            ModeSwitchResult r1 = demo.SetPerformanceModeAsync("performance", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(r1.Success && r1.ConfirmedMode == "performance", "Demo switches to performance");
+
+            demo.SetScenarioReadbackFailure();
+            ModeSwitchResult rFail = demo.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(!rFail.Success && rFail.ErrorCode == "ReadbackMismatch", "Demo simulates ReadbackMismatch");
+            AssertEqual("performance", demo.GetState().Snapshot.Mode, "Demo preserves firmware mode after mismatch");
+
+            demo.SimulateDisconnect();
+            AssertTrue(demo.GetState().IsSnapshotStale, "Demo disconnect marks snapshot stale");
+            ModeSwitchResult rOff = demo.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+            AssertTrue(!rOff.Success && rOff.ErrorCode == "ServiceOffline", "Demo disconnect blocks writes");
+
+            demo.SimulateReconnect();
+            AssertTrue(!demo.GetState().IsSnapshotStale, "Demo reconnect clears stale flag");
+
+            demo.SetScenarioAllUnknown();
+            AssertTrue(demo.GetState().Snapshot.PackageW == null, "Demo unknown sets packageW null");
+
+            demo.SetScenarioZeroValues();
+            AssertEqual(0.0, demo.GetState().Snapshot.PackageW, "Demo zero sets packageW 0.0");
+            AssertEqual(0.0, demo.GetState().Snapshot.BatteryPercent, "Demo zero sets batteryPercent 0");
+
+            HotkeyEventData receivedHotkey = null;
+            demo.HotkeyReceived += delegate(object sender, HotkeyEventData evt) { receivedHotkey = evt; };
+            demo.EmitDemoHotkey("touchpad", "off", 0x30);
+            AssertTrue(receivedHotkey != null && receivedHotkey.Action == "touchpad" && receivedHotkey.State == "off", "Demo emits hotkey event");
+            demo.Stop();
+        }
+    }
+
+    private static void RunMockPipeIntegrationTests()
+    {
+        string pipeName = "Mechrevo.Control.v1.Test." + Guid.NewGuid().ToString("N");
+        using (var mock = new MockPipeServer(pipeName))
+        {
+            mock.Start();
+            using (var client = new NamedPipeDeviceClient(pipeName))
+            {
+                HotkeyEventData latestHotkey = null;
+                var hotkeyArrived = new ManualResetEventSlim(false);
+                client.HotkeyReceived += delegate(object sender, HotkeyEventData evt)
+                {
+                    latestHotkey = evt;
+                    hotkeyArrived.Set();
+                };
+
+                client.Start();
+                bool connected = WaitUntil(() =>
+                {
+                    DeviceClientState st = client.GetState();
+                    return st.Phase == ConnectionPhase.Connected && st.Snapshot != null && st.Capabilities != null && st.HotkeyStreamAvailable;
+                }, 6000);
+                AssertTrue(connected, "NamedPipeDeviceClient connects, fetches snapshot/capabilities, and opens both streams");
+
+                ModeSwitchResult sw1 = client.SetPerformanceModeAsync("performance", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(sw1.Success && sw1.ConfirmedMode == "performance",
+                    "Mock pipe switches balanced -> performance" + (sw1.Success ? "" : (" [" + sw1.ErrorCode + ": " + sw1.ErrorMessage + "]")));
+                AssertEqual("performance", client.GetState().Snapshot.Mode, "Client state reflects performance after readback");
+
+                mock.SendHotkey("touchpad", "off", 0x30);
+                AssertTrue(hotkeyArrived.Wait(3000) && latestHotkey != null && latestHotkey.Action == "touchpad", "Dedicated hotkey stream delivers touchpad event");
+
+                hotkeyArrived.Reset();
+                mock.SendHotkey("microphoneMute", null, 0xA1);
+                AssertTrue(hotkeyArrived.Wait(3000) && latestHotkey != null && latestHotkey.Action == "microphoneMute" && latestHotkey.State == null, "Hotkey stream delivers state=null microphone event");
+
+                // Heartbeat available=false closes stream cleanly without replaying old events
+                mock.SendHotkeyHeartbeat(false);
+                bool hotkeyMarkedDown = WaitUntil(() => !client.GetState().HotkeyStreamAvailable, 3000);
+                AssertTrue(hotkeyMarkedDown, "Hotkey heartbeat available=false updates stream availability to false");
+
+                bool hotkeyRecovered = WaitUntil(() => client.GetState().HotkeyStreamAvailable, 4000);
+                AssertTrue(hotkeyRecovered, "Hotkey stream reconnects cleanly");
+
+                // Error paths: ReadbackMismatch, CapabilityUnavailable, Busy
+                mock.NextWriteErrorCode = "ReadbackMismatch";
+                ModeSwitchResult swMismatch = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!swMismatch.Success && swMismatch.ErrorCode == "ReadbackMismatch", "Client reports ReadbackMismatch");
+                AssertEqual("performance", client.GetState().Snapshot.Mode, "Mode stays performance on ReadbackMismatch");
+
+                mock.NextWriteErrorCode = "CapabilityUnavailable";
+                ModeSwitchResult swUnavail = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!swUnavail.Success && swUnavail.ErrorCode == "CapabilityUnavailable", "Client reports CapabilityUnavailable");
+
+                mock.NextWriteErrorCode = "Busy";
+                ModeSwitchResult swBusy = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!swBusy.Success && swBusy.ErrorCode == "Busy", "Client reports Busy");
+
+                // Disconnect during in-flight write: verify OutcomeUnknown and NO automatic write retry
+                mock.DropNextWriteConnection = true;
+                ModeSwitchResult swDrop = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(!swDrop.Success && swDrop.OutcomeUnknown, "Dropped in-flight write reports OutcomeUnknown without auto-retry");
+                AssertEqual(1, mock.LastWriteAttemptCount, "Dropped write was sent exactly once (no auto-retry)");
+
+                // Server restart / disconnect -> stale -> reconnect
+                mock.DisconnectClientsAndBumpInstance();
+                bool becameStale = WaitUntil(() => client.GetState().IsSnapshotStale, 4000);
+                AssertTrue(becameStale, "Disconnect marks last confirmed snapshot as stale");
+
+                bool recovered = WaitUntil(() =>
+                {
+                    DeviceClientState st = client.GetState();
+                    return st.Phase == ConnectionPhase.Connected && !st.IsSnapshotStale && st.Snapshot != null && st.Snapshot.InstanceId == mock.InstanceId;
+                }, 6000);
+                AssertTrue(recovered, "Client reconnects, accepts new instanceId, and clears stale state");
+
+                // Switch back to balanced after recovery
+                ModeSwitchResult sw2 = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
+                AssertTrue(sw2.Success && sw2.ConfirmedMode == "balanced", "Mock pipe switches performance -> balanced after reconnect");
+
+                client.Stop();
+            }
+        }
+    }
+
+    private static int RunLiveVerify()
+    {
+        Console.WriteLine("=== Live 0.3.1 Verification (NamedPipeDeviceClient) ===");
+        using (var client = new NamedPipeDeviceClient())
+        {
+            client.Start();
+            bool ready = WaitUntil(() =>
+            {
+                DeviceClientState st = client.GetState();
+                return st.Phase == ConnectionPhase.Connected && st.Snapshot != null && st.Capabilities != null;
+            }, 8000);
+
+            if (!ready)
+            {
+                DeviceClientState failState = client.GetState();
+                Console.WriteLine("FAILED to connect to live service: " + (failState.LastError != null ? failState.LastError.Code + " " + failState.LastError.Message : "timeout"));
+                return 1;
+            }
+
+            WaitUntil(() => client.GetState().HotkeyStreamAvailable, 4000);
+
+            DeviceClientState initialState = client.GetState();
+            DeviceSnapshot s = initialState.Snapshot;
+            Console.WriteLine(string.Format("Connected! Model={0}, Service={1}, InstanceId={2}, Gen={3}, Rev={4}",
+                s.Model, s.ServiceVersion, s.InstanceId, s.DeviceGeneration, s.Revision));
+            Console.WriteLine(string.Format("Snapshot: mode={0}, ac={1}, battery={2}%, charging={3}, packageW={4}, cpuMHz={5}",
+                s.Mode, s.Ac, s.BatteryPercent, s.Charging, s.PackageW, s.CpuMHz));
+            Console.WriteLine(string.Format("Capabilities: mode.writable={0}, hotkeys.readable={1}, hotkeyStream={2}",
+                initialState.Capabilities.Mode != null && initialState.Capabilities.Mode.Writable,
+                initialState.Capabilities.Hotkeys != null && initialState.Capabilities.Hotkeys.Readable,
+                initialState.HotkeyStreamAvailable));
+
+            long revBefore = s.Revision;
+            bool sawIncrement = WaitUntil(() =>
+            {
+                DeviceSnapshot cur = client.GetState().Snapshot;
+                return cur != null && cur.Revision > revBefore;
+            }, 5000);
+            Console.WriteLine("Status subscription incremental revision observed=" + sawIncrement + " (rev=" + client.GetState().Snapshot.Revision + ")");
+
+            string initialMode = s.Mode;
+            if (initialMode != "balanced" && initialMode != "performance")
+            {
+                Console.WriteLine("Cannot run switch verification: unknown initial mode.");
+                return 1;
+            }
+
+            string targetMode = initialMode == "balanced" ? "performance" : "balanced";
+            Console.WriteLine("Switching " + initialMode + " -> " + targetMode + " ...");
+            ModeSwitchResult r1 = client.SetPerformanceModeAsync(targetMode, CancellationToken.None).GetAwaiter().GetResult();
+            Console.WriteLine(string.Format("Switch1: success={0}, confirmed={1}, error={2} {3}",
+                r1.Success, r1.ConfirmedMode, r1.ErrorCode, r1.ErrorMessage));
+
+            Thread.Sleep(2000);
+
+            Console.WriteLine("Restoring " + targetMode + " -> " + initialMode + " ...");
+            ModeSwitchResult r2 = client.SetPerformanceModeAsync(initialMode, CancellationToken.None).GetAwaiter().GetResult();
+            Console.WriteLine(string.Format("Switch2: success={0}, confirmed={1}, error={2} {3}",
+                r2.Success, r2.ConfirmedMode, r2.ErrorCode, r2.ErrorMessage));
+
+            DeviceSnapshot finalSnap = client.GetState().Snapshot;
+            Console.WriteLine(string.Format("Final snapshot mode={0}, rev={1}, packageW={2}, cpuMHz={3}",
+                finalSnap.Mode, finalSnap.Revision, finalSnap.PackageW, finalSnap.CpuMHz));
+
+            client.Stop();
+            bool ok = sawIncrement && r1.Success && r1.ConfirmedMode == targetMode && r2.Success && r2.ConfirmedMode == initialMode && finalSnap.Mode == initialMode;
+            Console.WriteLine("Live frontend integration passed=" + ok);
+            return ok ? 0 : 1;
+        }
+    }
+
+    private static bool WaitUntil(Func<bool> predicate, int timeoutMs)
+    {
+        DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (predicate())
+            {
+                return true;
+            }
+            Thread.Sleep(50);
+        }
+        return predicate();
+    }
+
+    private sealed class MockPipeServer : IDisposable
+    {
+        private readonly string _pipeName;
+        private readonly object _gate = new object();
+        private readonly List<BlockingCollection<string>> _statusSubscribers = new List<BlockingCollection<string>>();
+        private readonly List<BlockingCollection<string>> _hotkeySubscribers = new List<BlockingCollection<string>>();
+        private readonly List<NamedPipeServerStream> _openPipes = new List<NamedPipeServerStream>();
+        private readonly JavaScriptSerializer _json = new JavaScriptSerializer();
+
+        private volatile bool _stopping;
+        private volatile bool _acceptPaused;
+        private NamedPipeServerStream _pendingAcceptPipe;
+        private Thread _acceptThread;
+        private long _statusRev = 1;
+        private long _hotkeyRev = 0;
+        private string _mode = "balanced";
+        private int _writeAttempts;
+
+        public string InstanceId { get; private set; }
+        public string NextWriteErrorCode { get; set; }
+        public bool DropNextWriteConnection { get; set; }
+        public int LastWriteAttemptCount { get { return _writeAttempts; } }
+
+        public MockPipeServer(string pipeName)
+        {
+            _pipeName = pipeName;
+            InstanceId = Guid.NewGuid().ToString();
+        }
+
+        public void Start()
+        {
+            _acceptThread = new Thread(AcceptLoop) { IsBackground = true };
+            _acceptThread.Start();
+        }
+
+        public void SendHotkey(string action, string state, int code)
+        {
+            long rev = Interlocked.Increment(ref _hotkeyRev);
+            string line = _json.Serialize(new
+            {
+                v = 1,
+                @event = "hotkey",
+                instanceId = InstanceId,
+                revision = rev,
+                data = new
+                {
+                    id = InstanceId + ":" + rev,
+                    timestamp = DateTime.UtcNow.ToString("o"),
+                    action = action,
+                    state = state,
+                    code = code
+                }
+            });
+            EnqueueToSubscribers(_hotkeySubscribers, line);
+        }
+
+        public void SendHotkeyHeartbeat(bool available)
+        {
+            long rev = Interlocked.Read(ref _hotkeyRev);
+            string line = _json.Serialize(new
+            {
+                v = 1,
+                @event = "hotkeyHeartbeat",
+                instanceId = InstanceId,
+                revision = rev,
+                data = new { available = available }
+            });
+            EnqueueToSubscribers(_hotkeySubscribers, line);
+        }
+
+        public void DisconnectClientsAndBumpInstance()
+        {
+            _acceptPaused = true;
+            InstanceId = Guid.NewGuid().ToString();
+            Interlocked.Exchange(ref _statusRev, 1);
+            Interlocked.Exchange(ref _hotkeyRev, 0);
+            CloseAllOpenPipes();
+            Thread.Sleep(350);
+            _acceptPaused = false;
+        }
+
+        private void CloseAllOpenPipes()
+        {
+            lock (_gate)
+            {
+                if (_pendingAcceptPipe != null)
+                {
+                    try { _pendingAcceptPipe.Dispose(); } catch { }
+                    _pendingAcceptPipe = null;
+                }
+                foreach (BlockingCollection<string> q in _statusSubscribers)
+                {
+                    try { q.CompleteAdding(); } catch { }
+                }
+                foreach (BlockingCollection<string> q in _hotkeySubscribers)
+                {
+                    try { q.CompleteAdding(); } catch { }
+                }
+                _statusSubscribers.Clear();
+                _hotkeySubscribers.Clear();
+                foreach (NamedPipeServerStream p in _openPipes)
+                {
+                    try { p.Dispose(); } catch { }
+                }
+                _openPipes.Clear();
+            }
+        }
+
+        private void EnqueueToSubscribers(List<BlockingCollection<string>> list, string line)
+        {
+            lock (_gate)
+            {
+                foreach (BlockingCollection<string> q in list)
+                {
+                    try { q.TryAdd(line); } catch { }
+                }
+            }
+        }
+
+        private void AcceptLoop()
+        {
+            while (!_stopping)
+            {
+                if (_acceptPaused)
+                {
+                    Thread.Sleep(40);
+                    continue;
+                }
+                try
+                {
+                    // Match ControlService.cs: PipeOptions.None on server side.
+                    var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 32, PipeTransmissionMode.Byte, PipeOptions.None);
+                    lock (_gate)
+                    {
+                        if (_stopping || _acceptPaused)
+                        {
+                            pipe.Dispose();
+                            continue;
+                        }
+                        _pendingAcceptPipe = pipe;
+                    }
+                    pipe.WaitForConnection();
+                    lock (_gate)
+                    {
+                        _pendingAcceptPipe = null;
+                        _openPipes.Add(pipe);
+                    }
+                    ThreadPool.QueueUserWorkItem(delegate { HandleClient(pipe); });
+                }
+                catch
+                {
+                    Thread.Sleep(40);
+                }
+            }
+        }
+
+        private void HandleClient(NamedPipeServerStream pipe)
+        {
+            try
+            {
+                using (pipe)
+                using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 1024, true))
+                {
+                    writer.AutoFlush = true;
+                    writer.NewLine = "\n";
+
+                    while (!_stopping && pipe.IsConnected)
+                    {
+                        var bytes = new List<byte>();
+                        int b;
+                        while ((b = pipe.ReadByte()) >= 0 && b != 10 && bytes.Count <= 4096)
+                        {
+                            bytes.Add((byte)b);
+                        }
+                        if (b < 0 || bytes.Count > 4096)
+                        {
+                            return;
+                        }
+                        string line = IpcProtocol.Utf8NoBom.GetString(bytes.ToArray());
+                        var req = _json.Deserialize<Dictionary<string, object>>(line);
+                        string id = req["requestId"] as string;
+                        string method = req["method"] as string;
+
+                        if (method == "getCapabilities")
+                        {
+                            writer.WriteLine(_json.Serialize(new
+                            {
+                                v = 1,
+                                requestId = id,
+                                result = new
+                                {
+                                    mode = new { readable = true, writable = true, values = new string[] { "balanced", "performance" }, reason = (string)null },
+                                    ac = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    batteryPercent = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    charging = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    packageW = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    cpuMHz = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    hotkeys = new { readable = true, writable = false, values = new string[0], reason = (string)null }
+                                }
+                            }));
+                        }
+                        else if (method == "getSnapshot")
+                        {
+                            writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = BuildSnapshotObject() }));
+                        }
+                        else if (method == "setPerformanceMode")
+                        {
+                            _writeAttempts = 1;
+                            if (DropNextWriteConnection)
+                            {
+                                DropNextWriteConnection = false;
+                                return;
+                            }
+                            string target = req["mode"] as string;
+                            string errCode = NextWriteErrorCode;
+                            if (!string.IsNullOrEmpty(errCode))
+                            {
+                                NextWriteErrorCode = null;
+                                writer.WriteLine(_json.Serialize(new
+                                {
+                                    v = 1,
+                                    requestId = id,
+                                    error = new { code = errCode, message = "Simulated " + errCode }
+                                }));
+                            }
+                            else
+                            {
+                                _mode = target;
+                                Interlocked.Increment(ref _statusRev);
+                                writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { mode = _mode } }));
+                                BroadcastSnapshot();
+                            }
+                        }
+                        else if (method == "subscribeStatus")
+                        {
+                            using (var queue = new BlockingCollection<string>(32))
+                            {
+                                lock (_gate) { _statusSubscribers.Add(queue); }
+                                try
+                                {
+                                    writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { subscribed = true } }));
+                                    BroadcastSnapshot();
+                                    while (!_stopping && pipe.IsConnected && !queue.IsCompleted)
+                                    {
+                                        string msg;
+                                        if (queue.TryTake(out msg, 300))
+                                        {
+                                            writer.WriteLine(msg);
+                                        }
+                                    }
+                                }
+                                finally
+                                {
+                                    lock (_gate) { _statusSubscribers.Remove(queue); }
+                                }
+                            }
+                            return;
+                        }
+                        else if (method == "subscribeHotkey")
+                        {
+                            using (var queue = new BlockingCollection<string>(32))
+                            {
+                                lock (_gate) { _hotkeySubscribers.Add(queue); }
+                                try
+                                {
+                                    writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { subscribed = true } }));
+                                    while (!_stopping && pipe.IsConnected && !queue.IsCompleted)
+                                    {
+                                        string msg;
+                                        if (queue.TryTake(out msg, 300))
+                                        {
+                                            writer.WriteLine(msg);
+                                        }
+                                    }
+                                }
+                                finally
+                                {
+                                    lock (_gate) { _hotkeySubscribers.Remove(queue); }
+                                }
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        private object BuildSnapshotObject()
+        {
+            return new
+            {
+                serviceVersion = "0.3.1-mock",
+                instanceId = InstanceId,
+                deviceGeneration = 1,
+                revision = Interlocked.Read(ref _statusRev),
+                timestamp = DateTime.UtcNow.ToString("o"),
+                model = "WUJIE Series",
+                mode = _mode,
+                modeError = (string)null,
+                ac = true,
+                batteryPercent = 85,
+                charging = false,
+                packageW = _mode == "performance" ? 29.8 : 17.0,
+                cpuMHz = _mode == "performance" ? 1980 : 1300
+            };
+        }
+
+        private void BroadcastSnapshot()
+        {
+            long rev = Interlocked.Increment(ref _statusRev);
+            string line = _json.Serialize(new
+            {
+                v = 1,
+                @event = "status",
+                instanceId = InstanceId,
+                revision = rev,
+                data = BuildSnapshotObject()
+            });
+            EnqueueToSubscribers(_statusSubscribers, line);
+        }
+
+        public void Dispose()
+        {
+            _stopping = true;
+            CloseAllOpenPipes();
+        }
+    }
+}

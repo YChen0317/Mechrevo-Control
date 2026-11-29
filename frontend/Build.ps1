@@ -1,0 +1,131 @@
+﻿$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$srcDir = Join-Path $root 'src'
+$buildDir = Join-Path $root 'build'
+$distDir = Join-Path $root 'dist'
+
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+
+# Generate a clean multi-size .ico using System.Drawing so no binary asset needs separate tooling
+$icoPath = Join-Path $buildDir 'MechrevoControl.ico'
+Add-Type -AssemblyName System.Drawing
+$bmp = New-Object System.Drawing.Bitmap(64, 64)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+try {
+    $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+    $g.Clear([System.Drawing.Color]::Transparent)
+    $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, 14, 165, 233))
+    $pen = New-Object System.Drawing.Pen([System.Drawing.Color]::White, 5.0)
+    $pen.StartCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.EndCap = [System.Drawing.Drawing2D.LineCap]::Round
+    $pen.LineJoin = [System.Drawing.Drawing2D.LineJoin]::Round
+    $g.FillEllipse($bgBrush, 4, 4, 56, 56)
+    $pts = [System.Drawing.PointF[]]@(
+        (New-Object System.Drawing.PointF(17, 44)),
+        (New-Object System.Drawing.PointF(21, 20)),
+        (New-Object System.Drawing.PointF(32, 33)),
+        (New-Object System.Drawing.PointF(43, 20)),
+        (New-Object System.Drawing.PointF(47, 44))
+    )
+    $g.DrawLines($pen, $pts)
+    $bgBrush.Dispose()
+    $pen.Dispose()
+
+    $ms = New-Object System.IO.MemoryStream
+    $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
+    $pngBytes = $ms.ToArray()
+    $ms.Dispose()
+
+    $fs = [System.IO.File]::Create($icoPath)
+    $bw = New-Object System.IO.BinaryWriter($fs)
+    $bw.Write([UInt16]0)
+    $bw.Write([UInt16]1)
+    $bw.Write([UInt16]1)
+    $bw.Write([Byte]64)
+    $bw.Write([Byte]64)
+    $bw.Write([Byte]0)
+    $bw.Write([Byte]0)
+    $bw.Write([UInt16]1)
+    $bw.Write([UInt16]32)
+    $bw.Write([UInt32]$pngBytes.Length)
+    $bw.Write([UInt32]22)
+    $bw.Write($pngBytes)
+    $bw.Close()
+    $fs.Close()
+} finally {
+    $g.Dispose()
+    $bmp.Dispose()
+}
+
+$framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
+$wpf = Join-Path $framework 'WPF'
+$csc = Join-Path $framework 'csc.exe'
+
+$sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | Select-Object -ExpandProperty FullName
+$outExe = Join-Path $buildDir 'MechrevoControl.exe'
+$manifest = Join-Path $root 'app.manifest'
+
+$cscArgs = @(
+    '/nologo',
+    '/target:winexe',
+    '/platform:x64',
+    '/optimize+',
+    '/utf8output',
+    '/codepage:65001',
+    "/out:$outExe",
+    "/win32manifest:$manifest",
+    "/win32icon:$icoPath",
+    "/r:$(Join-Path $wpf 'PresentationCore.dll')",
+    "/r:$(Join-Path $wpf 'PresentationFramework.dll')",
+    "/r:$(Join-Path $wpf 'WindowsBase.dll')",
+    '/r:System.Xaml.dll',
+    '/r:System.Core.dll',
+    '/r:System.Drawing.dll',
+    '/r:System.Windows.Forms.dll',
+    '/r:System.Web.Extensions.dll'
+) + $sources
+
+& $csc @cscArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Compilation failed ($LASTEXITCODE)"
+}
+
+Copy-Item -Force (Join-Path $root 'Start-Demo.cmd') (Join-Path $buildDir 'Start-Demo.cmd')
+
+$guide = @"
+机械革命控制台 Windows 前端 0.4.0 (IPC v1)
+========================================
+
+1. 实机启动（普通权限，无需管理员）：
+   - 前提：已安装并运行 0.3.1 MechrevoControl Windows 服务。
+   - 双击 MechrevoControl.exe 即可运行。
+   - 关闭主窗口后会最小化到系统托盘并保持状态和热键订阅；右键托盘可切档、开关本应用 OSD 或退出。
+
+2. 演示模式（无需本机服务）：
+   - 双击 Start-Demo.cmd 启动（等价于 MechrevoControl.exe --demo）。
+   - 界面会显著标注「演示数据」，可测试正常态、双烤参考功耗、读回失败、只读受限、断线/重连、不可用读数、零值读数和热键 OSD。
+
+3. OSD 验证说明：
+   - 实机模式默认关闭本应用 OSD 提示；需要测试触摸板、键盘背光等本应用 OSD 时，在主窗口或托盘菜单打开「启用本应用 OSD 提示」。
+   - 如需避免与原厂 OSD 重复弹窗，可在原厂控制中心内关闭原厂 OSD。
+"@
+[System.IO.File]::WriteAllText((Join-Path $buildDir 'README-运行说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($false)))
+
+$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.4.0.zip'
+if (Test-Path $zipPath) {
+    Remove-Item -Force $zipPath
+}
+
+$stageFiles = @(
+    (Join-Path $buildDir 'MechrevoControl.exe'),
+    (Join-Path $buildDir 'Start-Demo.cmd'),
+    (Join-Path $buildDir 'README-运行说明.txt')
+)
+Compress-Archive -Path $stageFiles -DestinationPath $zipPath -CompressionLevel Optimal
+
+$hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash
+Write-Output "Build succeeded: $outExe"
+Write-Output "Package created: $zipPath"
+Write-Output "Package SHA-256: $hash"

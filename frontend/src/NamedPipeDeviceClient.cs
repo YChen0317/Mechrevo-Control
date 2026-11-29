@@ -1,0 +1,824 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Pipes;
+using System.Security.Principal;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace MechrevoControl.Frontend
+{
+    public sealed class NamedPipeDeviceClient : IDeviceClient
+    {
+        private const int ConnectTimeoutMs = 4000;
+        private const int RpcTimeoutMs = 6000;
+        private const int WriteTimeoutMs = 32000;
+        private const int HotkeyHeartbeatTimeoutMs = 18000;
+
+        private readonly string _pipeName;
+        private readonly RevisionTracker _tracker = new RevisionTracker();
+        private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
+        private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
+        private readonly object _stateGate = new object();
+        private readonly object _loopGate = new object();
+
+        private DeviceClientState _state;
+        private CancellationTokenSource _cts;
+        private Task _statusTask;
+        private Task _hotkeyTask;
+        private int _refreshRequested;
+        private volatile bool _disposed;
+
+        public event EventHandler<DeviceClientState> StateChanged;
+        public event EventHandler<HotkeyEventData> HotkeyReceived;
+
+        public NamedPipeDeviceClient()
+            : this(IpcProtocol.DefaultPipeName)
+        {
+        }
+
+        public NamedPipeDeviceClient(string pipeName)
+        {
+            _pipeName = string.IsNullOrEmpty(pipeName) ? IpcProtocol.DefaultPipeName : pipeName;
+            _state = new DeviceClientState
+            {
+                IsDemo = false,
+                SourceLabel = "实机服务 (" + _pipeName + ")",
+                Phase = ConnectionPhase.Connecting,
+                IsSnapshotStale = false,
+                HotkeyStreamAvailable = false,
+                HotkeyStreamReason = "等待连接"
+            };
+        }
+
+        public DeviceClientState GetState()
+        {
+            lock (_stateGate)
+            {
+                return _state.Clone();
+            }
+        }
+
+        public void Start()
+        {
+            lock (_loopGate)
+            {
+                if (_disposed || _cts != null)
+                {
+                    return;
+                }
+                _cts = new CancellationTokenSource();
+                CancellationToken token = _cts.Token;
+                _statusTask = Task.Run(() => StatusLoopAsync(token), token);
+                _hotkeyTask = Task.Run(() => HotkeyLoopAsync(token), token);
+            }
+        }
+
+        public void Stop()
+        {
+            CancellationTokenSource cts;
+            Task statusTask;
+            Task hotkeyTask;
+            lock (_loopGate)
+            {
+                if (_cts == null)
+                {
+                    return;
+                }
+                cts = _cts;
+                statusTask = _statusTask;
+                hotkeyTask = _hotkeyTask;
+                _cts = null;
+                _statusTask = null;
+                _hotkeyTask = null;
+            }
+
+            try
+            {
+                cts.Cancel();
+            }
+            catch
+            {
+            }
+
+            try
+            {
+                Task.WaitAll(new Task[] { statusTask, hotkeyTask }, 1500);
+            }
+            catch
+            {
+            }
+            cts.Dispose();
+        }
+
+        public void Dispose()
+        {
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            try
+            {
+                _disposeCts.Cancel();
+            }
+            catch
+            {
+            }
+            Stop();
+            try
+            {
+                _disposeCts.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        public async Task RefreshNowAsync(CancellationToken cancellationToken)
+        {
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
+            {
+                try
+                {
+                    await RefreshCapabilitiesAndSnapshotAsync(linked.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    IpcError ipcErr = ToIpcError(ex);
+                    MarkStale(Formatting.FormatIpcError(ipcErr.Code, ipcErr.Message), ipcErr, ConnectionPhase.Reconnecting);
+                }
+            }
+        }
+
+        public async Task<ModeSwitchResult> SetPerformanceModeAsync(string targetMode, CancellationToken cancellationToken)
+        {
+            if (_disposed)
+            {
+                return new ModeSwitchResult
+                {
+                    Success = false,
+                    ErrorCode = "ServiceOffline",
+                    ErrorMessage = "客户端已关闭。"
+                };
+            }
+            if (!string.Equals(targetMode, "balanced", StringComparison.Ordinal) &&
+                !string.Equals(targetMode, "performance", StringComparison.Ordinal))
+            {
+                return new ModeSwitchResult
+                {
+                    Success = false,
+                    ErrorCode = "InvalidRequest",
+                    ErrorMessage = "仅支持 balanced 或 performance 档位。"
+                };
+            }
+
+            using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
+            {
+                CancellationToken ct = linked.Token;
+                await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+                try
+                {
+                    ParsedIpcResponse response = null;
+                    IpcError caughtErr = null;
+                    bool caughtTimeout = false;
+                    bool caughtOffline = false;
+                    try
+                    {
+                        // Single attempt only: never auto-retry a write whose outcome is unknown.
+                        response = await SendRequestAsync("setPerformanceMode", targetMode, WriteTimeoutMs, ct).ConfigureAwait(false);
+                    }
+                    catch (TimeoutException ex)
+                    {
+                        caughtTimeout = true;
+                        caughtErr = new IpcError { Code = "Timeout", Message = ex.Message };
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        caughtErr = ToIpcError(ex);
+                        caughtOffline = string.Equals(caughtErr.Code, "ServiceOffline", StringComparison.Ordinal);
+                    }
+
+                    if (caughtTimeout)
+                    {
+                        await TryQuietRefreshAfterErrorAsync(caughtErr, ct).ConfigureAwait(false);
+                        return new ModeSwitchResult
+                        {
+                            Success = false,
+                            ErrorCode = "Timeout",
+                            ErrorMessage = Formatting.FormatIpcError("Timeout", caughtErr.Message),
+                            OutcomeUnknown = true
+                        };
+                    }
+                    if (caughtErr != null)
+                    {
+                        if (caughtOffline)
+                        {
+                            MarkStale("切档期间服务连接中断，保留最后确认快照", caughtErr, ConnectionPhase.Reconnecting);
+                        }
+                        else
+                        {
+                            await TryQuietRefreshAfterErrorAsync(caughtErr, ct).ConfigureAwait(false);
+                        }
+                        return new ModeSwitchResult
+                        {
+                            Success = false,
+                            ErrorCode = caughtErr.Code,
+                            ErrorMessage = Formatting.FormatIpcError(caughtErr.Code, caughtErr.Message),
+                            OutcomeUnknown = caughtOffline
+                        };
+                    }
+
+                    if (response.Error != null)
+                    {
+                        await TryQuietRefreshAfterErrorAsync(response.Error, ct).ConfigureAwait(false);
+                        return new ModeSwitchResult
+                        {
+                            Success = false,
+                            ErrorCode = response.Error.Code,
+                            ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message)
+                        };
+                    }
+
+                    string confirmedMode = IpcProtocol.ToStringOrNull(IpcProtocol.GetValue(response.Result, "mode"));
+                    bool refreshOk = false;
+                    try
+                    {
+                        await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false);
+                        refreshOk = true;
+                    }
+                    catch
+                    {
+                    }
+
+                    string effectiveMode = confirmedMode;
+                    if (refreshOk)
+                    {
+                        DeviceSnapshot currentSnap = GetState().Snapshot;
+                        if (currentSnap != null && !string.IsNullOrEmpty(currentSnap.Mode))
+                        {
+                            effectiveMode = currentSnap.Mode;
+                        }
+                    }
+
+                    if (string.Equals(effectiveMode, targetMode, StringComparison.Ordinal))
+                    {
+                        return new ModeSwitchResult
+                        {
+                            Success = true,
+                            ConfirmedMode = effectiveMode
+                        };
+                    }
+
+                    return new ModeSwitchResult
+                    {
+                        Success = false,
+                        ConfirmedMode = effectiveMode,
+                        ErrorCode = "ReadbackMismatch",
+                        ErrorMessage = string.Format("请求切换到 {0}，固件读回为 {1}。",
+                            Formatting.FormatMode(targetMode),
+                            Formatting.FormatMode(effectiveMode))
+                    };
+                }
+                finally
+                {
+                    try
+                    {
+                        _writeGate.Release();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                    }
+                }
+            }
+        }
+
+        private async Task TryQuietRefreshAfterErrorAsync(IpcError err, CancellationToken cancellationToken)
+        {
+            UpdateState(s =>
+            {
+                s.LastError = err;
+            });
+            try
+            {
+                await RefreshCapabilitiesAndSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception refreshEx)
+            {
+                IpcError refreshErr = ToIpcError(refreshEx);
+                if (string.Equals(refreshErr.Code, "ServiceOffline", StringComparison.Ordinal))
+                {
+                    MarkStale("服务已断开，正在显示最后一次确认的快照", refreshErr, ConnectionPhase.Reconnecting);
+                }
+            }
+        }
+
+        private async Task StatusLoopAsync(CancellationToken ct)
+        {
+            int[] backoffMs = new int[] { 1000, 2000, 3000, 5000 };
+            int attempt = 0;
+
+            while (!ct.IsCancellationRequested)
+            {
+                NamedPipeClientStream pipe = null;
+                CancellationTokenRegistration reg = default(CancellationTokenRegistration);
+                try
+                {
+                    UpdateState(s =>
+                    {
+                        if (s.Snapshot == null && s.Phase != ConnectionPhase.Connected)
+                        {
+                            s.Phase = ConnectionPhase.Connecting;
+                        }
+                        else if (s.IsSnapshotStale)
+                        {
+                            s.Phase = ConnectionPhase.Reconnecting;
+                        }
+                    });
+
+                    await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false);
+
+                    pipe = CreatePipeClient();
+                    reg = ct.Register(delegate { DisposeQuietly(pipe); });
+                    await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+
+                    using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
+                    using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
+                    {
+                        writer.AutoFlush = true;
+                        writer.NewLine = "\n";
+
+                        string requestId = Guid.NewGuid().ToString("N");
+                        string reqLine = IpcProtocol.SerializeRequest(requestId, "subscribeStatus", null);
+                        await writer.WriteAsync(reqLine).ConfigureAwait(false);
+                        await writer.FlushAsync().ConfigureAwait(false);
+
+                        string ackLine = await ReadLineWithTimeoutAsync(reader, RpcTimeoutMs, ct).ConfigureAwait(false);
+                        ParsedIpcResponse ack = IpcProtocol.ParseResponse(ackLine, requestId);
+                        if (ack.Error != null)
+                        {
+                            throw new PipeIpcException(ack.Error.Code, ack.Error.Message);
+                        }
+
+                        attempt = 0;
+                        UpdateState(s =>
+                        {
+                            s.Phase = ConnectionPhase.Connected;
+                            s.LastError = null;
+                        });
+
+                        // Catch up once right after subscribing so we never miss transitions between getSnapshot and subscribeStatus.
+                        await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false);
+
+                        while (!ct.IsCancellationRequested && pipe.IsConnected)
+                        {
+                            string line = await reader.ReadLineAsync().ConfigureAwait(false);
+                            if (line == null)
+                            {
+                                break;
+                            }
+                            if (line.Length == 0)
+                            {
+                                continue;
+                            }
+
+                            ParsedIpcEvent evt = IpcProtocol.ParseEvent(line);
+                            if (evt != null && string.Equals(evt.EventName, "status", StringComparison.Ordinal) && evt.Snapshot != null)
+                            {
+                                bool needsCaps;
+                                if (TryApplySnapshot(evt.Snapshot, null, out needsCaps) && needsCaps)
+                                {
+                                    ScheduleBackgroundCapabilitiesRefresh(ct);
+                                }
+                            }
+                        }
+                    }
+
+                    if (!ct.IsCancellationRequested)
+                    {
+                        MarkStale("状态订阅连接已中断，保留最后确认快照并准备重连",
+                            new IpcError { Code = "ServiceOffline", Message = "Status stream closed" },
+                            ConnectionPhase.Reconnecting);
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    IpcError err = ToIpcError(ex);
+                    MarkStale("无法连接本机服务：" + Formatting.FormatIpcError(err.Code, err.Message),
+                        err,
+                        attempt >= 2 ? ConnectionPhase.Disconnected : ConnectionPhase.Reconnecting);
+                }
+                finally
+                {
+                    reg.Dispose();
+                    DisposeQuietly(pipe);
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                int delay = backoffMs[Math.Min(attempt, backoffMs.Length - 1)];
+                attempt++;
+                try
+                {
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+
+        private async Task HotkeyLoopAsync(CancellationToken ct)
+        {
+            int[] backoffMs = new int[] { 1500, 3000, 5000 };
+            int attempt = 0;
+
+            while (!ct.IsCancellationRequested)
+            {
+                NamedPipeClientStream pipe = null;
+                CancellationTokenRegistration reg = default(CancellationTokenRegistration);
+                try
+                {
+                    pipe = CreatePipeClient();
+                    reg = ct.Register(delegate { DisposeQuietly(pipe); });
+                    await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+
+                    using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
+                    using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
+                    {
+                        writer.AutoFlush = true;
+                        writer.NewLine = "\n";
+
+                        string requestId = Guid.NewGuid().ToString("N");
+                        string reqLine = IpcProtocol.SerializeRequest(requestId, "subscribeHotkey", null);
+                        await writer.WriteAsync(reqLine).ConfigureAwait(false);
+                        await writer.FlushAsync().ConfigureAwait(false);
+
+                        string ackLine = await ReadLineWithTimeoutAsync(reader, RpcTimeoutMs, ct).ConfigureAwait(false);
+                        ParsedIpcResponse ack = IpcProtocol.ParseResponse(ackLine, requestId);
+                        if (ack.Error != null)
+                        {
+                            throw new PipeIpcException(ack.Error.Code, ack.Error.Message);
+                        }
+
+                        attempt = 0;
+                        UpdateState(s =>
+                        {
+                            s.HotkeyStreamAvailable = true;
+                            s.HotkeyStreamReason = null;
+                        });
+
+                        while (!ct.IsCancellationRequested && pipe.IsConnected)
+                        {
+                            string line = await ReadLineWithTimeoutAsync(reader, HotkeyHeartbeatTimeoutMs, ct).ConfigureAwait(false);
+                            if (line == null)
+                            {
+                                break;
+                            }
+                            if (line.Length == 0)
+                            {
+                                continue;
+                            }
+
+                            ParsedIpcEvent evt = IpcProtocol.ParseEvent(line);
+                            if (evt == null)
+                            {
+                                continue;
+                            }
+
+                            if (string.Equals(evt.EventName, "hotkey", StringComparison.Ordinal) && evt.Hotkey != null)
+                            {
+                                if (_tracker.AcceptHotkey(evt.InstanceId, evt.Revision))
+                                {
+                                    UpdateState(s =>
+                                    {
+                                        s.HotkeyStreamAvailable = true;
+                                        s.HotkeyStreamReason = null;
+                                    });
+                                    RaiseHotkeyReceived(evt.Hotkey);
+                                }
+                            }
+                            else if (string.Equals(evt.EventName, "hotkeyHeartbeat", StringComparison.Ordinal) && evt.Heartbeat != null)
+                            {
+                                _tracker.AcceptHotkeyHeartbeat(evt.InstanceId, evt.Revision);
+                                bool available = evt.Heartbeat.Available;
+                                UpdateState(s =>
+                                {
+                                    s.HotkeyStreamAvailable = available;
+                                    s.HotkeyStreamReason = available ? null : "服务报告固件热键源暂不可用";
+                                });
+                                if (!available)
+                                {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    if (!ct.IsCancellationRequested)
+                    {
+                        UpdateState(s =>
+                        {
+                            s.HotkeyStreamAvailable = false;
+                            s.HotkeyStreamReason = "热键订阅已断开，正在重连";
+                        });
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                catch (Exception ex)
+                {
+                    IpcError err = ToIpcError(ex);
+                    UpdateState(s =>
+                    {
+                        s.HotkeyStreamAvailable = false;
+                        s.HotkeyStreamReason = Formatting.FormatIpcError(err.Code, err.Message);
+                    });
+                }
+                finally
+                {
+                    reg.Dispose();
+                    DisposeQuietly(pipe);
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+
+                int delay = backoffMs[Math.Min(attempt, backoffMs.Length - 1)];
+                attempt++;
+                try
+                {
+                    await Task.Delay(delay, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+            }
+        }
+
+        private void ScheduleBackgroundCapabilitiesRefresh(CancellationToken ct)
+        {
+            if (Interlocked.CompareExchange(ref _refreshRequested, 1, 0) != 0)
+            {
+                return;
+            }
+            Task.Run(async () =>
+            {
+                try
+                {
+                    DeviceCapabilities caps = await FetchCapabilitiesAsync(ct).ConfigureAwait(false);
+                    UpdateState(s => { s.Capabilities = caps; });
+                }
+                catch
+                {
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _refreshRequested, 0);
+                }
+            }, ct);
+        }
+
+        private async Task RefreshCapabilitiesAndSnapshotAsync(CancellationToken ct)
+        {
+            DeviceCapabilities caps = await FetchCapabilitiesAsync(ct).ConfigureAwait(false);
+            DeviceSnapshot snap = await FetchSnapshotAsync(ct).ConfigureAwait(false);
+
+            bool unused;
+            TryApplySnapshot(snap, caps, out unused);
+        }
+
+        private async Task<DeviceCapabilities> FetchCapabilitiesAsync(CancellationToken ct)
+        {
+            ParsedIpcResponse response = await SendRequestAsync("getCapabilities", null, RpcTimeoutMs, ct).ConfigureAwait(false);
+            if (response.Error != null)
+            {
+                throw new PipeIpcException(response.Error.Code, response.Error.Message);
+            }
+            return IpcProtocol.ParseCapabilities(response.Result);
+        }
+
+        private async Task<DeviceSnapshot> FetchSnapshotAsync(CancellationToken ct)
+        {
+            ParsedIpcResponse response = await SendRequestAsync("getSnapshot", null, RpcTimeoutMs, ct).ConfigureAwait(false);
+            if (response.Error != null)
+            {
+                throw new PipeIpcException(response.Error.Code, response.Error.Message);
+            }
+            return IpcProtocol.ParseSnapshot(response.Result);
+        }
+
+        private async Task<ParsedIpcResponse> SendRequestAsync(string method, string mode, int readTimeoutMs, CancellationToken ct)
+        {
+            NamedPipeClientStream pipe = null;
+            CancellationTokenRegistration reg = default(CancellationTokenRegistration);
+            try
+            {
+                pipe = CreatePipeClient();
+                reg = ct.Register(delegate { DisposeQuietly(pipe); });
+                await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+
+                using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
+                using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
+                {
+                    writer.AutoFlush = true;
+                    writer.NewLine = "\n";
+
+                    string requestId = Guid.NewGuid().ToString("N");
+                    string req = IpcProtocol.SerializeRequest(requestId, method, mode);
+                    await writer.WriteAsync(req).ConfigureAwait(false);
+                    await writer.FlushAsync().ConfigureAwait(false);
+
+                    string line = await ReadLineWithTimeoutAsync(reader, readTimeoutMs, ct).ConfigureAwait(false);
+                    if (line == null)
+                    {
+                        throw new IOException("Pipe closed before response arrived.");
+                    }
+                    return IpcProtocol.ParseResponse(line, requestId);
+                }
+            }
+            finally
+            {
+                reg.Dispose();
+                DisposeQuietly(pipe);
+            }
+        }
+
+        private NamedPipeClientStream CreatePipeClient()
+        {
+            return new NamedPipeClientStream(
+                ".",
+                _pipeName,
+                PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize,
+                PipeOptions.Asynchronous,
+                TokenImpersonationLevel.Identification,
+                HandleInheritability.None);
+        }
+
+        private static async Task ConnectPipeAsync(NamedPipeClientStream pipe, int timeoutMs, CancellationToken ct)
+        {
+            await Task.Run(delegate
+            {
+                ct.ThrowIfCancellationRequested();
+                pipe.Connect(timeoutMs);
+            }, ct).ConfigureAwait(false);
+        }
+
+        private static async Task<string> ReadLineWithTimeoutAsync(StreamReader reader, int timeoutMs, CancellationToken ct)
+        {
+            Task<string> readTask = reader.ReadLineAsync();
+            Task delayTask = Task.Delay(timeoutMs, ct);
+            Task completed = await Task.WhenAny(readTask, delayTask).ConfigureAwait(false);
+            if (completed == delayTask)
+            {
+                ct.ThrowIfCancellationRequested();
+                throw new TimeoutException("Timed out waiting for IPC message.");
+            }
+            return await readTask.ConfigureAwait(false);
+        }
+
+        private bool TryApplySnapshot(DeviceSnapshot snap, DeviceCapabilities caps, out bool needsCapabilitiesRefresh)
+        {
+            needsCapabilitiesRefresh = false;
+            bool accepted = false;
+            DeviceClientState copy = null;
+
+            lock (_stateGate)
+            {
+                accepted = _tracker.AcceptStatus(snap, out needsCapabilitiesRefresh);
+                if (caps != null)
+                {
+                    _state.Capabilities = caps;
+                }
+                if (accepted)
+                {
+                    _state.Snapshot = snap;
+                    _state.Phase = ConnectionPhase.Connected;
+                    _state.IsSnapshotStale = false;
+                    _state.StaleReason = null;
+                    _state.LastError = null;
+                    _state.LastConfirmedAtUtc = DateTime.UtcNow;
+                    copy = _state.Clone();
+                }
+                else if (caps != null)
+                {
+                    _state.Phase = ConnectionPhase.Connected;
+                    _state.IsSnapshotStale = false;
+                    _state.StaleReason = null;
+                    _state.LastError = null;
+                    copy = _state.Clone();
+                }
+            }
+
+            if (copy != null)
+            {
+                EventHandler<DeviceClientState> handler = StateChanged;
+                if (handler != null)
+                {
+                    handler(this, copy);
+                }
+            }
+            return accepted;
+        }
+
+        private void MarkStale(string reason, IpcError error, ConnectionPhase phase)
+        {
+            UpdateState(s =>
+            {
+                s.Phase = phase;
+                s.IsSnapshotStale = s.Snapshot != null;
+                s.StaleReason = s.Snapshot != null ? reason : null;
+                s.LastError = error;
+            });
+        }
+
+        private void UpdateState(Action<DeviceClientState> mutator)
+        {
+            DeviceClientState copy;
+            lock (_stateGate)
+            {
+                mutator(_state);
+                copy = _state.Clone();
+            }
+            EventHandler<DeviceClientState> handler = StateChanged;
+            if (handler != null)
+            {
+                handler(this, copy);
+            }
+        }
+
+        private void RaiseHotkeyReceived(HotkeyEventData evt)
+        {
+            EventHandler<HotkeyEventData> handler = HotkeyReceived;
+            if (handler != null)
+            {
+                handler(this, evt);
+            }
+        }
+
+        private static IpcError ToIpcError(Exception ex)
+        {
+            var ipcEx = ex as PipeIpcException;
+            if (ipcEx != null)
+            {
+                return new IpcError { Code = ipcEx.Code, Message = ipcEx.Message };
+            }
+            if (ex is UnauthorizedAccessException)
+            {
+                return new IpcError { Code = "AccessDenied", Message = ex.Message };
+            }
+            if (ex is TimeoutException || ex is IOException)
+            {
+                return new IpcError { Code = "ServiceOffline", Message = ex.Message };
+            }
+            return new IpcError { Code = "ServiceOffline", Message = ex.GetBaseException().Message };
+        }
+
+        private static void DisposeQuietly(IDisposable disposable)
+        {
+            if (disposable == null)
+            {
+                return;
+            }
+            try
+            {
+                disposable.Dispose();
+            }
+            catch
+            {
+            }
+        }
+
+        private sealed class PipeIpcException : Exception
+        {
+            public string Code { get; private set; }
+
+            public PipeIpcException(string code, string message)
+                : base(string.IsNullOrEmpty(message) ? code : message)
+            {
+                Code = string.IsNullOrEmpty(code) ? "ServiceOffline" : code;
+            }
+        }
+    }
+}

@@ -1,0 +1,52 @@
+param(
+    [switch]$LiveVerify
+)
+
+$ErrorActionPreference = 'Stop'
+
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$srcDir = Join-Path $root 'src'
+$testSrc = Join-Path $root 'tests\ClientTests.cs'
+$buildDir = Join-Path $root 'build'
+New-Item -ItemType Directory -Force -Path $buildDir | Out-Null
+
+$framework = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319'
+$csc = Join-Path $framework 'csc.exe'
+
+$coreSources = @(
+    (Join-Path $srcDir 'Models.cs'),
+    (Join-Path $srcDir 'Formatting.cs'),
+    (Join-Path $srcDir 'IpcProtocol.cs'),
+    (Join-Path $srcDir 'RevisionTracker.cs'),
+    (Join-Path $srcDir 'IDeviceClient.cs'),
+    (Join-Path $srcDir 'NamedPipeDeviceClient.cs'),
+    (Join-Path $srcDir 'DemoDeviceClient.cs'),
+    $testSrc
+)
+
+$testExe = Join-Path $buildDir 'ClientTests.exe'
+$cscArgs = @(
+    '/nologo',
+    '/target:exe',
+    '/platform:x64',
+    '/utf8output',
+    '/codepage:65001',
+    "/out:$testExe",
+    '/r:System.Core.dll',
+    '/r:System.Web.Extensions.dll'
+) + $coreSources
+
+& $csc @cscArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "Test compilation failed ($LASTEXITCODE)"
+}
+
+if ($LiveVerify) {
+    & $testExe --live
+} else {
+    & $testExe
+}
+
+if ($LASTEXITCODE -ne 0) {
+    throw "Tests failed ($LASTEXITCODE)"
+}
