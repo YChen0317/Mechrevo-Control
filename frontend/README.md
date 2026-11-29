@@ -62,5 +62,6 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.4.0.zip` SHA-256：`DA57625A87542CE3B43E484DE754D60D5AF755A3852B1BABC13B75B80068C298`
+- `frontend/dist/MechrevoControl-Frontend-0.4.0.zip` SHA-256：`1B1ED94F372315D07DB1B81F93E2DC11271239F16D1E12754DA070708035492E`
+
 

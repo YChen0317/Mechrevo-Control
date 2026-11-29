@@ -23,11 +23,10 @@ namespace MechrevoControl.Frontend
         private readonly Queue<double> _powerHistory = new Queue<double>();
         private const int MaxPowerSamples = 60;
 
-        private bool _allowClose;
-        private bool _trayHintShown;
         private bool _isSwitchingMode;
         private bool _suppressToggleEvent;
         private DateTime _lastSparklineTimeUtc = DateTime.MinValue;
+        private string _lastCapsFingerprint;
 
         // Header & banners
         private TextBlock _deviceModelText;
@@ -77,13 +76,29 @@ namespace MechrevoControl.Frontend
         private Button _demoDualBurnBtn;
 
         public event EventHandler<bool> OsdEnabledChanged;
-        public event EventHandler ClosedToTray;
 
         public MainWindow(IDeviceClient client, UserPreferences prefs, string prefsPath)
+            : this(client, prefs, prefsPath, null, null)
+        {
+        }
+
+        public MainWindow(IDeviceClient client, UserPreferences prefs, string prefsPath, double[] initialPowerHistory, HotkeyEventData initialHotkey)
         {
             _client = client;
             _prefs = prefs;
             _prefsPath = prefsPath;
+
+            if (initialPowerHistory != null)
+            {
+                for (int i = 0; i < initialPowerHistory.Length; i++)
+                {
+                    _powerHistory.Enqueue(initialPowerHistory[i]);
+                }
+                while (_powerHistory.Count > MaxPowerSamples)
+                {
+                    _powerHistory.Dequeue();
+                }
+            }
 
             Title = client.GetState().IsDemo ? "机械革命控制台（演示数据）" : "机械革命控制台";
             Width = 710;
@@ -113,12 +128,12 @@ namespace MechrevoControl.Frontend
             SourceInitialized += delegate { Theme.ApplyDarkWindowChrome(this); };
             Closing += OnWindowClosing;
 
+            if (initialHotkey != null)
+            {
+                RecordHotkeyEvent(initialHotkey);
+            }
             UpdateUi(client.GetState());
-        }
-
-        public void AllowRealClose()
-        {
-            _allowClose = true;
+            RedrawSparkline(_sparkline.Parent as Canvas);
         }
 
         public void SyncOsdToggle(bool enabled)
@@ -954,10 +969,40 @@ namespace MechrevoControl.Frontend
 
         private void RenderCapabilityBadges(DeviceCapabilities caps)
         {
+            string[] coreKeys = new string[] { "mode", "ac", "batteryPercent", "charging", "packageW", "cpuMHz", "hotkeys" };
+            string[] futureKeys = new string[] { "smartMode", "dailySmooth", "chargeLimit", "fanControl", "wireless", "camera", "winKeyLock" };
+
+            var fpBuilder = new System.Text.StringBuilder();
+            for (int i = 0; i < coreKeys.Length; i++)
+            {
+                FeatureCapability c = caps != null ? caps.Get(coreKeys[i]) : null;
+                fpBuilder.Append(coreKeys[i]).Append(':');
+                if (c != null)
+                {
+                    fpBuilder.Append(c.Readable ? '1' : '0').Append(c.Writable ? '1' : '0').Append(c.Reason ?? "");
+                }
+                fpBuilder.Append('|');
+            }
+            for (int i = 0; i < futureKeys.Length; i++)
+            {
+                FeatureCapability c = caps != null ? caps.Get(futureKeys[i]) : null;
+                fpBuilder.Append(futureKeys[i]).Append(':');
+                if (c != null)
+                {
+                    fpBuilder.Append(c.Readable ? '1' : '0').Append(c.Writable ? '1' : '0').Append(c.Reason ?? "");
+                }
+                fpBuilder.Append('|');
+            }
+            string fingerprint = fpBuilder.ToString();
+            if (string.Equals(fingerprint, _lastCapsFingerprint, StringComparison.Ordinal))
+            {
+                return;
+            }
+            _lastCapsFingerprint = fingerprint;
+
             _liveCapsPanel.Children.Clear();
             _futureCapsPanel.Children.Clear();
 
-            string[] coreKeys = new string[] { "mode", "ac", "batteryPercent", "charging", "packageW", "cpuMHz", "hotkeys" };
             var coreLabels = new Dictionary<string, string>
             {
                 { "mode", "性能档位" },
@@ -976,7 +1021,6 @@ namespace MechrevoControl.Frontend
             }
 
             // Show any future backend-reported capabilities dynamically, or show planned placeholders.
-            string[] futureKeys = new string[] { "smartMode", "dailySmooth", "chargeLimit", "fanControl", "wireless", "camera", "winKeyLock" };
             var futureLabels = new Dictionary<string, string>
             {
                 { "smartMode", "智能选档" },
@@ -1185,20 +1229,8 @@ namespace MechrevoControl.Frontend
 
         private void OnWindowClosing(object sender, CancelEventArgs e)
         {
-            if (!_allowClose && _prefs.CloseToTray)
-            {
-                e.Cancel = true;
-                Hide();
-                if (!_trayHintShown)
-                {
-                    _trayHintShown = true;
-                    EventHandler handler = ClosedToTray;
-                    if (handler != null)
-                    {
-                        handler(this, EventArgs.Empty);
-                    }
-                }
-            }
+            // MainWindow genuinely closes so its WPF visual tree and memory can be reclaimed
+            // while App.cs keeps TrayManager, IDeviceClient, and OsdWindow alive.
         }
 
         private Border CreateCard()

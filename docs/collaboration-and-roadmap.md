@@ -9,7 +9,7 @@
 | 组件 | 当前版本 / 分支 / PR | 状态与核心结果 |
 |---|---|---|
 | **Windows 服务后端** | `0.3.1` · `integration/windows-v1` ([PR #4](https://github.com/YChen0317/Mechrevo-Control/pull/4)) | 在 Dove4 Rev05（Core Ultra 7 256V）实机验证通过：普通权限管道 `Mechrevo.Control.v1` 可读档位/供电/电量/RAPL `packageW`/`cpuMHz`，支持 `balanced` ↔ `performance` 双向切档与恢复、固件热键流（`0x20`–`0x22`、`0x30`–`0x31`、`0x41`–`0x42`、`0x50`–`0x51`、`0xA1`–`0xA2`）及睡眠唤醒 `deviceGeneration` 重采样。 |
-| **WPF 桌面前端** | `0.4.0` · `frontend/windows-wpf-v1` ([PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)) | 全新简体中文 WPF + 托盘 + 穿透 OSD + 独立 `--demo` 演示模式，.NET Framework 4.8 单文件编译（EXE `121,856` 字节，ZIP `52,926` 字节，SHA-256 `DA57625A87542CE3B43E484DE754D60D5AF755A3852B1BABC13B75B80068C298`）。<br>• **模拟验证**：`frontend/Test.ps1` **70 / 70 全部通过**，演示 GUI 冒烟 WorkingSet `168.79 MB`。<br>• **Codex 审查**：已通过 `codex exec` 独立审计并修复 6 项协议与并发边界问题。<br>• **实机客户端验收**：`frontend/Test.ps1 -LiveVerify` 通过，连接 `0.3.1` 服务（`Rev=26414 -> 26418`），完成 `performance -> balanced -> performance` 双向切换与恢复；实机 GUI 冒烟 WorkingSet `178.38 MB`。 |
+| **WPF 桌面前端** | `0.4.0` · `frontend/windows-wpf-v1` ([PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)) | 全新简体中文 WPF + 托盘 + 穿透 OSD + 独立 `--demo` 演示模式，.NET Framework 4.8 单文件编译（SHA-256 `1B1ED94F372315D07DB1B81F93E2DC11271239F16D1E12754DA070708035492E`）。<br>• **模拟验证**：`frontend/Test.ps1` **70 / 70 全部通过**。<br>• **Codex 审查**：已通过 `codex exec` 独立审计并修复 6 项协议与并发边界问题。<br>• **实机客户端验收**：`frontend/Test.ps1 -LiveVerify` 通过，连接 `0.3.1` 服务（`Rev=26414 -> 26418`），完成 `performance -> balanced -> performance` 双向切换与恢复。<br>• **内存优化实测**：启用 `RenderMode.SoftwareOnly` + 能力指纹缓存 + 关窗释放主窗口后，主窗口打开时专用工作集从 `102.43–118.17 MB` 降至 **`31.81 MB`**（总工作集 `95.45 MB`），托盘静默模式（`--minimized`）专用工作集仅 **`8.82 MB`**（总工作集 `43.57 MB`）。`0.3.1` 后端服务 `MechrevoCheck.exe` 专用工作集为 `13.79 MB`。 |
 | **引用双烤功耗基线** | [switch-validation.md](../backend/switch-validation.md) / [dove4-mode-measurements.md](dove4-mode-measurements.md) | 同机 CPU+GPU 双烤末段稳态 `packageW`：插电平衡约 `17.09 W`（~1.3 GHz）、插电性能约 `29.91 W`（~1.95–2.0 GHz）；离电平衡约 `16.80 W`、离电性能约 `30.17 W`。 |
 
 ---
@@ -46,14 +46,15 @@
    - 依据 [oem-power-validation.md](../backend/oem-power-validation.md) 与 `backend/OemPowerTest.cmd`，完成停用 `GCUBridge` / `EmOSDFunctionService` 后 `0.3.1` 独立切档是否复现 ~17 W / ~30 W 差异的实机对照。
    - **出口条件**：若独立切档复现低 → 高 → 低功耗差异，则「智能选档」具备无原厂依赖的前置条件；若仅改编号而功耗未变，由 Codex 沿 `GCUBridge` / Intel IPF/DTT 追查缺失的平台通知或参数下发。
 
-### P1：性能优化与轻量化常驻（Codex 优化主导 · Gemini 配合验证）
-目前 24×7 常驻资源开销（实机前端 GUI WorkingSet 约 `178.38 MB`、服务端每 2 秒轮询 `Win32_Processor.CurrentClockSpeed`）仍有明显优化空间：
+### P1：性能优化与轻量化常驻（Codex 后端主导 · 前端已完成首轮内存减重）
+首轮实测与优化结论（Dove4 Rev05 实机）：
+- `0.3.1` 后端服务 `MechrevoCheck.exe` 本身专用工作集仅 `13.79 MB`（总工作集 `35.99 MB`），但开机运行约 51 小时后累计 CPU `286.83 s`、句柄 `1,895` 个；**前端**原先因 WPF 默认加载 Intel 核显 D3D9 着色器编译库（`igc-default64.dll` 约 `80.91 MB`），导致打开主窗口时专用工作集达 `102.43–118.17 MB`。
+- 前端已于 PR #5 完成首轮减重（`RenderMode.SoftwareOnly` + 能力指纹缓存 + 关窗销毁视觉树），使主窗口打开专用工作集降至 **`31.81 MB`**，托盘启动 `--minimized` 降至 **`8.82 MB`**。后续 P1 重点转向后端与双进程协同指标：
 1. **后端采样与 CPU 开销优化（Codex）**：
-   - 调查 `ControlService.cs` 每 2 秒执行一次 WMI `SELECT CurrentClockSpeed FROM Win32_Processor` 的 CPU 与 GC 开销，评估改用更轻量的性能计数器（`Processor Information` / `CallNtPowerInformation`）或仅在存在活跃 UI / 订阅客户端时按需采集高频字段（`packageW`、`cpuMHz`），无订阅时仅维持低频事件与基础状态监听。
-   - 记录并对比优化前后 `MechrevoCheck.exe`（service）的 CPU 占用、WorkingSet 与热键到管道推送延迟。
-2. **前端常驻内存与 UI 热路径优化（Codex 诊断修补 + Gemini 界面协调）**：
-   - 主窗口隐藏到托盘后暂停折线图/非必要布局更新，优化 `MainWindow.RenderCapabilityBadges`（仅在 `Capabilities` 实际变化时重建芯片，避免每 2 秒全量重建 `WrapPanel` 子控件引发无谓 GC 与 WPF 布局遍历）。
-   - 目标：记录双进程（服务 + 前端托盘驻留态）合计 WorkingSet、空闲 CPU% 与热键到 OSD 延迟基线。
+   - 调查 `ControlService.cs` 每 2 秒执行一次 WMI `SELECT CurrentClockSpeed FROM Win32_Processor` 的 CPU、句柄与 GC 开销，评估改用更轻量的性能计数器（`Processor Information` / `CallNtPowerInformation`）或仅在存在活跃 UI / 订阅客户端时按需采集高频字段（`packageW`、`cpuMHz`），无订阅时仅维持低频事件与基础状态监听。
+   - 记录并对比优化前后 `MechrevoCheck.exe`（service）的 CPU 占用、WorkingSet、句柄数与热键到管道推送延迟。
+2. **双进程托盘常驻基线复核**：
+   - 对比优化前后双进程（后端服务 + 前端托盘驻留态）合计专用工作集、空闲 CPU% 与热键到 OSD 延迟。
 
 ### P2：按后端能力逐项扩展功能（先后端实证，后前端开放）
 1. **日用流畅档（Daily Smooth）** — 见 [dove4-daily-smooth.md](dove4-daily-smooth.md)：

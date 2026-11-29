@@ -1,15 +1,23 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Windows;
+using System.Windows.Interop;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace MechrevoControl.Frontend
 {
     public static class Program
     {
+        private const int MaxPowerSamples = 60;
+
         [STAThread]
         public static int Main(string[] args)
         {
+            // Avoid loading Intel/GPU D3D9 shader compiler DLLs (~80-120 MB private WS) for a lightweight utility UI.
+            RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
+
             bool isDemo = false;
             bool startMinimized = false;
             string pipeName = IpcProtocol.DefaultPipeName;
@@ -77,19 +85,96 @@ namespace MechrevoControl.Frontend
                     ? (IDeviceClient)new DemoDeviceClient()
                     : (IDeviceClient)new NamedPipeDeviceClient(pipeName);
 
-                var osdWindow = new OsdWindow();
-                var mainWindow = new MainWindow(client, prefs, prefsPath);
                 var tray = new TrayManager(isDemo, prefs.OsdEnabled);
+                MainWindow mainWindow = null;
+                OsdWindow osdWindow = null;
 
+                var powerHistory = new Queue<double>();
+                DateTime lastSampleUtc = DateTime.MinValue;
+                HotkeyEventData lastHotkey = null;
                 bool isSwitchingFromTray = false;
+                bool isShuttingDown = false;
+                bool trayHintShown = false;
 
                 Action refreshTray = delegate
                 {
                     tray.UpdateState(client.GetState(), prefs.OsdEnabled, isSwitchingFromTray);
                 };
 
+                Action shutdownAll = delegate
+                {
+                    if (isShuttingDown)
+                    {
+                        return;
+                    }
+                    isShuttingDown = true;
+                    client.Stop();
+                    client.Dispose();
+                    if (osdWindow != null)
+                    {
+                        osdWindow.HideImmediately();
+                        osdWindow.Close();
+                        osdWindow = null;
+                    }
+                    if (mainWindow != null)
+                    {
+                        mainWindow.Close();
+                        mainWindow = null;
+                    }
+                    tray.Dispose();
+                    if (activateEvent != null)
+                    {
+                        activateEvent.Dispose();
+                    }
+                    app.Shutdown();
+                };
+
                 Action showMainWindow = delegate
                 {
+                    if (isShuttingDown)
+                    {
+                        return;
+                    }
+                    if (mainWindow == null)
+                    {
+                        mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey);
+                        mainWindow.OsdEnabledChanged += delegate(object sender, bool enabled)
+                        {
+                            prefs.OsdEnabled = enabled;
+                            if (!isDemo)
+                            {
+                                prefs.Save(prefsPath);
+                            }
+                            if (!enabled && osdWindow != null)
+                            {
+                                osdWindow.HideImmediately();
+                            }
+                            refreshTray();
+                        };
+                        mainWindow.Closed += delegate
+                        {
+                            mainWindow = null;
+                            if (isShuttingDown)
+                            {
+                                return;
+                            }
+                            if (!prefs.CloseToTray)
+                            {
+                                shutdownAll();
+                                return;
+                            }
+                            if (!trayHintShown)
+                            {
+                                trayHintShown = true;
+                                tray.ShowTrayBalloon("机械革命控制台仍在运行", "状态与热键订阅在托盘继续工作，双击图标可重新打开主窗口。");
+                            }
+                            app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
+                            {
+                                Theme.TrimWorkingSet();
+                            }));
+                        };
+                    }
+
                     if (!mainWindow.IsVisible)
                     {
                         mainWindow.Show();
@@ -106,7 +191,22 @@ namespace MechrevoControl.Frontend
                 {
                     app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
                     {
-                        mainWindow.ApplyClientState(state);
+                        if (state != null && !state.IsSnapshotStale && state.Snapshot != null &&
+                            state.Snapshot.PackageW.HasValue && state.Snapshot.TimestampUtc.HasValue &&
+                            state.Snapshot.TimestampUtc.Value != lastSampleUtc)
+                        {
+                            lastSampleUtc = state.Snapshot.TimestampUtc.Value;
+                            powerHistory.Enqueue(state.Snapshot.PackageW.Value);
+                            while (powerHistory.Count > MaxPowerSamples)
+                            {
+                                powerHistory.Dequeue();
+                            }
+                        }
+
+                        if (mainWindow != null)
+                        {
+                            mainWindow.ApplyClientState(state);
+                        }
                         refreshTray();
                     }));
                 };
@@ -115,31 +215,20 @@ namespace MechrevoControl.Frontend
                 {
                     app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
                     {
-                        mainWindow.RecordHotkeyEvent(evt);
+                        lastHotkey = evt;
+                        if (mainWindow != null)
+                        {
+                            mainWindow.RecordHotkeyEvent(evt);
+                        }
                         if (prefs.OsdEnabled)
                         {
+                            if (osdWindow == null)
+                            {
+                                osdWindow = new OsdWindow();
+                            }
                             osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
                         }
                     }));
-                };
-
-                mainWindow.OsdEnabledChanged += delegate(object sender, bool enabled)
-                {
-                    prefs.OsdEnabled = enabled;
-                    if (!isDemo)
-                    {
-                        prefs.Save(prefsPath);
-                    }
-                    if (!enabled)
-                    {
-                        osdWindow.HideImmediately();
-                    }
-                    refreshTray();
-                };
-
-                mainWindow.ClosedToTray += delegate
-                {
-                    tray.ShowTrayBalloon("机械革命控制台仍在运行", "状态与热键订阅在托盘继续工作，双击图标可重新打开主窗口。");
                 };
 
                 tray.OpenRequested += delegate
@@ -156,8 +245,11 @@ namespace MechrevoControl.Frontend
                         {
                             prefs.Save(prefsPath);
                         }
-                        mainWindow.SyncOsdToggle(nextEnabled);
-                        if (!nextEnabled)
+                        if (mainWindow != null)
+                        {
+                            mainWindow.SyncOsdToggle(nextEnabled);
+                        }
+                        if (!nextEnabled && osdWindow != null)
                         {
                             osdWindow.HideImmediately();
                         }
@@ -173,7 +265,14 @@ namespace MechrevoControl.Frontend
                         refreshTray();
                         try
                         {
-                            await mainWindow.TriggerModeSwitchFromOutsideAsync(targetMode);
+                            if (mainWindow != null)
+                            {
+                                await mainWindow.TriggerModeSwitchFromOutsideAsync(targetMode);
+                            }
+                            else
+                            {
+                                await client.SetPerformanceModeAsync(targetMode, CancellationToken.None);
+                            }
                         }
                         finally
                         {
@@ -181,36 +280,6 @@ namespace MechrevoControl.Frontend
                             refreshTray();
                         }
                     }));
-                };
-
-                bool isShuttingDown = false;
-                Action shutdownAll = delegate
-                {
-                    if (isShuttingDown)
-                    {
-                        return;
-                    }
-                    isShuttingDown = true;
-                    client.Stop();
-                    client.Dispose();
-                    osdWindow.HideImmediately();
-                    osdWindow.Close();
-                    mainWindow.AllowRealClose();
-                    mainWindow.Close();
-                    tray.Dispose();
-                    if (activateEvent != null)
-                    {
-                        activateEvent.Dispose();
-                    }
-                    app.Shutdown();
-                };
-
-                mainWindow.Closed += delegate
-                {
-                    if (!isShuttingDown)
-                    {
-                        shutdownAll();
-                    }
                 };
 
                 tray.ExitRequested += delegate
@@ -242,7 +311,7 @@ namespace MechrevoControl.Frontend
 
                 if (!startMinimized)
                 {
-                    mainWindow.Show();
+                    showMainWindow();
                 }
 
                 app.Run();

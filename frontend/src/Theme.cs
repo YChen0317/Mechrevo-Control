@@ -114,6 +114,23 @@ namespace MechrevoControl.Frontend
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern bool DestroyIcon(IntPtr handle);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetProcessWorkingSetSize(IntPtr procHandle, IntPtr min, IntPtr max);
+
+        public static void TrimWorkingSet()
+        {
+            try
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                SetProcessWorkingSetSize(System.Diagnostics.Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
+            }
+            catch
+            {
+            }
+        }
+
         public static Icon CreateStatusTrayIcon(string mode, bool connected, bool isDemo)
         {
             System.Drawing.Color bgColor;
