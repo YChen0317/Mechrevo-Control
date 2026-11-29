@@ -1,5 +1,8 @@
 # Windows 前端重写交接
 
+> [!NOTE]
+> **当前交付状态（2026-11-29）**：首版简体中文 WPF 前端（`0.4.0`）已在分支 `frontend/windows-wpf-v1`（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）完成重写与实机联调，模拟验证 `70 / 70` 通过，普通用户实机连接 `0.3.1` 完成读取、订阅及双向切档恢复验收。详见 [frontend/README.md](../frontend/README.md) 与 [项目协作分工与后续规划](collaboration-and-roadmap.md)。下文保留为首版基线规格参考。
+
 ## 从哪里开始
 
 从 `integration/windows-v1` 开新前端分支。这个基线包含 0.3.1 Windows 服务、IPC v1 契约和后端检测工具。旧 WPF 控制台、网页演示和对应构建配置已从当前树移除。新前端可自行选择技术栈、目录和打包方式。首版交付是独立设计的简体中文 Windows 桌面应用，普通权限运行。

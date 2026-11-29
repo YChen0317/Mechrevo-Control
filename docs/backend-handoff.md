@@ -6,12 +6,14 @@
 
 ## 两个 agent 怎么合作
 
+> **最新分工约定（2026-11-29）**：自 `0.4.0` 前端（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）交付起，**Gemini** 接管整体项目规划、里程碑拆解与前端开发；**Codex** 负责后端服务、硬件适配实证、性能/资源优化及专项功能修补。详细规则、桌面历史文件盘点与 P0–P2 路线图见 [项目协作分工与后续规划](collaboration-and-roadmap.md) 与 [AGENTS.md](../AGENTS.md)。
+
 | 归属 | 交付和边界 |
 |---|---|
-| 后端 agent，兼任集成人 | Windows 服务、设备访问、热键解码、确有需要的用户会话动作、IPC 协议和实机客户端绑定、安装与恢复、联调与可运行版本。在主仓库开后端分支和 PR |
-| 前端 agent | 桌面窗口、托盘、OSD、用户显示偏好、演示客户端和所有交互状态。在独立分支依照同一协议开发。OSD 关闭只影响提示，热键动作仍可工作 |
-| 首次交接 | 后端先提交小型协议 PR，含字段定义、成功与失败样例、事件样例和协议版本。合入后两边从同一提交开始。前端告知客户端语言和适配器位置，两边在 PR 中约定该文件归属 |
-| 最终交接 | 后端 agent 从合入两边代码的提交接通实机适配器，复用同一套页面，负责出包与说明。需要本机按键或观察硬件时，给用户一个明确操作并说明期望现象 |
+| **Codex（后端、性能优化与功能修补）** | Windows 服务（`backend/`）、硬件设备访问、热键/音频/刷新率实态解码、IPC v1 服务端扩展、CPU/内存性能优化（服务端低开销采样与按需协助压降客户端热点）、原厂独立性对比实验、安装/更新/恢复与定向 Bug 修补 |
+| **Gemini（总体规划与前端）** | 整体路线图与验收标准规划、IPC 需求对齐、桌面窗口、托盘、OSD、用户显示偏好、演示客户端、前端自动化测试及面向用户的实机复核步骤 |
+| **契约交接** | 任何新增能力键、字段或方法先在 [contracts/v1.json](../contracts/v1.json) 更新并附样例，再分别接入服务端与 UI |
+| **相互复核** | 前端修改可经 `codex exec` 做协议与并发审查；后端能力经实机脚本确认安全可逆后，由 Gemini 按能力开放对应前端控件 |
 
 建议目录为 `contracts/`（协议及共享样例）、`backend/`（服务和会话组件）、前端自有目录。新前端目录由实现者选择。原厂 MQTT 路径保留作研究依据，首版自有客户端直接连本机服务。
 
@@ -99,6 +101,6 @@
 
 每个 PR 写明改动、验证环境、可复现结果与仍待真机确认的项目。研究口径以[实现底稿](dove4-implementation-reference.md)、[WMI 映射](dove4-wmi-map.md)、[热键与灯光](dove4-hotkeys-and-lighting.md)、[接口路径](dove4-interfaces.md)和[双烤实测](dove4-mode-measurements.md)为准。页面行为见[前端交接](frontend-handoff.md)。
 
-## 可直接贴到新对话
+## 可直接贴到新对话（Codex 后端 / 性能优化 / 修补接手指令）
 
-> 请接手机械革命无界 14 MAX 后端开发和最终联调。仓库是 YChen0317/Mechrevo-Control。先读 main 的 docs/backend-handoff.md、docs/frontend-handoff.md 和 docs/dove4-implementation-reference.md，然后检查最新分支与已有 PR。按里程碑从共享协议 PR 开始，先交付可双击运行的检测工具和只读服务，再做双向切档验证。尽早开草稿 PR，持续更新可运行产物与验证进度。前端由另一个 agent 开发。需要真机操作时告诉我具体按什么、看什么。请把代码、验证结果和交付说明提交到同一仓库。
+> 请接手 `YChen0317/Mechrevo-Control` 的**后端开发、性能优化与功能修补**工作。目前项目总体规划与前端由 Gemini 负责（`0.4.0` WPF 前端已提交至 `frontend/windows-wpf-v1` / PR #5）。请先阅读根目录 [AGENTS.md](../AGENTS.md)、[docs/collaboration-and-roadmap.md](collaboration-and-roadmap.md)、[docs/backend-handoff.md](backend-handoff.md) 和 [contracts/v1.json](../contracts/v1.json)。当前优先事项：1）配合完成 P0 原厂后台独立性双烤对照（`backend/OemPowerTest.cmd`）；2）推进 P1 常驻资源与性能剖析优化（降低 `ControlService.cs` 2 秒轮询 `Win32_Processor` 的 CPU/WMI 开销并支持无订阅降频）；3）按 P2 路线图推进日用流畅档、智能选档及热键实态补全实验。任何 IPC 契约变更先更新 `contracts/v1.json`，需要真机按键或测试时明确告知用户具体步骤与预期结果。
