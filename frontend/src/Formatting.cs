@@ -1,0 +1,392 @@
+using System;
+using System.Globalization;
+
+namespace MechrevoControl.Frontend
+{
+    public static class Formatting
+    {
+        public static string FormatMode(string mode)
+        {
+            if (string.Equals(mode, "balanced", StringComparison.Ordinal))
+            {
+                return "平衡";
+            }
+            if (string.Equals(mode, "performance", StringComparison.Ordinal))
+            {
+                return "性能";
+            }
+            return "未知";
+        }
+
+        public static string FormatAc(bool? ac)
+        {
+            if (!ac.HasValue)
+            {
+                return "不可用";
+            }
+            return ac.Value ? "电源适配器" : "电池供电";
+        }
+
+        public static string FormatBatteryPercent(double? percent)
+        {
+            if (!percent.HasValue)
+            {
+                return "不可用";
+            }
+            return string.Format(CultureInfo.InvariantCulture, "{0:0}%", percent.Value);
+        }
+
+        public static string FormatCharging(bool? charging, bool? ac)
+        {
+            if (!charging.HasValue)
+            {
+                return "未知";
+            }
+            if (charging.Value)
+            {
+                return "充电中";
+            }
+            if (ac.HasValue && ac.Value)
+            {
+                return "已接电，未充电";
+            }
+            return "未充电";
+        }
+
+        public static string FormatPackageW(double? watts)
+        {
+            if (!watts.HasValue)
+            {
+                return "不可用";
+            }
+            return string.Format(CultureInfo.InvariantCulture, "{0:0.0} W", watts.Value);
+        }
+
+        public static string FormatCpuMHz(double? mhz)
+        {
+            if (!mhz.HasValue)
+            {
+                return "不可用";
+            }
+            return string.Format(CultureInfo.InvariantCulture, "{0:0} MHz", mhz.Value);
+        }
+
+        public static string FormatTimestampLocal(DateTime? utcTime)
+        {
+            if (!utcTime.HasValue)
+            {
+                return "未知";
+            }
+            return utcTime.Value.ToLocalTime().ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+
+        public static string FormatConnectionPhase(ConnectionPhase phase, bool isDemo)
+        {
+            if (isDemo)
+            {
+                switch (phase)
+                {
+                    case ConnectionPhase.Connected:
+                        return "演示在线";
+                    case ConnectionPhase.Reconnecting:
+                        return "演示重连中";
+                    case ConnectionPhase.Disconnected:
+                        return "演示已断开";
+                    default:
+                        return "演示连接中";
+                }
+            }
+            switch (phase)
+            {
+                case ConnectionPhase.Connected:
+                    return "服务已连接";
+                case ConnectionPhase.Reconnecting:
+                    return "正在重连服务";
+                case ConnectionPhase.Disconnected:
+                    return "服务未连接";
+                default:
+                    return "正在连接服务";
+            }
+        }
+
+        public static string FormatIpcError(string code, string message)
+        {
+            string summary;
+            if (string.Equals(code, "ServiceOffline", StringComparison.Ordinal))
+            {
+                summary = "本机控制服务未连接或未运行";
+            }
+            else if (string.Equals(code, "CapabilityUnavailable", StringComparison.Ordinal))
+            {
+                summary = "当前硬件或固件能力不可用";
+            }
+            else if (string.Equals(code, "ReadbackMismatch", StringComparison.Ordinal))
+            {
+                summary = "固件读回结果与请求档位不一致";
+            }
+            else if (string.Equals(code, "Busy", StringComparison.Ordinal))
+            {
+                summary = "服务正忙或正在处理睡眠恢复";
+            }
+            else if (string.Equals(code, "Timeout", StringComparison.Ordinal))
+            {
+                summary = "请求超时，实际结果以最新固件读回为准";
+            }
+            else if (string.Equals(code, "AccessDenied", StringComparison.Ordinal))
+            {
+                summary = "权限被拒绝（需以交互用户身份连接）";
+            }
+            else if (string.Equals(code, "InvalidRequest", StringComparison.Ordinal))
+            {
+                summary = "请求参数无效";
+            }
+            else if (string.Equals(code, "VersionMismatch", StringComparison.Ordinal))
+            {
+                summary = "IPC 协议版本不匹配";
+            }
+            else
+            {
+                summary = string.IsNullOrEmpty(code) ? "操作失败" : code;
+            }
+
+            if (!string.IsNullOrEmpty(message) && !string.Equals(message, code, StringComparison.Ordinal))
+            {
+                return summary + " (" + message + ")";
+            }
+            return summary;
+        }
+
+        public static string FormatCapabilityReason(FeatureCapability cap)
+        {
+            if (cap == null)
+            {
+                return "等待能力响应";
+            }
+            if (!string.IsNullOrEmpty(cap.Reason))
+            {
+                return cap.Reason;
+            }
+            if (cap.Writable)
+            {
+                return "可读 · 可写";
+            }
+            if (cap.Readable)
+            {
+                return "只读可用";
+            }
+            return "不可用";
+        }
+
+        public static OsdPayload FormatHotkeyOsd(HotkeyEventData evt)
+        {
+            string action = evt != null ? evt.Action : null;
+            string state = evt != null ? evt.State : null;
+
+            if (string.Equals(action, "touchpad", StringComparison.Ordinal))
+            {
+                if (string.Equals(state, "on", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "触摸板",
+                        StatusText = "已开启",
+                        IconKind = "touchpad",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Positive
+                    };
+                }
+                if (string.Equals(state, "off", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "触摸板",
+                        StatusText = "已关闭",
+                        IconKind = "touchpad",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Warning
+                    };
+                }
+                return new OsdPayload
+                {
+                    Title = "触摸板",
+                    StatusText = "已收到按键，状态未知",
+                    IconKind = "touchpad",
+                    IsStateUnknown = true,
+                    Tone = OsdTone.Neutral
+                };
+            }
+
+            if (string.Equals(action, "keyboardBacklight", StringComparison.Ordinal))
+            {
+                if (string.Equals(state, "off", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "键盘背光",
+                        StatusText = "已关闭",
+                        IconKind = "keyboard",
+                        IsStateUnknown = false,
+                        LevelIndex = 0,
+                        LevelCount = 3,
+                        Tone = OsdTone.Neutral
+                    };
+                }
+                if (string.Equals(state, "low", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "键盘背光",
+                        StatusText = "半亮",
+                        IconKind = "keyboard",
+                        IsStateUnknown = false,
+                        LevelIndex = 1,
+                        LevelCount = 3,
+                        Tone = OsdTone.Info
+                    };
+                }
+                if (string.Equals(state, "high", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "键盘背光",
+                        StatusText = "高亮",
+                        IconKind = "keyboard",
+                        IsStateUnknown = false,
+                        LevelIndex = 2,
+                        LevelCount = 3,
+                        Tone = OsdTone.Positive
+                    };
+                }
+                return new OsdPayload
+                {
+                    Title = "键盘背光",
+                    StatusText = "已收到按键，状态未知",
+                    IconKind = "keyboard",
+                    IsStateUnknown = true,
+                    Tone = OsdTone.Neutral
+                };
+            }
+
+            if (string.Equals(action, "performanceMode", StringComparison.Ordinal))
+            {
+                if (string.Equals(state, "balanced", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "性能档位",
+                        StatusText = "平衡",
+                        IconKind = "mode",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Info
+                    };
+                }
+                if (string.Equals(state, "performance", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "性能档位",
+                        StatusText = "性能",
+                        IconKind = "mode",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Warning
+                    };
+                }
+                return new OsdPayload
+                {
+                    Title = "性能档位",
+                    StatusText = "已收到按键，状态未知",
+                    IconKind = "mode",
+                    IsStateUnknown = true,
+                    Tone = OsdTone.Neutral
+                };
+            }
+
+            if (string.Equals(action, "fnLock", StringComparison.Ordinal))
+            {
+                if (string.Equals(state, "on", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "Fn 锁定",
+                        StatusText = "已锁定",
+                        IconKind = "fnlock",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Info
+                    };
+                }
+                if (string.Equals(state, "off", StringComparison.Ordinal))
+                {
+                    return new OsdPayload
+                    {
+                        Title = "Fn 锁定",
+                        StatusText = "已解锁",
+                        IconKind = "fnlock",
+                        IsStateUnknown = false,
+                        Tone = OsdTone.Neutral
+                    };
+                }
+                return new OsdPayload
+                {
+                    Title = "Fn 锁定",
+                    StatusText = "已收到按键，状态未知",
+                    IconKind = "fnlock",
+                    IsStateUnknown = true,
+                    Tone = OsdTone.Neutral
+                };
+            }
+
+            if (string.Equals(action, "microphoneMute", StringComparison.Ordinal))
+            {
+                bool unknown = string.IsNullOrEmpty(state);
+                string text;
+                if (unknown)
+                {
+                    text = "已收到按键，状态未知";
+                }
+                else if (string.Equals(state, "on", StringComparison.Ordinal) || string.Equals(state, "muted", StringComparison.Ordinal))
+                {
+                    text = "已静音";
+                }
+                else if (string.Equals(state, "off", StringComparison.Ordinal) || string.Equals(state, "unmuted", StringComparison.Ordinal))
+                {
+                    text = "已开启";
+                }
+                else
+                {
+                    text = state;
+                }
+                return new OsdPayload
+                {
+                    Title = "麦克风静音键",
+                    StatusText = text,
+                    IconKind = "mic",
+                    IsStateUnknown = unknown,
+                    Tone = unknown ? OsdTone.Neutral : OsdTone.Info
+                };
+            }
+
+            if (string.Equals(action, "refreshRate", StringComparison.Ordinal))
+            {
+                bool unknown = string.IsNullOrEmpty(state);
+                return new OsdPayload
+                {
+                    Title = "刷新率切换键",
+                    StatusText = unknown ? "已收到按键，状态未知" : state,
+                    IconKind = "refresh",
+                    IsStateUnknown = unknown,
+                    Tone = unknown ? OsdTone.Neutral : OsdTone.Info
+                };
+            }
+
+            bool fallbackUnknown = string.IsNullOrEmpty(state);
+            return new OsdPayload
+            {
+                Title = string.IsNullOrEmpty(action) ? "固件热键" : action,
+                StatusText = fallbackUnknown ? "已收到按键，状态未知" : state,
+                IconKind = "info",
+                IsStateUnknown = fallbackUnknown,
+                Tone = OsdTone.Neutral
+            };
+        }
+    }
+}
