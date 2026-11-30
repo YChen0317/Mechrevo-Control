@@ -30,7 +30,8 @@ namespace MechrevoControl.Frontend
             var caps = BuildCapabilities(modeWritable: true, modeReason: null, readable: true);
             var snap = new DeviceSnapshot
             {
-                ServiceVersion = "0.4.0-demo",
+                ServiceVersion = "0.5.0-demo",
+                BatteryDesignMWh = 69992, BatteryFullMWh = 73746, BatteryHealthPercent = 105.4, BatteryCycles = 12, ChargeLimitMin = 0, ChargeLimitMax = 0, ChargeMode = 0, TouchpadEnabled = true, FnLockRaw = 1, KeyboardBacklight = "low",
                 InstanceId = _instanceId,
                 DeviceGeneration = 1,
                 Revision = _revision,
@@ -106,6 +107,8 @@ namespace MechrevoControl.Frontend
                 Reason = null
             };
             foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw", "policy", "dailySmooth" }) caps.All[key] = new FeatureCapability { Readable = readable, Writable = readable && modeWritable && (key == "policy" || key == "dailySmooth") };
+            foreach (string key in new string[] { "batteryDesignMWh", "batteryFullMWh", "batteryHealthPercent", "batteryCycles", "chargeLimit", "touchpadEnabled", "fnLockRaw", "keyboardBacklight" }) caps.All[key] = new FeatureCapability { Readable = readable, Writable = false };
+            caps = caps.Clone();
             caps.Policy = caps.Get("policy"); caps.DailySmooth = caps.Get("dailySmooth");
             caps.CpuPercent = caps.Get("cpuPercent"); caps.BatteryRateW = caps.Get("batteryRateW"); caps.Fan1Raw = caps.Get("fan1Raw"); caps.Fan2Raw = caps.Get("fan2Raw"); caps.EcTempRaw = caps.Get("ecTempRaw"); caps.AcpiTempC = caps.Get("acpiTempC"); caps.TypeCVbusRaw = caps.Get("typeCVbusRaw");
             caps.Mode = caps.Get("mode");
@@ -198,8 +201,19 @@ namespace MechrevoControl.Frontend
                 _state.Snapshot.DailySmooth = enabled; if (enabled) _state.Snapshot.Policy = "manual"; RaiseStateChangedLocked(); return Task.FromResult(new DailySmoothResult { Success = true, DailySmooth = enabled });
             }
         }
+        public void SimulateLegacy04()
+        {
+            SetScenarioNormal(false);
+            lock (_gate) {
+                _state.Snapshot.ServiceVersion = "0.4.0-demo";
+                _state.Snapshot.BatteryDesignMWh = null; _state.Snapshot.BatteryFullMWh = null; _state.Snapshot.BatteryHealthPercent = null; _state.Snapshot.BatteryCycles = null; _state.Snapshot.ChargeLimitMin = null; _state.Snapshot.ChargeLimitMax = null; _state.Snapshot.ChargeMode = null; _state.Snapshot.TouchpadEnabled = null; _state.Snapshot.FnLockRaw = null; _state.Snapshot.KeyboardBacklight = null;
+                foreach (string key in new string[] { "batteryDesignMWh", "batteryFullMWh", "batteryHealthPercent", "batteryCycles", "chargeLimit", "touchpadEnabled", "fnLockRaw", "keyboardBacklight" }) _state.Capabilities.All.Remove(key);
+                _state.Capabilities = _state.Capabilities.Clone(); RaiseStateChangedLocked();
+            }
+        }
         public void SimulateLegacy()
         {
+            SimulateLegacy04();
             lock (_gate) {
                 _state.Snapshot.ServiceVersion = "0.3.1-demo"; _state.Snapshot.CpuPercent = null; _state.Snapshot.BatteryRateW = null; _state.Snapshot.Fan1Raw = null; _state.Snapshot.Fan2Raw = null; _state.Snapshot.EcTempRaw = null; _state.Snapshot.AcpiTempC = null; _state.Snapshot.TypeCVbusRaw = null; _state.Snapshot.Policy = null; _state.Snapshot.SmartOnBattery = null; _state.Snapshot.DailySmooth = null;
                 foreach (string key in new string[] { "cpuPercent", "batteryRateW", "fan1Raw", "fan2Raw", "ecTempRaw", "acpiTempC", "typeCVbusRaw", "policy", "dailySmooth" }) _state.Capabilities.All.Remove(key);
@@ -319,7 +333,8 @@ namespace MechrevoControl.Frontend
                 {
                     _state.Snapshot = BuildInitialState().Snapshot;
                 }
-                _state.Snapshot.ServiceVersion = "0.4.0-demo";
+                _state.Snapshot.ServiceVersion = "0.5.0-demo";
+                _state.Snapshot.BatteryDesignMWh = 69992; _state.Snapshot.BatteryFullMWh = 73746; _state.Snapshot.BatteryHealthPercent = 105.4; _state.Snapshot.BatteryCycles = 12; _state.Snapshot.ChargeLimitMin = 0; _state.Snapshot.ChargeLimitMax = 0; _state.Snapshot.ChargeMode = 0; _state.Snapshot.TouchpadEnabled = true; _state.Snapshot.FnLockRaw = 1; _state.Snapshot.KeyboardBacklight = "low";
                 _state.Snapshot.CpuPercent = 12.5; _state.Snapshot.BatteryRateW = 0; _state.Snapshot.Fan1Raw = 0; _state.Snapshot.Fan2Raw = 0; _state.Snapshot.EcTempRaw = 42; _state.Snapshot.AcpiTempC = 42.5; _state.Snapshot.TypeCVbusRaw = 0; _state.Snapshot.Policy = "manual"; _state.Snapshot.SmartOnBattery = false; _state.Snapshot.DailySmooth = false;
                 _state.Snapshot.Model = "WUJIE Series (演示数据)";
                 if (string.IsNullOrEmpty(_state.Snapshot.Mode))
@@ -408,7 +423,7 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(false, "Reading unavailable", false);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.4.0-demo",
+                    ServiceVersion = "0.5.0-demo",
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,
@@ -438,11 +453,12 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(true, null, true);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.4.0-demo",
+                    ServiceVersion = "0.5.0-demo",
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,
                     TimestampUtc = DateTime.UtcNow,
+                    BatteryDesignMWh = 0, BatteryFullMWh = 0, BatteryHealthPercent = 0, BatteryCycles = 0, ChargeLimitMin = 0, ChargeLimitMax = 0, ChargeMode = 0, TouchpadEnabled = false, FnLockRaw = 0, KeyboardBacklight = "off",
                     Model = "WUJIE Series (演示零值)",
                     Mode = "balanced",
                     Ac = false,

@@ -7,5 +7,5 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "Compilation failed ($LASTEXITCODE)" }
     $files = @('MechrevoCheck.exe','Install.cmd','Update.cmd','Update.ps1','Uninstall.cmd','Probe.cmd','ServiceSwitchTest.cmd','OemPowerTest.cmd','OemPowerTest.ps1','SwitchTest.cmd','SwitchTest.ps1')
     New-Item -ItemType Directory -Path dist -Force | Out-Null
-    Compress-Archive -LiteralPath $files -DestinationPath 'dist/Mechrevo-0.4.0.zip' -Force
+    Compress-Archive -LiteralPath $files -DestinationPath 'dist/Mechrevo-0.5.0.zip' -Force
 } finally { Pop-Location }

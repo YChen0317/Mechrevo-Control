@@ -28,6 +28,13 @@ internal static class BackendTests
         Check(!e.Failure() && !e.Failure() && e.Failure(), "failure breaker");
         Check(SensorMath.Word(0x123456780000UL) == 0x5678 && SensorMath.Byte(0x123456780000UL) == 0x78, "WMI decoding");
         Check(SensorMath.BatteryRate(true, false, 1234, 0) == 1.234 && SensorMath.BatteryRate(false, true, 0, 2500) == -2.5 && SensorMath.BatteryRate(false, false, 0, 0) == 0, "battery sign and idle");
+        Check(SensorMath.BatteryHealth(0, 100) == null && SensorMath.BatteryHealth(null, 100) == null, "health rejects missing or zero design");
+        Check(SensorMath.BatteryHealth(3000, 2500) == 83.3 && SensorMath.BatteryHealth(100, 0) == 0, "health rounding and zero full");
+        Check(SensorMath.Byte(0x5a320000UL) == 0x32 && SensorMath.HighByte(0x5a320000UL) == 0x5a && SensorMath.Byte(0x770000UL) == 0x77, "MICP MXCP and EBCM bytes");
+        Check(SensorMath.Touchpad(new byte[]{0, 0}) == false && SensorMath.Touchpad(new byte[]{0, 1}) == true, "GTPS boolean states");
+        Check(SensorMath.Touchpad(new byte[]{0, 2}) == null && SensorMath.Touchpad(new byte[]{1, 1}) == null && SensorMath.Touchpad(new byte[]{0}) == null && SensorMath.Touchpad(null) == null, "GTPS invalid responses");
+        Check(SensorMath.FnLock(new byte[]{0, 0}) == 0 && SensorMath.FnLock(new byte[]{0, 255}) == 255, "GFLS raw values");
+        Check(SensorMath.FnLock(new byte[]{1, 1}) == null && SensorMath.FnLock(new byte[]{0}) == null && SensorMath.FnLock(null) == null, "GFLS invalid responses");
         var json = new JavaScriptSerializer();
         var backup = new DailyBackup {scheme = "abc", setting = "PERFEPP", ac = 0, dc = 42};
         var copy = json.Deserialize<DailyBackup>(json.Serialize(backup));

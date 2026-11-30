@@ -47,9 +47,19 @@
     "typeCVbusRaw": "integer|null (raw EC USB-C VBUS reading)",
     "policy": "manual|smart|null",
     "smartOnBattery": "boolean|null",
-    "dailySmooth": "boolean|null"
+    "dailySmooth": "boolean|null",
+    "batteryDesignMWh": "optional integer|null (design capacity in mWh)",
+    "batteryFullMWh": "optional integer|null (full charged capacity in mWh)",
+    "batteryHealthPercent": "optional number|null (full/design * 100, rounded to one decimal)",
+    "batteryCycles": "optional integer|null",
+    "chargeLimitMin": "optional integer|null (raw MICP byte)",
+    "chargeLimitMax": "optional integer|null (raw MXCP byte)",
+    "chargeMode": "optional integer|null (raw EBCM byte)",
+    "touchpadEnabled": "optional boolean|null",
+    "fnLockRaw": "optional integer|null (GFLS raw byte; polarity unverified)",
+    "keyboardBacklight": "optional off|low|high|null (observed hotkey events only)"
   },
-  "capabilities": "Per feature {readable,writable,values,reason}. Keys include mode, ac, batteryPercent, charging, packageW, cpuMHz, hotkeys, cpuPercent, batteryRateW, fan1Raw, fan2Raw, ecTempRaw, acpiTempC, typeCVbusRaw, policy, dailySmooth. Refresh after status or reconnect.",
+  "capabilities": "Per feature {readable,writable,values,reason}. Keys include mode, ac, batteryPercent, charging, packageW, cpuMHz, hotkeys, cpuPercent, batteryRateW, fan1Raw, fan2Raw, ecTempRaw, acpiTempC, typeCVbusRaw, policy, dailySmooth. Refresh after status or reconnect. Additional read-only keys: batteryDesignMWh, batteryFullMWh, batteryHealthPercent, batteryCycles, chargeLimit (covers chargeLimitMin, chargeLimitMax, chargeMode), touchpadEnabled, fnLockRaw, keyboardBacklight. Firmware control writes remain disabled: WMDA has no zero guard, touchpad persistence and Fn lock polarity are unverified, and keyboard backlight getter/setter mutate EC state. Keyboard backlight is observed from hotkey events only.",
   "subscriptions": "Dedicated connection per subscription. Ack then {v,event,instanceId,revision,data}. status carries full snapshot. hotkey carries {id,timestamp,action,state,code}. Hotkey revisions are independent of snapshot revisions. Idle hotkey streams send hotkeyHeartbeat with data.available. State is null if there is no confirmed post-action state. Reconnect and refresh capabilities and snapshot on restart or gap. Drop stale revisions; never replay writes or historical hotkeys.",
   "examples": [
     {

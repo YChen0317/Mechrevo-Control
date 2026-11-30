@@ -53,12 +53,28 @@ internal static class ClientTests
 
         RunProtocolAndFormattingTests();
         RunSprintBTests();
+        RunSprint2BTests();
         RunRevisionTrackerTests();
         RunDemoClientTests();
         RunMockPipeIntegrationTests();
 
         Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
         return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunSprint2BTests()
+    {
+        string[] keys = { "batteryDesignMWh", "batteryFullMWh", "batteryHealthPercent", "batteryCycles", "chargeLimitMin", "chargeLimitMax", "chargeMode", "fnLockRaw" };
+        var data = new Dictionary<string, object>(); foreach (string key in keys) data[key] = 0; data["touchpadEnabled"] = false; data["keyboardBacklight"] = "off";
+        DeviceSnapshot zero = IpcProtocol.ParseSnapshot(data).Clone();
+        AssertTrue(zero.BatteryDesignMWh == 0 && zero.BatteryFullMWh == 0 && zero.BatteryHealthPercent == 0 && zero.BatteryCycles == 0 && zero.ChargeLimitMin == 0 && zero.ChargeLimitMax == 0 && zero.ChargeMode == 0 && zero.TouchpadEnabled == false && zero.FnLockRaw == 0 && zero.KeyboardBacklight == "off", "0.5 fields preserve zero and false through clone");
+        foreach (string version in new string[] { "0.4.0", "0.3.1" }) { DeviceSnapshot legacy = IpcProtocol.ParseSnapshot(new Dictionary<string, object> { { "serviceVersion", version } }); AssertTrue(legacy.BatteryDesignMWh == null && legacy.BatteryFullMWh == null && legacy.BatteryHealthPercent == null && legacy.BatteryCycles == null && legacy.ChargeLimitMin == null && legacy.ChargeLimitMax == null && legacy.ChargeMode == null && legacy.TouchpadEnabled == null && legacy.FnLockRaw == null && legacy.KeyboardBacklight == null, version + " missing 0.5 fields remain null"); }
+        var capData = new Dictionary<string, object>(); foreach (string key in new string[] { "batteryDesignMWh", "batteryFullMWh", "batteryHealthPercent", "batteryCycles", "chargeLimit", "touchpadEnabled", "fnLockRaw", "keyboardBacklight" }) capData[key] = new Dictionary<string, object> { { "readable", true }, { "writable", false } };
+        DeviceCapabilities caps = IpcProtocol.ParseCapabilities(capData).Clone(); AssertTrue(caps.BatteryDesignMWh.Readable && caps.BatteryFullMWh.Readable && caps.BatteryHealthPercent.Readable && caps.BatteryCycles.Readable && caps.ChargeLimit.Readable && caps.TouchpadEnabled.Readable && caps.FnLockRaw.Readable && caps.KeyboardBacklight.Readable, "0.5 capabilities parse and clone");
+        AssertEqual("0 mWh", Formatting.FormatMWh(0), "Capacity zero"); AssertEqual("不可用", Formatting.FormatMWh(null), "Capacity null"); AssertEqual("0%", Formatting.FormatPercent(0), "Percent zero"); AssertEqual("不可用", Formatting.FormatPercent(null), "Percent null"); AssertEqual("0 次", Formatting.FormatCycles(0), "Cycles zero"); AssertEqual("未知", Formatting.FormatCycles(null), "Cycles null"); AssertEqual("MICP 0 / MXCP 0 / EBCM 0", Formatting.FormatChargeLimit(0, 0, 0), "Charge registers zero"); AssertEqual("已关闭", Formatting.FormatTouchpad(false), "Touchpad false"); AssertEqual("原始值 0", Formatting.FormatFnLockRaw(0), "Fn zero"); AssertEqual("半亮", Formatting.FormatKeyboardBacklight("low"), "Backlight low"); AssertEqual("未知", Formatting.FormatKeyboardBacklight(null), "Backlight unknown");
+        using (var hook = new WinKeyLocker()) AssertTrue(!hook.IsHookActive, "Win key lock starts disabled and disposes");
+        try { int? volume; bool? muted; SessionHardware.ReadSpeakerState(out volume, out muted); SessionHardware.ReadBrightnessPercent(); SessionHardware.ReadStartupEnabled(); AssertTrue(true, "Speaker brightness and startup read probes"); } catch { AssertTrue(false, "Speaker brightness and startup read probes"); }
+        using (var demo = new DemoDeviceClient()) { AssertTrue(demo.GetState().Snapshot.BatteryDesignMWh == 69992, "0.5 demo populated"); demo.SimulateLegacy04(); AssertTrue(demo.GetState().Snapshot.BatteryDesignMWh == null && demo.GetState().Capabilities.ChargeLimit == null, "0.4 demo compatibility"); demo.SimulateLegacy(); AssertTrue(demo.GetState().Snapshot.BatteryDesignMWh == null && demo.GetState().Capabilities.Policy == null, "0.3 demo compatibility"); }
     }
 
     private static void RunSprintBTests()

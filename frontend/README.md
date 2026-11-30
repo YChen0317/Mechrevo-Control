@@ -11,7 +11,8 @@
   - `frontend/src/RevisionTracker.cs`：状态与热键独立修订号、`instanceId`、`deviceGeneration` 与断线跳号校验
   - `frontend/src/Formatting.cs`：简体中文文案、错误解释与 OSD 事件映射
   - `frontend/src/NamedPipeDeviceClient.cs`：实机命名管道客户端（RPC、状态订阅、热键独立订阅、断线旧快照保留与重连刷新）
-  - `frontend/src/SessionHardware.cs`：普通用户会话侧硬件适配器（60/120 Hz 显示刷新率、CoreAudio 麦克风静音状态、PnP 摄像头与无线只读状态）
+  - `frontend/src/SessionHardware.cs`：普通用户会话侧硬件适配器（60/120 Hz 显示刷新率、CoreAudio 扬声器与麦克风控制、屏幕亮度、开机静默自启、诊断报告导出、PnP 摄像头与无线只读状态）
+  - `frontend/src/WinKeyLocker.cs`：用户会话 `WH_KEYBOARD_LL` Win 键锁钩子（仅开启时拦截左右 Win 键，关闭或退出自动卸载）
   - `frontend/src/DemoDeviceClient.cs`：独立演示客户端（明确标注「演示数据」）
   - `frontend/src/MainWindow.cs`、`TrayManager.cs`、`OsdWindow.cs`、`Theme.cs`、`App.cs`：简体中文主窗口、托盘与可开关穿透 OSD
   - `frontend/Build.ps1` / `frontend/Test.ps1`：构建打包与自动化测试脚本
@@ -21,7 +22,7 @@
 ### 方式 A：直接运行发布包（推荐）
 
 1. 确保目标机已安装并运行 `0.3.1` 后端服务（若未安装，请先解压 `backend/dist/Mechrevo-0.3.1.zip`，右键 `Install.cmd` 以管理员身份运行；可用 `MechrevoCheck.exe` 核对）。
-2. 解压 `frontend/dist/MechrevoControl-Frontend-0.5.0.zip` 到任意文件夹。
+2. 解压 `frontend/dist/MechrevoControl-Frontend-0.6.0.zip` 到任意文件夹。
 3. **实机模式**：直接双击 **`MechrevoControl.exe`**（普通用户权限即可）。
 4. **演示模式**：直接双击 **`Start-Demo.cmd`**（等价于 `MechrevoControl.exe --demo`，无需本机服务）。
 
@@ -33,7 +34,7 @@
 powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 ```
 
-编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.5.0.zip`。
+编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.6.0.zip`。
 
 ### 权限说明
 
@@ -63,6 +64,6 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.5.0.zip` SHA-256：`E9D58544D8F7DB08465FE00B67A7AC18F4D50B0544ABCEDF30FD2EDEFB8EFA03`
+- `frontend/dist/MechrevoControl-Frontend-0.6.0.zip` SHA-256：`1B575286110A45438293EE58327AA259563097F3CE7E0748F82F73B1602D685C`
 
-前端 0.5.0 支持 0.4.0 后端的智能选档、日用流畅与扩展传感器；连接 0.3.1 时这些能力显示不可用。会话刷新率和麦克风控制仅在用户点击时写入。
+前端 0.6.0 支持 0.5.0 后端的电池健康度/循环次数、只读限充寄存器读回与固件状态追踪，并完整兼容 0.4.0 与 0.3.1 后端服务。会话侧新增屏幕亮度、扬声器音量/静音、Win 键锁、开机静默自启与诊断报告导出；所有固件未实证写入路径保持安全只读。

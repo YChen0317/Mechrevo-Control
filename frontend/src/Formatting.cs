@@ -185,6 +185,15 @@ namespace MechrevoControl.Frontend
         public static string FormatAcpiTempC(double? value) { return value.HasValue ? value.Value.ToString("0.0", CultureInfo.InvariantCulture) + " °C" : "不可用"; }
         public static string FormatPolicy(string value) { return value == "smart" ? "智能选档" : value == "manual" ? "手动固定" : "未知"; }
 
+        public static string FormatMWh(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) + " mWh" : "不可用"; }
+        public static string FormatPercent(double? value) { return value.HasValue ? value.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%" : "不可用"; }
+        public static string FormatCycles(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) + " 次" : "未知"; }
+        public static string FormatChargeLimit(int? min, int? max, int? mode) { return "MICP " + Raw(min) + " / MXCP " + Raw(max) + " / EBCM " + Raw(mode); }
+        private static string Raw(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) : "未知"; }
+        public static string FormatTouchpad(bool? value) { return value.HasValue ? (value.Value ? "已开启" : "已关闭") : "未知"; }
+        public static string FormatFnLockRaw(int? value) { return value.HasValue ? "原始值 " + Raw(value) : "未知"; }
+        public static string FormatKeyboardBacklight(string value) { return value == "off" ? "已关闭" : value == "low" ? "半亮" : value == "high" ? "高亮" : "未知"; }
+
         public static OsdPayload FormatHotkeyOsd(HotkeyEventData evt)
         {
             string action = evt != null ? evt.Action : null;

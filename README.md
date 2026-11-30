@@ -21,8 +21,8 @@
 
 - `analysis/Get-PowerPlan.ps1` 读取当前 Windows 电源计划。已在目标机器验证输出与 `powercfg /getactivescheme` 一致。
 - `analysis/Read-OemIl.ps1` 使用 PowerShell 7 和 .NET 元数据 API 读取原厂程序集中的方法指令，运行时只打开文件。
-- **0.3.1 后端服务**已在 Dove4 Rev05 实机验证双向切档、封装功耗、触摸板与背光事件以及睡眠恢复；**0.4.0 候选扩展包**已完成编译与 53/53 单元测试（新增双风扇/EC 温度/ACPI 温度/Type-C VBUS/实时充放电功率/CPU 占用率、智能选档与日用流畅，待用户升级服务实测）。[服务包与使用说明](backend/README.md)
-- **0.5.0 WPF 前端**已完成功能升级并保持向后兼容 `0.3.1`：新增 3 标签页布局、会话侧 60/120 Hz 刷新率与 CoreAudio 麦克风静音实态读写/OSD 联动、PnP 摄像头与 Wi-Fi/BT 状态展示；模拟验证 **93 / 93** 通过，托盘启动仅 `9.20 MB`（开窗 `33.64 MB`），已通过本机 `0.3.1` 实机向下兼容回归。[前端构建与打包说明](frontend/README.md) · [发布包](frontend/dist/MechrevoControl-Frontend-0.5.0.zip)
+- **0.4.0 / 0.5.0 后端服务**：`0.4.0` 已在目标机升级上线（实机读取双风扇、EC/ACPI 温度、Type-C VBUS、智能选档与日用流畅）；**0.5.0 候选包**已完成编译与 60/60 单元测试（新增 `root\wmi` 电池健康/循环次数、限充寄存器安全只读、触摸板/Fn锁/键盘背光状态追踪，详见 [AML 调研](docs/research/dove4-aml-controls.md)）。[服务包与使用说明](backend/README.md)
+- **0.6.0 WPF 前端**：新增 Win 键锁（`WH_KEYBOARD_LL`）、CoreAudio 扬声器音量/静音、屏幕亮度、开机静默自启、一键诊断导出与电池健康展示，并完整兼容 `0.4.0` / `0.3.1` 后端；模拟验证 **113 / 113** 通过，托盘启动仅 `9.27 MB`（开窗 `34.04 MB`），实机 `0.4.0` 回归通过。[前端构建与打包说明](frontend/README.md) · [发布包](frontend/dist/MechrevoControl-Frontend-0.6.0.zip)
 - [调查记录](docs/research/oem-research.md) 记录已确认的 WinUI 消息路径、服务端限制与复查命令。原厂独立性对照与后续硬件功能接入按 [路线图](docs/collaboration-and-roadmap.md) 推进。
 
 ## 运行只读脚本

@@ -14,6 +14,7 @@ namespace MechrevoControl.Frontend
         private readonly ToolStripMenuItem _performanceItem;
         private readonly ToolStripMenuItem _osdItem;
         private readonly ToolStripMenuItem _exitItem;
+        private readonly ToolStripMenuItem _winKeyItem;
 
         private Icon _currentIcon;
         private string _lastIconKey;
@@ -23,6 +24,8 @@ namespace MechrevoControl.Frontend
         public event EventHandler<string> SwitchModeRequested;
         public event EventHandler<bool> OsdToggleRequested;
         public event EventHandler ExitRequested;
+        public event EventHandler WinKeyToggleRequested;
+        public void SetWinKeyLocked(bool active) { _winKeyItem.Checked = active; }
 
         public TrayManager(bool isDemo, bool osdEnabled)
         {
@@ -52,6 +55,8 @@ namespace MechrevoControl.Frontend
                 }
             };
 
+            _winKeyItem = new ToolStripMenuItem("Win 键锁");
+            _winKeyItem.Click += delegate { Raise(WinKeyToggleRequested); };
             _exitItem = new ToolStripMenuItem("退出");
             _exitItem.Click += delegate { Raise(ExitRequested); };
 
@@ -62,6 +67,7 @@ namespace MechrevoControl.Frontend
             _menu.Items.Add(_performanceItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_osdItem);
+            _menu.Items.Add(_winKeyItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_exitItem);
 

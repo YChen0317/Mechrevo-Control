@@ -97,7 +97,7 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -Force (Join-Path $root 'Start-Demo.cmd') (Join-Path $buildDir 'Start-Demo.cmd')
 
 $guide = @"
-机械革命控制台 Windows 前端 0.5.0 (IPC v1)
+机械革命控制台 Windows 前端 0.6.0 (IPC v1)
 ========================================
 
 1. 实机启动（普通权限，无需管理员）：
@@ -115,7 +115,7 @@ $guide = @"
 "@
 [System.IO.File]::WriteAllText((Join-Path $buildDir 'README-运行说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($false)))
 
-$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.5.0.zip'
+$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.6.0.zip'
 if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }
