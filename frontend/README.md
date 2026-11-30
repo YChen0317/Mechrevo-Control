@@ -1,6 +1,6 @@
 # 机械革命控制台 Windows 前端（WPF / IPC v1）
 
-从 `integration/windows-v1` 重写的全新简体中文 Windows 桌面前端，普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 直接接入已实机验证的 `0.3.1` 后端服务。
+简体中文 Windows 桌面前端，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 0.3.1、0.4.0、0.5.0 和 0.6.0 后端服务。
 
 ## 技术栈与目录
 
@@ -21,8 +21,8 @@
 
 ### 方式 A：直接运行发布包（推荐）
 
-1. 确保目标机已安装并运行 `0.3.1` 后端服务（若未安装，请先解压 `backend/dist/Mechrevo-0.3.1.zip`，右键 `Install.cmd` 以管理员身份运行；可用 `MechrevoCheck.exe` 核对）。
-2. 解压 `frontend/dist/MechrevoControl-Frontend-0.6.0.zip` 到任意文件夹。
+1. 确保目标机已安装并运行兼容的后端服务。可用服务安装包内的 `MechrevoCheck.exe` 核对。
+2. 解压 `frontend/dist/MechrevoControl-Frontend-0.7.0.zip` 到任意文件夹。
 3. **实机模式**：直接双击 **`MechrevoControl.exe`**（普通用户权限即可）。
 4. **演示模式**：直接双击 **`Start-Demo.cmd`**（等价于 `MechrevoControl.exe --demo`，无需本机服务）。
 
@@ -34,7 +34,7 @@
 powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 ```
 
-编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.6.0.zip`。
+编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.7.0.zip`。
 
 ### 权限说明
 
@@ -46,7 +46,9 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 - **切档**：提供「平衡」「性能」两档；点击后显示请求等待状态，单次请求不自动重试，等待固件读回确认后再更新界面；若发生 `ReadbackMismatch` / `Timeout` / 断线则保留或刷新固件实际值并提示原因。
 - **断线与重连**：状态订阅断线时保留最后一次确认的快照并显示黄色「旧快照」横幅，禁用写入；重连后自动重新拉取 `getCapabilities` 与 `getSnapshot` 并恢复最新状态。
 - **未知值与零值**：`null` 显示「不可用」或「未知」，合法 `0` 显示 `0%`、`0.0 W`、`0 MHz`、`未充电`。
-- **托盘与 OSD**：关闭主窗口后保留托盘与后台状态/热键订阅；托盘菜单可打开主窗口、查看当前档位、切换档位、开关本应用 OSD 及退出。实机默认关闭本应用 OSD，需要验证触摸板/键盘背光提示时可手动打开（建议同时在原厂控制中心关闭原厂 OSD 以避免重复弹窗）。麦克风静音键与刷新率切换键在 `state: null` 时延迟读取当前会话实态；读取失败时显示「已收到按键，状态未知」。
+- **托盘待机**：默认关闭或最小化主窗口会释放窗口并暂停状态订阅。托盘保留最近一次功耗读数，并随档位热键更新图标。打开窗口即重新读取能力与快照。`--minimized` 启动时先取得初始快照。0.6.0 服务在没有状态订阅且未启用智能选档时每 20 秒采样一次。
+- **热键与 OSD**：托盘待机期间持续监听热键。实机默认关闭本应用 OSD，可通过托盘菜单开启，在「设备与传感器」选择 1.2、1.8 或 2.5 秒的显示时长。
+- **按电源切换刷新率**：在「会话快捷控制」中开启后立即应用，下次启动和电源状态变化时也会检查。插电使用最高刷新率，离电使用不低于 60 Hz 的最低刷新率。当前分辨率至少需要两个符合条件的刷新率。此项默认关闭。
 
 ## 自动化测试
 
@@ -64,6 +66,4 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.6.0.zip` SHA-256：`1B575286110A45438293EE58327AA259563097F3CE7E0748F82F73B1602D685C`
-
-前端 0.6.0 支持 0.5.0 后端的电池健康度/循环次数、只读限充寄存器读回与固件状态追踪，并完整兼容 0.4.0 与 0.3.1 后端服务。会话侧新增屏幕亮度、扬声器音量/静音、Win 键锁、开机静默自启与诊断报告导出；所有固件未实证写入路径保持安全只读。
+- `frontend/dist/MechrevoControl-Frontend-0.7.0.zip` SHA-256：`3ED227C5ED621B15B0AFFB12B4A37A6A9646AE2D5C38CC2FCA34A5E78FB07462`

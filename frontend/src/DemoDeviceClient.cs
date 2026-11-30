@@ -6,12 +6,14 @@ namespace MechrevoControl.Frontend
 {
     public sealed class DemoDeviceClient : IDeviceClient
     {
+        private const string DemoServiceVersion = "0.6.0-demo";
         private readonly object _gate = new object();
         private readonly string _instanceId = Guid.NewGuid().ToString();
         private Timer _timer;
         private long _revision = 1;
         private long _hotkeyRevision = 0;
         private bool _running;
+        private bool _statusActive = true;
         private bool _forceReadbackFailure;
         private bool _dualBurnProfile;
         private int _tick;
@@ -30,7 +32,7 @@ namespace MechrevoControl.Frontend
             var caps = BuildCapabilities(modeWritable: true, modeReason: null, readable: true);
             var snap = new DeviceSnapshot
             {
-                ServiceVersion = "0.5.0-demo",
+                ServiceVersion = DemoServiceVersion,
                 BatteryDesignMWh = 69992, BatteryFullMWh = 73746, BatteryHealthPercent = 105.4, BatteryCycles = 12, ChargeLimitMin = 0, ChargeLimitMax = 0, ChargeMode = 0, TouchpadEnabled = true, FnLockRaw = 1, KeyboardBacklight = "low",
                 InstanceId = _instanceId,
                 DeviceGeneration = 1,
@@ -138,9 +140,19 @@ namespace MechrevoControl.Frontend
                     return;
                 }
                 _running = true;
-                _timer = new Timer(OnTick, null, 1500, 2000);
+                _timer = new Timer(OnTick, null, _statusActive ? 1500 : Timeout.Infinite, 2000);
             }
             RaiseStateChanged();
+        }
+
+        public void SetStatusSubscriptionActive(bool active)
+        {
+            lock (_gate)
+            {
+                if (_statusActive == active) return;
+                _statusActive = active;
+                if (_timer != null) _timer.Change(active ? 0 : Timeout.Infinite, 2000);
+            }
         }
 
         public void Stop()
@@ -333,7 +345,7 @@ namespace MechrevoControl.Frontend
                 {
                     _state.Snapshot = BuildInitialState().Snapshot;
                 }
-                _state.Snapshot.ServiceVersion = "0.5.0-demo";
+                _state.Snapshot.ServiceVersion = DemoServiceVersion;
                 _state.Snapshot.BatteryDesignMWh = 69992; _state.Snapshot.BatteryFullMWh = 73746; _state.Snapshot.BatteryHealthPercent = 105.4; _state.Snapshot.BatteryCycles = 12; _state.Snapshot.ChargeLimitMin = 0; _state.Snapshot.ChargeLimitMax = 0; _state.Snapshot.ChargeMode = 0; _state.Snapshot.TouchpadEnabled = true; _state.Snapshot.FnLockRaw = 1; _state.Snapshot.KeyboardBacklight = "low";
                 _state.Snapshot.CpuPercent = 12.5; _state.Snapshot.BatteryRateW = 0; _state.Snapshot.Fan1Raw = 0; _state.Snapshot.Fan2Raw = 0; _state.Snapshot.EcTempRaw = 42; _state.Snapshot.AcpiTempC = 42.5; _state.Snapshot.TypeCVbusRaw = 0; _state.Snapshot.Policy = "manual"; _state.Snapshot.SmartOnBattery = false; _state.Snapshot.DailySmooth = false;
                 _state.Snapshot.Model = "WUJIE Series (演示数据)";
@@ -423,7 +435,7 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(false, "Reading unavailable", false);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.5.0-demo",
+                    ServiceVersion = DemoServiceVersion,
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,
@@ -453,7 +465,7 @@ namespace MechrevoControl.Frontend
                 _state.Capabilities = BuildCapabilities(true, null, true);
                 _state.Snapshot = new DeviceSnapshot
                 {
-                    ServiceVersion = "0.5.0-demo",
+                    ServiceVersion = DemoServiceVersion,
                     InstanceId = _instanceId,
                     DeviceGeneration = 1,
                     Revision = ++_revision,
@@ -506,7 +518,7 @@ namespace MechrevoControl.Frontend
         {
             lock (_gate)
             {
-                if (!_running || _state.Phase != ConnectionPhase.Connected || _state.Snapshot == null)
+                if (!_running || !_statusActive || _state.Phase != ConnectionPhase.Connected || _state.Snapshot == null)
                 {
                     return;
                 }

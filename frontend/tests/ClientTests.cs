@@ -55,8 +55,12 @@ internal static class ClientTests
         RunSprintBTests();
         RunSprint2BTests();
         RunRevisionTrackerTests();
+        RunTrayModeOrderingTests();
         RunDemoClientTests();
+        RunRefreshRateAndPreferencesTests();
+        RunDisplayGateTest();
         RunMockPipeIntegrationTests();
+        RunStatusStandbyTests();
 
         Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
         return _failed == 0 ? 0 : 1;
@@ -146,13 +150,14 @@ internal static class ClientTests
         var tracker = new RevisionTracker();
         bool needCaps;
 
-        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 10 }, out needCaps), "Initial snapshot accepted");
+        DateTime sampleTime = DateTime.UtcNow;
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 10, TimestampUtc = sampleTime }, out needCaps), "Initial snapshot accepted");
         AssertTrue(needCaps, "Initial snapshot requests capabilities refresh");
 
         AssertTrue(!tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 10 }, out needCaps), "Duplicate revision dropped");
         AssertTrue(!tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 9 }, out needCaps), "Older revision dropped");
 
-        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 11 }, out needCaps), "Next revision accepted");
+        AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 11, TimestampUtc = sampleTime }, out needCaps), "State-only revision accepted with the same sample timestamp");
         AssertTrue(!needCaps, "Contiguous revision does not force capabilities refresh");
 
         AssertTrue(tracker.AcceptStatus(new DeviceSnapshot { InstanceId = "inst-1", DeviceGeneration = 1, Revision = 14 }, out needCaps), "Gap revision accepted");
@@ -181,6 +186,7 @@ internal static class ClientTests
             demo.Start();
             DeviceClientState s0 = demo.GetState();
             AssertTrue(s0.IsDemo, "Demo state marked IsDemo");
+            AssertEqual("0.6.0-demo", s0.Snapshot.ServiceVersion, "Demo identifies the simulated backend version");
             AssertEqual("balanced", s0.Snapshot.Mode, "Demo initial mode balanced");
 
             ModeSwitchResult r1 = demo.SetPerformanceModeAsync("performance", CancellationToken.None).GetAwaiter().GetResult();
@@ -210,7 +216,200 @@ internal static class ClientTests
             demo.HotkeyReceived += delegate(object sender, HotkeyEventData evt) { receivedHotkey = evt; };
             demo.EmitDemoHotkey("touchpad", "off", 0x30);
             AssertTrue(receivedHotkey != null && receivedHotkey.Action == "touchpad" && receivedHotkey.State == "off", "Demo emits hotkey event");
+            demo.SetStatusSubscriptionActive(false);
+            long heldRevision = demo.GetState().Snapshot.Revision;
+            AssertTrue(!WaitUntil(() => demo.GetState().Snapshot.Revision != heldRevision, 2100) && !demo.GetState().IsSnapshotStale,
+                "Demo telemetry timer stays paused without disconnecting");
+            demo.SetStatusSubscriptionActive(true);
+            AssertTrue(WaitUntil(() => demo.GetState().Snapshot.Revision > heldRevision, 1000), "Demo timer resumes immediately");
             demo.Stop();
+        }
+    }
+
+    private static void RunRefreshRateAndPreferencesTests()
+    {
+        int[] rates = { 120, 48, 90, 60, 120 };
+        AssertEqual(120, SessionHardware.SelectAutoRefreshRate(true, 60, rates), "AC selects highest distinct rate");
+        AssertEqual(60, SessionHardware.SelectAutoRefreshRate(false, 120, rates), "Battery selects lowest rate at least 60 Hz");
+        AssertEqual(90, SessionHardware.SelectAutoRefreshRate(false, null, new int[] { 48, 120, 90 }), "Battery can use a minimum above 60 Hz");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(true, 120, rates), "AC already at target");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(false, 60, rates), "Battery already at target");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(true, 48, new int[] { 60 }), "Single rate skipped");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(true, null, new int[] { 48, 60, 60 }), "Duplicate valid rate skipped");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(false, null, new int[] { 24, 59 }), "Sub-60 modes skipped");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(false, null, null), "Unknown modes skipped");
+        AssertEqual(null, SessionHardware.SelectAutoRefreshRate(true, null, new int[0]), "Empty modes skipped");
+
+        AssertEqual("不可用", Formatting.FormatWhFromMWh(null), "Unknown capacity in Wh");
+        AssertEqual("0.0 Wh（0 mWh）", Formatting.FormatWhFromMWh(0), "Zero capacity in Wh");
+        AssertEqual("70.0 Wh（69992 mWh）", Formatting.FormatWhFromMWh(69992), "Design capacity in Wh and mWh");
+        AssertEqual("73.7 Wh（73746 mWh）", Formatting.FormatWhFromMWh(73746), "Full capacity in Wh and mWh");
+
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "{\"osdDurationMs\":1400}");
+            UserPreferences prefs = UserPreferences.Load(path);
+            AssertTrue(!prefs.AutoRefreshByPower && prefs.OsdDurationMs == 1400, "Legacy preferences keep duration and opt out of auto refresh");
+            prefs.AutoRefreshByPower = true;
+            prefs.OsdDurationMs = 2500;
+            prefs.Save(path);
+            var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            AssertEqual(true, json["autoRefreshByPower"], "Auto refresh saved under public JSON key");
+            UserPreferences restored = UserPreferences.Load(path);
+            AssertTrue(restored.AutoRefreshByPower && restored.OsdDurationMs == 2500, "Auto refresh and duration survive reload");
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static void RunTrayModeOrderingTests()
+    {
+        DateTime time = DateTime.UtcNow;
+        var state = new DeviceClientState {
+            HotkeyStreamAvailable = true, LastConfirmedAtUtc = time,
+            Snapshot = new DeviceSnapshot { InstanceId = "test", Revision = 10, TimestampUtc = time, Mode = "balanced" }
+        };
+        var evt = new HotkeyEventData { InstanceId = "test", State = "performance", TimestampUtc = time.AddSeconds(1) };
+        var overlay = new TrayModeOverride();
+        overlay.Remember(1, evt, state.Snapshot);
+        var tray = state.Clone();
+        overlay.Apply(tray);
+        AssertTrue(tray.Snapshot.Mode == "performance" && state.Snapshot.Mode == "balanced",
+            "A newer hotkey updates only the tray copy of the confirmed mode");
+        state.Snapshot.Revision++;
+        overlay.Apply(state);
+        AssertEqual("balanced", state.Snapshot.Mode, "State-only confirmation supersedes a previously received hotkey");
+        state.LastConfirmedAtUtc = time.AddSeconds(2);
+        overlay.Remember(2, evt, state.Snapshot);
+        overlay.Apply(state);
+        AssertEqual("balanced", state.Snapshot.Mode, "Delayed hotkey cannot replace a mode confirmed after the event");
+        overlay.ClearThrough(4);
+        evt.TimestampUtc = time.AddSeconds(3);
+        overlay.Remember(3, evt, state.Snapshot);
+        overlay.Apply(state);
+        AssertEqual("balanced", state.Snapshot.Mode, "A queued hotkey cannot revive an override retired by a write");
+    }
+
+    private static void RunDisplayGateTest()
+    {
+        using (var autoReading = new ManualResetEventSlim())
+        using (var releaseAuto = new ManualResetEventSlim())
+        using (var manualStarted = new ManualResetEventSlim())
+        using (var manualReading = new ManualResetEventSlim())
+        {
+            int hz = 60, reads = 0;
+            var display = new DisplayRefreshController(delegate
+            {
+                if (Interlocked.Increment(ref reads) == 1)
+                {
+                    autoReading.Set();
+                    if (!releaseAuto.Wait(5000)) throw new TimeoutException();
+                }
+                else manualReading.Set();
+                return new DisplayRefreshInfo { CurrentHz = hz, SupportedHz = new[] {60, 90, 120} };
+            }, (target, ct) =>
+            {
+                hz = target;
+                return new RefreshRateResult { Ok = true, ConfirmedHz = hz };
+            });
+            var auto = Task.Run(() => display.ApplyAutoRefreshRateIfNeeded(true, CancellationToken.None));
+            AssertTrue(autoReading.Wait(3000), "Auto refresh enters display decision");
+            var manual = Task.Run(delegate
+            {
+                manualStarted.Set();
+                return display.SetRefreshRate(90, CancellationToken.None);
+            });
+            try
+            {
+                AssertTrue(manualStarted.Wait(3000) && !manualReading.Wait(200), "Manual display operation waits for the complete auto decision and write");
+            }
+            finally { releaseAuto.Set(); }
+            AssertTrue(auto.Result.ConfirmedHz == 120 && manual.Result.ConfirmedHz == 90 && hz == 90,
+                "Serialized auto and manual writes leave the later manual rate confirmed");
+        }
+    }
+
+    private static void RunStatusStandbyTests()
+    {
+        string pipeName = "Mechrevo.Control.v1.Standby." + Guid.NewGuid().ToString("N");
+        using (var mock = new MockPipeServer(pipeName))
+        using (var client = new NamedPipeDeviceClient(pipeName))
+        using (var hotkey = new ManualResetEventSlim(false))
+        {
+            mock.Start();
+            int sawStale = 0;
+            client.StateChanged += delegate(object sender, DeviceClientState state)
+            {
+                if (state.IsSnapshotStale || state.LastError != null) Interlocked.Exchange(ref sawStale, 1);
+            };
+            client.HotkeyReceived += delegate(object sender, HotkeyEventData evt)
+            {
+                if (evt.Code == 0x42 && evt.State == "performance") hotkey.Set();
+            };
+            client.SetStatusSubscriptionActive(false);
+            client.Start();
+            AssertTrue(WaitUntil(() => client.GetState().HotkeyStreamAvailable, 6000) && mock.StatusSubscribers == 0,
+                "Starting paused opens only the hotkey stream");
+            client.SetStatusSubscriptionActive(true);
+            AssertTrue(WaitUntil(() => mock.StatusSubscribers == 1 && mock.SnapshotRequests >= 3 && client.GetState().Snapshot.Revision >= 2, 4000),
+                "Status subscription can be enabled after starting paused");
+            client.SetStatusSubscriptionActive(false);
+            // As in the service, the next status write detects the closed client pipe.
+            mock.BroadcastSnapshot();
+            AssertTrue(WaitUntil(() => mock.StatusSubscribers == 0, 4000), "Standby closes the server-side status subscription");
+            DeviceClientState held = client.GetState();
+            int capsBefore = mock.CapabilityRequests;
+            int snapsBefore = mock.SnapshotRequests;
+            mock.BroadcastSnapshot();
+            mock.SendHotkey("performanceMode", "performance", 0x42);
+            AssertTrue(hotkey.Wait(3000) && mock.HotkeySubscriptionsOpened == 1, "Original hotkey pipe delivers a confirmed mode in standby");
+            AssertTrue(held.Snapshot != null && client.GetState().Snapshot.Revision == held.Snapshot.Revision &&
+                held.Phase == ConnectionPhase.Connected && sawStale == 0, "Standby preserves confirmed revision without stale or disconnect events");
+            client.SetStatusSubscriptionActive(true);
+            AssertTrue(WaitUntil(() => mock.StatusSubscribers == 1 && mock.CapabilityRequests > capsBefore &&
+                mock.SnapshotRequests > snapsBefore && client.GetState().Snapshot.Revision > held.Snapshot.Revision, 4000),
+                "Resuming reloads capabilities and snapshot and reconnects status");
+            AssertTrue(!client.GetState().IsSnapshotStale && sawStale == 0, "Resumed snapshot remains clean");
+            int priorSubscriptions = mock.StatusSubscriptionsOpened;
+            for (int i = 0; i < 5; i++)
+            {
+                client.SetStatusSubscriptionActive(false);
+                client.SetStatusSubscriptionActive(true);
+            }
+            AssertTrue(WaitUntil(() =>
+            {
+                mock.BroadcastSnapshot();
+                return mock.StatusSubscribers == 1 && mock.StatusSubscriptionsOpened > priorSubscriptions;
+            }, 4000), "Rapid pause/resume restores one status stream without disturbing hotkeys");
+            long revision = mock.BroadcastSnapshot();
+            AssertTrue(WaitUntil(() => client.GetState().Snapshot.Revision >= revision, 3000) && sawStale == 0 &&
+                mock.HotkeySubscriptionsOpened == 1, "Resumed stream delivers live status without a hotkey reconnect");
+            client.SetStatusSubscriptionActive(false);
+            client.Stop();
+            client.Start();
+            AssertTrue(WaitUntil(() => mock.HotkeySubscriptionsOpened == 2, 4000), "Client can restart while status is paused");
+            AssertTrue(WaitUntil(() => client.GetState().HotkeyStreamAvailable, 4000), "Restarted standby has a confirmed hotkey stream");
+            snapsBefore = mock.SnapshotRequests;
+            capsBefore = mock.CapabilityRequests;
+            mock.RejectHotkeySubscription = true;
+            mock.CloseHotkeyStream();
+            AssertTrue(WaitUntil(() => !client.GetState().HotkeyStreamAvailable && mock.SnapshotRequests > snapsBefore, 4000) &&
+                mock.CapabilityRequests == capsBefore && client.GetState().Phase == ConnectionPhase.Connected,
+                "Losing only the hotkey pipe checks one snapshot and keeps tray connected");
+            AssertTrue(WaitUntil(() => mock.RejectedHotkeys > 0, 5000) &&
+                !client.GetState().IsSnapshotStale && sawStale == 0 && mock.SnapshotRequests == snapsBefore + 1,
+                "CapabilityUnavailable in standby keeps confirmed state without an outage probe");
+            mock.PauseService();
+            AssertTrue(WaitUntil(() =>
+            {
+                DeviceClientState state = client.GetState();
+                return state.IsSnapshotStale && state.Phase == ConnectionPhase.Reconnecting &&
+                    state.LastError != null && state.LastError.Code == "ServiceOffline";
+            }, 18000), "Actual service outage in standby marks the snapshot stale and disables tray writes");
+            mock.ResumeService();
+            AssertTrue(WaitUntil(() => client.GetState().Phase == ConnectionPhase.Connected &&
+                !client.GetState().IsSnapshotStale && !client.GetState().HotkeyStreamAvailable, 12000),
+                "Standby recovers even if the restored service still lacks hotkey capability");
         }
     }
 
@@ -410,6 +609,19 @@ internal static class ClientTests
         private long _hotkeyRev = 0;
         private string _mode = "balanced";
         private int _writeAttempts;
+        private int _hotkeySubscriptionsOpened;
+        private int _statusSubscriptionsOpened;
+        private int _capabilityRequests;
+        private int _snapshotRequests;
+        private int _rejectedHotkeys;
+        public volatile bool RejectHotkeySubscription;
+        public int RejectedHotkeys { get { return Volatile.Read(ref _rejectedHotkeys); } }
+
+        public int StatusSubscribers { get { lock (_gate) return _statusSubscribers.Count; } }
+        public int StatusSubscriptionsOpened { get { return Volatile.Read(ref _statusSubscriptionsOpened); } }
+        public int HotkeySubscriptionsOpened { get { return Volatile.Read(ref _hotkeySubscriptionsOpened); } }
+        public int CapabilityRequests { get { return Volatile.Read(ref _capabilityRequests); } }
+        public int SnapshotRequests { get { return Volatile.Read(ref _snapshotRequests); } }
 
         public string InstanceId { get; private set; }
         public string NextWriteErrorCode { get; set; }
@@ -472,6 +684,17 @@ internal static class ClientTests
             CloseAllOpenPipes();
             Thread.Sleep(350);
             _acceptPaused = false;
+        }
+
+        public void PauseService()
+        {
+            _acceptPaused = true;
+            CloseAllOpenPipes();
+        }
+        public void ResumeService() { _acceptPaused = false; }
+        public void CloseHotkeyStream()
+        {
+            lock (_gate) foreach (var queue in _hotkeySubscribers) queue.CompleteAdding();
         }
 
         private void CloseAllOpenPipes()
@@ -578,6 +801,7 @@ internal static class ClientTests
 
                         if (method == "getCapabilities")
                         {
+                            Interlocked.Increment(ref _capabilityRequests);
                             writer.WriteLine(_json.Serialize(new
                             {
                                 v = 1,
@@ -596,6 +820,7 @@ internal static class ClientTests
                         }
                         else if (method == "getSnapshot")
                         {
+                            Interlocked.Increment(ref _snapshotRequests);
                             writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = BuildSnapshotObject() }));
                         }
                         else if (method == "setPerformanceMode")
@@ -638,6 +863,7 @@ internal static class ClientTests
                             using (var queue = new BlockingCollection<string>(32))
                             {
                                 lock (_gate) { _statusSubscribers.Add(queue); }
+                                Interlocked.Increment(ref _statusSubscriptionsOpened);
                                 try
                                 {
                                     writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { subscribed = true } }));
@@ -660,9 +886,16 @@ internal static class ClientTests
                         }
                         else if (method == "subscribeHotkey")
                         {
+                            if (RejectHotkeySubscription)
+                            {
+                                writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, error = new { code = "CapabilityUnavailable", message = "No source" } }));
+                                Interlocked.Increment(ref _rejectedHotkeys);
+                                return;
+                            }
                             using (var queue = new BlockingCollection<string>(32))
                             {
                                 lock (_gate) { _hotkeySubscribers.Add(queue); }
+                                Interlocked.Increment(ref _hotkeySubscriptionsOpened);
                                 try
                                 {
                                     writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { subscribed = true } }));
@@ -710,7 +943,7 @@ internal static class ClientTests
             };
         }
 
-        private void BroadcastSnapshot()
+        public long BroadcastSnapshot()
         {
             long rev = Interlocked.Increment(ref _statusRev);
             string line = _json.Serialize(new
@@ -722,6 +955,7 @@ internal static class ClientTests
                 data = BuildSnapshotObject()
             });
             EnqueueToSubscribers(_statusSubscribers, line);
+            return rev;
         }
 
         public void Dispose()

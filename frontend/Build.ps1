@@ -97,13 +97,15 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -Force (Join-Path $root 'Start-Demo.cmd') (Join-Path $buildDir 'Start-Demo.cmd')
 
 $guide = @"
-机械革命控制台 Windows 前端 0.6.0 (IPC v1)
+机械革命控制台 Windows 前端 0.7.0 (IPC v1)
 ========================================
 
 1. 实机启动（普通权限，无需管理员）：
-   - 前提：已安装并运行 0.3.1 MechrevoControl Windows 服务。
+   - 支持 MechrevoControl 服务 0.3.1、0.4.0、0.5.0 和 0.6.0，控件按服务报告的能力开放。
    - 双击 MechrevoControl.exe 即可运行。
-   - 关闭主窗口后会最小化到系统托盘并保持状态和热键订阅；右键托盘可切档、开关本应用 OSD 或退出。
+   - 默认关闭或最小化主窗口后进入托盘待机。热键提示继续工作，打开主窗口即恢复实时状态。用 --minimized 启动会先获取一次确认快照。
+   - 配合 0.6.0 服务，所有状态订阅断开且智能选档关闭后，后台采样间隔为 20 秒。
+   - 在「会话快捷控制」中可开启按电源切换刷新率。开启时、下次启动及供电变化时自动应用：插电选最高，离电选不低于 60 Hz 的最低值。当前分辨率需支持至少两个符合条件的刷新率。
 
 2. 演示模式（无需本机服务）：
    - 双击 Start-Demo.cmd 启动（等价于 MechrevoControl.exe --demo）。
@@ -111,11 +113,11 @@ $guide = @"
 
 3. OSD 验证说明：
    - 实机模式默认关闭本应用 OSD 提示；需要测试触摸板、键盘背光等本应用 OSD 时，在主窗口或托盘菜单打开「启用本应用 OSD 提示」。
-   - 如需避免与原厂 OSD 重复弹窗，可在原厂控制中心内关闭原厂 OSD。
+   - 可在「设备与传感器」选择 1.2、1.8 或 2.5 秒的显示时长。如需避免重复弹窗，可在原厂控制中心关闭原厂 OSD。
 "@
 [System.IO.File]::WriteAllText((Join-Path $buildDir 'README-运行说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($false)))
 
-$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.6.0.zip'
+$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.7.0.zip'
 if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }

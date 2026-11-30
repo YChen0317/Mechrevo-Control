@@ -2,6 +2,39 @@ using System;
 
 namespace MechrevoControl.Frontend
 {
+    internal sealed class TrayModeOverride
+    {
+        private long _sequence, _snapshotRevision;
+        private HotkeyEventData _hotkey;
+
+        internal void Remember(long sequence, HotkeyEventData hotkey, DeviceSnapshot atArrival)
+        {
+            if (sequence <= _sequence || atArrival == null) return;
+            _sequence = sequence;
+            _snapshotRevision = atArrival.Revision;
+            _hotkey = hotkey;
+        }
+
+        internal void ClearThrough(long sequence)
+        {
+            if (sequence < _sequence) return;
+            _sequence = sequence;
+            _hotkey = null;
+        }
+
+        internal void Apply(DeviceClientState trayState)
+        {
+            if (_hotkey == null) return;
+            DeviceSnapshot snap = trayState.Snapshot;
+            if (snap == null || snap.InstanceId != _hotkey.InstanceId || snap.Revision != _snapshotRevision ||
+                trayState.IsSnapshotStale || !trayState.HotkeyStreamAvailable || snap.Mode == _hotkey.State ||
+                snap.TimestampUtc > _hotkey.TimestampUtc || trayState.LastConfirmedAtUtc > _hotkey.TimestampUtc)
+                _hotkey = null;
+            else
+                snap.Mode = _hotkey.State;
+        }
+    }
+
     public sealed class RevisionTracker
     {
         private readonly object _gate = new object();

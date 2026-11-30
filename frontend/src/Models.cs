@@ -316,6 +316,7 @@ namespace MechrevoControl.Frontend
         public bool OsdEnabled { get; set; }
         public bool CloseToTray { get; set; }
         public bool ShowCpuFrequency { get; set; }
+        public bool AutoRefreshByPower { get; set; }
         public int OsdDurationMs { get; set; }
 
         public UserPreferences()
@@ -323,7 +324,7 @@ namespace MechrevoControl.Frontend
             OsdEnabled = false;
             CloseToTray = true;
             ShowCpuFrequency = true;
-            OsdDurationMs = 1400;
+            OsdDurationMs = 1800;
         }
 
         public static string GetDefaultPath()
@@ -361,6 +362,10 @@ namespace MechrevoControl.Frontend
                 {
                     prefs.ShowCpuFrequency = (bool)val;
                 }
+                if (dict.TryGetValue("autoRefreshByPower", out val) && val is bool)
+                {
+                    prefs.AutoRefreshByPower = (bool)val;
+                }
                 if (dict.TryGetValue("osdDurationMs", out val))
                 {
                     int ms = Convert.ToInt32(val);
@@ -393,6 +398,7 @@ namespace MechrevoControl.Frontend
                 payload["osdEnabled"] = OsdEnabled;
                 payload["closeToTray"] = CloseToTray;
                 payload["showCpuFrequency"] = ShowCpuFrequency;
+                payload["autoRefreshByPower"] = AutoRefreshByPower;
                 payload["osdDurationMs"] = OsdDurationMs;
                 string json = new JavaScriptSerializer().Serialize(payload);
                 File.WriteAllText(path, json, new UTF8Encoding(false));
