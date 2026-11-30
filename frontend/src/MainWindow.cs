@@ -33,6 +33,7 @@ namespace MechrevoControl.Frontend
         private Button _smartButton, _dailyButton;
         private CheckBox _batteryOption;
         private WrapPanel _refreshRates;
+        private CheckBox _autoRefreshByPower;
         private SessionHardwareSnapshot _session;
         private WinKeyLocker _winKeyLocker;
         private CheckBox _winKeyToggle, _startupToggle, _speakerMute;
@@ -55,6 +56,7 @@ namespace MechrevoControl.Frontend
             public bool Busy;
         }
         public event EventHandler WinKeyChanged;
+        public event EventHandler AutoRefreshByPowerChanged;
         public void SyncWinKey() { if (_winKeyToggle != null) _winKeyToggle.IsChecked = _winKeyLocker != null && _winKeyLocker.IsHookActive; }
 
         private bool _extensionBusy;
@@ -161,6 +163,10 @@ namespace MechrevoControl.Frontend
             Content = BuildLayout(client.GetState().IsDemo);
             SourceInitialized += delegate { Theme.ApplyDarkWindowChrome(this); };
             Closing += OnWindowClosing;
+            StateChanged += delegate
+            {
+                if (WindowState == WindowState.Minimized && _prefs.CloseToTray && !_isClosing) Close();
+            };
 
             if (initialHotkey != null)
             {
@@ -224,7 +230,23 @@ namespace MechrevoControl.Frontend
             diagnostics.Children.Add(BuildCapabilitiesCard()); diagnostics.Children.Add(BuildDiagnosticsCard()); if (isDemo) diagnostics.Children.Add(BuildDemoPanel());
             StackPanel[] pages = new StackPanel[] { console, sensors, diagnostics };
             string[] labels = new string[] { "控制台", "设备与传感器", "能力与诊断" };
-            for (int i = 0; i < pages.Length; i++) { int index = i; Button button = CreateSecondaryButton(labels[i]); button.Margin = new Thickness(0, 0, 6, 0); button.Click += delegate { for (int j = 0; j < pages.Length; j++) pages[j].Visibility = j == index ? Visibility.Visible : Visibility.Collapsed; }; tabs.Children.Add(button); pages[i].Visibility = i == 0 ? Visibility.Visible : Visibility.Collapsed; }
+            Action<int> selectPage = delegate(int selected)
+            {
+                for (int i = 0; i < pages.Length; i++)
+                {
+                    pages[i].Visibility = i == selected ? Visibility.Visible : Visibility.Collapsed;
+                    StyleSelectionButton((Button)tabs.Children[i], i == selected);
+                }
+            };
+            for (int i = 0; i < pages.Length; i++)
+            {
+                int index = i;
+                Button button = CreateSecondaryButton(labels[i]);
+                button.Margin = new Thickness(0, 0, 6, 0);
+                button.Click += delegate { selectPage(index); };
+                tabs.Children.Add(button);
+            }
+            selectPage(0);
             stack.Children.Add(tabs); foreach (StackPanel page in pages) stack.Children.Add(page);
 
             rootScroll.Content = stack;
@@ -262,7 +284,7 @@ namespace MechrevoControl.Frontend
                 if (!ok) _diagStatus.Text = "开机启动设置失败";
             };
             Button export = CreateSecondaryButton("一键导出诊断报告"); panel.Children.Add(export); _diagStatus = new TextBlock { Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap }; panel.Children.Add(_diagStatus);
-            export.Click += delegate { try { _diagStatus.Text = SessionHardware.ExportDiagnosticsReport(_client.GetState(), _session, _lastEvent, _winKeyLocker != null && _winKeyLocker.IsHookActive, "0.6.0"); } catch (Exception ex) { _diagStatus.Text = "导出失败：" + ex.Message; } };
+            export.Click += delegate { try { _diagStatus.Text = SessionHardware.ExportDiagnosticsReport(_client.GetState(), _session, _lastEvent, _winKeyLocker != null && _winKeyLocker.IsHookActive, "0.7.0"); } catch (Exception ex) { _diagStatus.Text = "导出失败：" + ex.Message; } };
             card.Child = panel; return card;
         }
         private UIElement BuildSessionCard()
@@ -270,6 +292,23 @@ namespace MechrevoControl.Frontend
             Border card = CreateCard(); var panel = new StackPanel(); panel.Children.Add(new TextBlock { Text = "会话快捷控制", FontWeight = FontWeights.Bold, Foreground = Theme.TextPrimary });
             _sessionStatus = new TextBlock { Text = "读取中…", Foreground = Theme.TextSecondary, Margin = new Thickness(0, 6, 0, 6) }; panel.Children.Add(_sessionStatus);
             _refreshRates = new WrapPanel(); panel.Children.Add(_refreshRates);
+            _autoRefreshByPower = new CheckBox
+            {
+                Content = "插电自动高刷 / 离电自动 60 Hz",
+                ToolTip = "插电选最高刷新率，离电选支持的最低刷新率（至少 60 Hz）。",
+                Foreground = Theme.TextPrimary,
+                Margin = new Thickness(0, 6, 0, 6),
+                IsEnabled = !_client.GetState().IsDemo && _prefs.AutoRefreshByPower,
+                IsChecked = _prefs.AutoRefreshByPower
+            };
+            _autoRefreshByPower.Click += delegate
+            {
+                _prefs.AutoRefreshByPower = _autoRefreshByPower.IsChecked == true;
+                UpdateAutoRefreshToggle();
+                _prefs.Save(_prefsPath);
+                if (AutoRefreshByPowerChanged != null) AutoRefreshByPowerChanged(this, EventArgs.Empty);
+            };
+            panel.Children.Add(_autoRefreshByPower);
             Button mic = CreateSecondaryButton("切换麦克风静音"); mic.IsEnabled = !_client.GetState().IsDemo; mic.Click += async delegate { try { bool? before = await Task.Run(() => SessionHardware.ReadMicMuted()); if (!CanUpdateWindow) return; if (before.HasValue) await Task.Run(() => SessionHardware.SetMicMuted(!before.Value)); if (CanUpdateWindow) await RefreshSessionAsync(); } catch (OperationCanceledException) { } }; panel.Children.Add(mic);
             panel.Children.Add(new TextBlock { Text = "屏幕亮度（不可用时可能是 WMI 不支持或访问受限）", Foreground = Theme.TextSecondary });
             _brightness = new Slider { Minimum = 0, Maximum = 100, IsEnabled = false }; panel.Children.Add(_brightness);
@@ -320,12 +359,13 @@ namespace MechrevoControl.Frontend
             if (CanUpdateWindow && sequence == state.Sequence && !ok) _sessionStatus.Text += " · " + state.Error;
         }
 
-        private async Task RefreshSessionAsync()
+        public async Task RefreshSessionAsync()
         {
             long sequence = Interlocked.Increment(ref _sessionRefreshSeq);
             SessionHardwareSnapshot session = await Task.Run(() => SessionHardware.ReadSnapshot());
             if (!CanUpdateWindow || sequence != Interlocked.Read(ref _sessionRefreshSeq)) return;
             _session = session;
+            UpdateAutoRefreshToggle();
             _syncSession = true; _suppressSessionSliderEvents = true;
             try {
                 _brightness.IsEnabled = session.BrightnessPercent.HasValue && !_client.GetState().IsDemo; if (session.BrightnessPercent.HasValue && !_brightnessWrite.Pending && !_brightnessWrite.Busy) _brightness.Value = session.BrightnessPercent.Value;
@@ -336,6 +376,11 @@ namespace MechrevoControl.Frontend
             _sessionStatus.Text = "刷新率：" + (_session.RefreshHz.HasValue ? _session.RefreshHz.Value.ToString() + " Hz" : "不可用") + " · 麦克风：" + (_session.MicMuted.HasValue ? (_session.MicMuted.Value ? "已静音" : "已开启") : "未知");
             _refreshRates.Children.Clear(); foreach (int hz in _session.SupportedRefreshHz) { int target = hz; Button b = CreateSecondaryButton(hz.ToString() + " Hz"); b.IsEnabled = !_client.GetState().IsDemo && hz != _session.RefreshHz; b.Click += async delegate { try { RefreshRateResult result = await Task.Run(() => SessionHardware.SetRefreshRate(target)); if (!CanUpdateWindow) return; await RefreshSessionAsync(); if (CanUpdateWindow && !result.Ok) _sessionStatus.Text += " · " + result.Error; } catch (OperationCanceledException) { } }; _refreshRates.Children.Add(b); }
             UpdateUi(_client.GetState());
+        }
+        private void UpdateAutoRefreshToggle()
+        {
+            bool multipleRates = _session != null && SessionHardware.SelectAutoRefreshRate(true, null, _session.SupportedRefreshHz).HasValue;
+            _autoRefreshByPower.IsEnabled = !_client.GetState().IsDemo && (_prefs.AutoRefreshByPower || multipleRates);
         }
         private static string SessionBool(bool? value) { return value.HasValue ? (value.Value ? "是" : "否") : "未知"; }
 
@@ -767,6 +812,32 @@ namespace MechrevoControl.Frontend
             top.Children.Add(_osdToggle);
             stack.Children.Add(top);
 
+            var durations = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+            var durationLabel = new TextBlock { Foreground = Theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center };
+            durations.Children.Add(durationLabel);
+            int[] presets = { 1200, 1800, 2500 };
+            Action updateDuration = delegate
+            {
+                durationLabel.Text = Array.IndexOf(presets, _prefs.OsdDurationMs) >= 0 ? "显示时长" :
+                    string.Format(CultureInfo.InvariantCulture, "显示时长（当前 {0:0.###} 秒）", _prefs.OsdDurationMs / 1000.0);
+                for (int i = 0; i < presets.Length; i++)
+                    StyleSelectionButton((Button)durations.Children[i + 1], presets[i] == _prefs.OsdDurationMs);
+            };
+            foreach (int ms in presets)
+            {
+                Button preset = CreateSecondaryButton(string.Format(CultureInfo.InvariantCulture, "{0:0.0} 秒", ms / 1000.0));
+                preset.Margin = new Thickness(6, 0, 0, 0);
+                preset.Click += delegate
+                {
+                    _prefs.OsdDurationMs = ms;
+                    if (!_client.GetState().IsDemo) _prefs.Save(_prefsPath);
+                    updateDuration();
+                };
+                durations.Children.Add(preset);
+            }
+            updateDuration();
+            stack.Children.Add(durations);
+
             _hotkeyStreamText = new TextBlock
             {
                 Margin = new Thickness(0, 10, 0, 2),
@@ -1086,13 +1157,24 @@ namespace MechrevoControl.Frontend
             DeviceSnapshot extraSnap = state.Snapshot;
             _extraTelemetry.Text = "CPU 占用：" + Formatting.FormatCpuPercent(extraSnap != null ? extraSnap.CpuPercent : null) + "    充放电功率：" + Formatting.FormatBatteryRateW(extraSnap != null ? extraSnap.BatteryRateW : null);
             _firmwareStatus.Text = "固件只读：触摸板 " + Formatting.FormatTouchpad(extraSnap != null ? extraSnap.TouchpadEnabled : null) + " · 键盘背光 " + Formatting.FormatKeyboardBacklight(extraSnap != null ? extraSnap.KeyboardBacklight : null) + "（按热键更新） · Fn 锁 " + Formatting.FormatFnLockRaw(extraSnap != null ? extraSnap.FnLockRaw : null) + "（极性未验证）";
-            _batteryHealth.Text = "电池健康与限充\n设计容量：" + Formatting.FormatMWh(extraSnap != null ? extraSnap.BatteryDesignMWh : null) + "　满充容量：" + Formatting.FormatMWh(extraSnap != null ? extraSnap.BatteryFullMWh : null) + "\n健康度：" + Formatting.FormatPercent(extraSnap != null ? extraSnap.BatteryHealthPercent : null) + "　循环次数：" + Formatting.FormatCycles(extraSnap != null ? extraSnap.BatteryCycles : null) + "\n" + Formatting.FormatChargeLimit(extraSnap != null ? extraSnap.ChargeLimitMin : null, extraSnap != null ? extraSnap.ChargeLimitMax : null, extraSnap != null ? extraSnap.ChargeMode : null) + "\n固件限充写入已锁定（安全只读）";
+            double? health = snap != null ? snap.BatteryHealthPercent : null;
+            _batteryHealth.Text = "电池健康与限充\n设计容量：" + Formatting.FormatWhFromMWh(snap != null ? snap.BatteryDesignMWh : null)
+                + "　满充容量：" + Formatting.FormatWhFromMWh(snap != null ? snap.BatteryFullMWh : null)
+                + "\n健康度：" + Formatting.FormatPercent(health) + (health > 100 ? "（新电池满充高于标称，属正常现象）" : "")
+                + "　循环次数：" + Formatting.FormatCycles(snap != null ? snap.BatteryCycles : null) + "\n"
+                + Formatting.FormatChargeLimit(snap != null ? snap.ChargeLimitMin : null, snap != null ? snap.ChargeLimitMax : null, snap != null ? snap.ChargeMode : null)
+                + "\n固件限充写入已锁定（安全只读）";
             _sensorText.Text = "固件与系统传感（原始值，单位待标定）\n风扇 1：" + Formatting.FormatFanRaw(extraSnap != null ? extraSnap.Fan1Raw : null) + "   风扇 2：" + Formatting.FormatFanRaw(extraSnap != null ? extraSnap.Fan2Raw : null) + "\nEC TSR4：" + Formatting.FormatEcTempRaw(extraSnap != null ? extraSnap.EcTempRaw : null) + "   ACPI TZ00：" + Formatting.FormatAcpiTempC(extraSnap != null ? extraSnap.AcpiTempC : null) + "\nType-C VBUS：" + Formatting.FormatTypeCVbusRaw(extraSnap != null ? extraSnap.TypeCVbusRaw : null) + "\n摄像头连接：" + SessionBool(_session != null ? _session.CameraConnected : null) + "   Wi-Fi 连接：" + SessionBool(_session != null ? _session.WifiConnected : null) + "   蓝牙存在：" + SessionBool(_session != null ? _session.BluetoothPresent : null) + "\nIPC v1 · 实例：" + (extraSnap != null ? extraSnap.InstanceId : "未知");
             FeatureCapability policyCap = state.Capabilities != null ? state.Capabilities.Policy : null; FeatureCapability dailyCap = state.Capabilities != null ? state.Capabilities.DailySmooth : null;
             _smartButton.IsEnabled = !_extensionBusy && state.Phase == ConnectionPhase.Connected && policyCap != null && policyCap.Writable; _batteryOption.IsEnabled = _smartButton.IsEnabled;
             _dailyButton.IsEnabled = !_extensionBusy && state.Phase == ConnectionPhase.Connected && dailyCap != null && dailyCap.Writable;
             _policyStatus.Text = "当前策略：" + Formatting.FormatPolicy(extraSnap != null ? extraSnap.Policy : null) + " · 固件实态：" + Formatting.FormatMode(extraSnap != null ? extraSnap.Mode : null) + " · 日用流畅：" + SessionBool(extraSnap != null ? extraSnap.DailySmooth : null) + (policyCap == null || dailyCap == null ? "\n需 0.4.0 及以上后端服务" : "");
             if (!_batteryInitialized && extraSnap != null && extraSnap.SmartOnBattery.HasValue) { _batteryOption.IsChecked = extraSnap.SmartOnBattery.Value; _batteryInitialized = true; }
+            if (snap != null && snap.DailySmooth == true)
+                _policyStatus.Text += "\n日用流畅已调整 Windows 处理器电源设置，关闭后恢复原值。";
+            else if (snap != null && snap.Policy == "smart")
+                _policyStatus.Text += snap.SmartOnBattery == true ? "\n插电和离电均可在持续高负载时升至性能档，空闲回落平衡。" :
+                    "\n插电持续高负载时自动升至性能档，空闲回落平衡。";
             if (!string.IsNullOrEmpty(_extensionFeedback)) _policyStatus.Text += "\n" + _extensionFeedback;
             RenderCapabilityBadges(state.Capabilities);
         }
@@ -1444,6 +1526,13 @@ namespace MechrevoControl.Frontend
             g.Children.Add(lbl);
             g.Children.Add(valueText);
             return g;
+        }
+
+        private static void StyleSelectionButton(Button button, bool selected)
+        {
+            button.Background = selected ? Theme.AccentBalancedTint : Theme.ElevatedBg;
+            button.BorderBrush = selected ? Theme.AccentBalanced : Theme.BorderStrong;
+            button.FontWeight = selected ? FontWeights.Bold : FontWeights.Normal;
         }
 
         private Button CreateSecondaryButton(string text)

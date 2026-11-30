@@ -186,6 +186,11 @@ namespace MechrevoControl.Frontend
         public static string FormatPolicy(string value) { return value == "smart" ? "智能选档" : value == "manual" ? "手动固定" : "未知"; }
 
         public static string FormatMWh(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) + " mWh" : "不可用"; }
+        public static string FormatWhFromMWh(int? mwh)
+        {
+            if (!mwh.HasValue) return "不可用";
+            return string.Format(CultureInfo.InvariantCulture, "{0:0.0} Wh（{1} mWh）", mwh.Value / 1000m, mwh.Value);
+        }
         public static string FormatPercent(double? value) { return value.HasValue ? value.Value.ToString("0.#", CultureInfo.InvariantCulture) + "%" : "不可用"; }
         public static string FormatCycles(int? value) { return value.HasValue ? value.Value.ToString(CultureInfo.InvariantCulture) + " 次" : "未知"; }
         public static string FormatChargeLimit(int? min, int? max, int? mode) { return "MICP " + Raw(min) + " / MXCP " + Raw(max) + " / EBCM " + Raw(mode); }
@@ -388,7 +393,7 @@ namespace MechrevoControl.Frontend
                 bool unknown = string.IsNullOrEmpty(state);
                 return new OsdPayload
                 {
-                    Title = "刷新率切换键",
+                    Title = evt.SessionMeasured && !evt.Code.HasValue ? "屏幕刷新率" : "刷新率切换键",
                     StatusText = unknown ? "已收到按键，状态未知" : state,
                     IconKind = "refresh",
                     IsStateUnknown = unknown,

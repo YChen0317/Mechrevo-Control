@@ -24,6 +24,9 @@ namespace MechrevoControl.Frontend
 
         private DeviceClientState _state;
         private CancellationTokenSource _cts;
+        private volatile bool _statusActive = true;
+        private SemaphoreSlim _statusWake;
+        private CancellationTokenSource _statusSession;
         private Task _statusTask;
         private Task _hotkeyTask;
         private int _refreshRequested;
@@ -69,9 +72,61 @@ namespace MechrevoControl.Frontend
                 }
                 _cts = new CancellationTokenSource();
                 CancellationToken token = _cts.Token;
-                _statusTask = Task.Run(() => StatusLoopAsync(token), token);
+                var wake = new SemaphoreSlim(0, 1);
+                _statusWake = wake;
+                _statusTask = Task.Run(() => RunStatusSessionsAsync(wake, token));
                 _hotkeyTask = Task.Run(() => HotkeyLoopAsync(token), token);
             }
+        }
+
+        public void SetStatusSubscriptionActive(bool active)
+        {
+            lock (_loopGate)
+            {
+                if (_disposed || _statusActive == active) return;
+                _statusActive = active;
+                if (!active && _statusSession != null) _statusSession.Cancel();
+                if (active && _statusWake != null && _statusWake.CurrentCount == 0) _statusWake.Release();
+            }
+        }
+
+        private async Task RunStatusSessionsAsync(SemaphoreSlim wake, CancellationToken stopping)
+        {
+            try
+            {
+                while (!stopping.IsCancellationRequested)
+                {
+                    CancellationTokenSource session = null;
+                    lock (_loopGate)
+                    {
+                        if (_statusWake != wake) return;
+                        if (_statusActive)
+                        {
+                            session = CancellationTokenSource.CreateLinkedTokenSource(stopping);
+                            _statusSession = session;
+                        }
+                    }
+                    if (session == null)
+                    {
+                        await wake.WaitAsync(stopping).ConfigureAwait(false);
+                        continue;
+                    }
+                    try
+                    {
+                        await StatusLoopAsync(session.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        lock (_loopGate)
+                        {
+                            if (_statusSession == session) _statusSession = null;
+                        }
+                        session.Dispose();
+                    }
+                }
+            }
+            catch (OperationCanceledException) { }
+            finally { wake.Dispose(); }
         }
 
         public void Stop()
@@ -89,6 +144,8 @@ namespace MechrevoControl.Frontend
                 statusTask = _statusTask;
                 hotkeyTask = _hotkeyTask;
                 _cts = null;
+                _statusWake = null;
+                _statusSession = null;
                 _statusTask = null;
                 _hotkeyTask = null;
             }
@@ -108,7 +165,7 @@ namespace MechrevoControl.Frontend
             catch
             {
             }
-            cts.Dispose();
+            Task.WhenAll(statusTask, hotkeyTask).ContinueWith(delegate { cts.Dispose(); }, TaskScheduler.Default);
         }
 
         public void Dispose()
@@ -149,6 +206,7 @@ namespace MechrevoControl.Frontend
                 }
                 catch (Exception ex)
                 {
+                    linked.Token.ThrowIfCancellationRequested();
                     IpcError ipcErr = ToIpcError(ex);
                     MarkStale(Formatting.FormatIpcError(ipcErr.Code, ipcErr.Message), ipcErr, ConnectionPhase.Reconnecting);
                 }
@@ -387,7 +445,7 @@ namespace MechrevoControl.Frontend
 
                     pipe = CreatePipeClient();
                     reg = ct.Register(delegate { DisposeQuietly(pipe); });
-                    await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+                    await pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
 
                     using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
                     using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
@@ -420,6 +478,7 @@ namespace MechrevoControl.Frontend
                         while (!ct.IsCancellationRequested && pipe.IsConnected)
                         {
                             string line = await reader.ReadLineAsync().ConfigureAwait(false);
+                            ct.ThrowIfCancellationRequested();
                             if (line == null)
                             {
                                 break;
@@ -454,6 +513,7 @@ namespace MechrevoControl.Frontend
                 }
                 catch (Exception ex)
                 {
+                    if (ct.IsCancellationRequested) break;
                     IpcError err = ToIpcError(ex);
                     MarkStale("无法连接本机服务：" + Formatting.FormatIpcError(err.Code, err.Message),
                         err,
@@ -490,13 +550,15 @@ namespace MechrevoControl.Frontend
 
             while (!ct.IsCancellationRequested)
             {
+                bool checkService = false;
+                bool sourceUnavailable = false;
                 NamedPipeClientStream pipe = null;
                 CancellationTokenRegistration reg = default(CancellationTokenRegistration);
                 try
                 {
                     pipe = CreatePipeClient();
                     reg = ct.Register(delegate { DisposeQuietly(pipe); });
-                    await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+                    await pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
 
                     using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
                     using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
@@ -567,20 +629,15 @@ namespace MechrevoControl.Frontend
                                 });
                                 if (!available)
                                 {
+                                    sourceUnavailable = true;
                                     break;
                                 }
                             }
                         }
                     }
 
-                    if (!ct.IsCancellationRequested)
-                    {
-                        UpdateState(s =>
-                        {
-                            s.HotkeyStreamAvailable = false;
-                            s.HotkeyStreamReason = "热键订阅已断开，正在重连";
-                        });
-                    }
+                    if (!ct.IsCancellationRequested && !sourceUnavailable)
+                        throw new IOException("Hotkey pipe closed.");
                 }
                 catch (OperationCanceledException)
                 {
@@ -588,7 +645,10 @@ namespace MechrevoControl.Frontend
                 }
                 catch (Exception ex)
                 {
+                    if (ct.IsCancellationRequested) break;
                     IpcError err = ToIpcError(ex);
+                    checkService = err.Code == "ServiceOffline" ||
+                        (err.Code == "CapabilityUnavailable" && GetState().IsSnapshotStale);
                     UpdateState(s =>
                     {
                         s.HotkeyStreamAvailable = false;
@@ -600,6 +660,9 @@ namespace MechrevoControl.Frontend
                     reg.Dispose();
                     DisposeQuietly(pipe);
                 }
+
+                if (checkService && !_statusActive && !ct.IsCancellationRequested)
+                    await CheckStandbyConnectionAsync(ct).ConfigureAwait(false);
 
                 if (ct.IsCancellationRequested)
                 {
@@ -616,6 +679,24 @@ namespace MechrevoControl.Frontend
                 {
                     break;
                 }
+            }
+        }
+
+        private async Task CheckStandbyConnectionAsync(CancellationToken ct)
+        {
+            try
+            {
+                DeviceSnapshot snap = await FetchSnapshotAsync(ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || _statusActive) return;
+                bool needsCaps;
+                if (TryApplySnapshot(snap, null, out needsCaps, true) && needsCaps)
+                    ScheduleBackgroundCapabilitiesRefresh(ct);
+            }
+            catch (Exception ex)
+            {
+                IpcError err = ToIpcError(ex);
+                if (!ct.IsCancellationRequested && !_statusActive && err.Code == "ServiceOffline")
+                    MarkStale("服务已断开，正在显示最后一次确认的快照", err, ConnectionPhase.Reconnecting);
             }
         }
 
@@ -639,13 +720,14 @@ namespace MechrevoControl.Frontend
                 {
                     Interlocked.Exchange(ref _refreshRequested, 0);
                 }
-            }, ct);
+            });
         }
 
         private async Task RefreshCapabilitiesAndSnapshotAsync(CancellationToken ct)
         {
             DeviceCapabilities caps = await FetchCapabilitiesAsync(ct).ConfigureAwait(false);
             DeviceSnapshot snap = await FetchSnapshotAsync(ct).ConfigureAwait(false);
+            ct.ThrowIfCancellationRequested();
 
             bool unused;
             TryApplySnapshot(snap, caps, out unused);
@@ -685,7 +767,7 @@ namespace MechrevoControl.Frontend
             {
                 pipe = CreatePipeClient();
                 reg = ct.Register(delegate { DisposeQuietly(pipe); });
-                await ConnectPipeAsync(pipe, ConnectTimeoutMs, ct).ConfigureAwait(false);
+                await pipe.ConnectAsync(ConnectTimeoutMs, ct).ConfigureAwait(false);
 
                 using (var reader = new StreamReader(pipe, IpcProtocol.Utf8NoBom, false, 4096, true))
                 using (var writer = new StreamWriter(pipe, IpcProtocol.Utf8NoBom, 4096, true))
@@ -724,15 +806,6 @@ namespace MechrevoControl.Frontend
                 HandleInheritability.None);
         }
 
-        private static async Task ConnectPipeAsync(NamedPipeClientStream pipe, int timeoutMs, CancellationToken ct)
-        {
-            await Task.Run(delegate
-            {
-                ct.ThrowIfCancellationRequested();
-                pipe.Connect(timeoutMs);
-            }, ct).ConfigureAwait(false);
-        }
-
         private static async Task<string> ReadLineWithTimeoutAsync(StreamReader reader, int timeoutMs, CancellationToken ct)
         {
             Task<string> readTask = reader.ReadLineAsync();
@@ -746,7 +819,7 @@ namespace MechrevoControl.Frontend
             return await readTask.ConfigureAwait(false);
         }
 
-        private bool TryApplySnapshot(DeviceSnapshot snap, DeviceCapabilities caps, out bool needsCapabilitiesRefresh)
+        private bool TryApplySnapshot(DeviceSnapshot snap, DeviceCapabilities caps, out bool needsCapabilitiesRefresh, bool confirmedByRpc = false)
         {
             needsCapabilitiesRefresh = false;
             bool accepted = false;
@@ -769,12 +842,18 @@ namespace MechrevoControl.Frontend
                     _state.LastConfirmedAtUtc = DateTime.UtcNow;
                     copy = _state.Clone();
                 }
-                else if (caps != null)
+                else if (caps != null || confirmedByRpc)
                 {
-                    _state.Phase = ConnectionPhase.Connected;
-                    _state.IsSnapshotStale = false;
-                    _state.StaleReason = null;
-                    _state.LastError = null;
+                    DeviceSnapshot current = _state.Snapshot;
+                    if (current != null && current.InstanceId == snap.InstanceId && current.Revision == snap.Revision &&
+                        current.DeviceGeneration == snap.DeviceGeneration)
+                    {
+                        _state.Phase = ConnectionPhase.Connected;
+                        _state.IsSnapshotStale = false;
+                        _state.StaleReason = null;
+                        _state.LastError = null;
+                        _state.LastConfirmedAtUtc = DateTime.UtcNow;
+                    }
                     copy = _state.Clone();
                 }
             }

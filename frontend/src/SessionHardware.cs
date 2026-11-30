@@ -6,6 +6,7 @@ using System.Text;
 using Microsoft.Win32;
 using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
+using System.Threading;
 
 namespace MechrevoControl.Frontend
 {
@@ -37,6 +38,42 @@ namespace MechrevoControl.Frontend
         public bool? WifiConnected { get; set; }
         public bool? BluetoothPresent { get; set; }
     }
+    internal sealed class DisplayRefreshController
+    {
+        private readonly object _displayGate = new object();
+        private readonly Func<DisplayRefreshInfo> _read;
+        private readonly Func<int, CancellationToken, RefreshRateResult> _write;
+
+        internal DisplayRefreshController(Func<DisplayRefreshInfo> read, Func<int, CancellationToken, RefreshRateResult> write)
+        {
+            _read = read;
+            _write = write;
+        }
+
+        internal RefreshRateResult ApplyAutoRefreshRateIfNeeded(bool isOnAc, CancellationToken ct)
+        {
+            lock (_displayGate)
+            {
+                ct.ThrowIfCancellationRequested();
+                DisplayRefreshInfo display = _read();
+                int? target = SessionHardware.SelectAutoRefreshRate(isOnAc, display.CurrentHz, display.SupportedHz);
+                ct.ThrowIfCancellationRequested();
+                return target.HasValue ? _write(target.Value, ct) : null;
+            }
+        }
+
+        internal RefreshRateResult SetRefreshRate(int targetHz, CancellationToken ct)
+        {
+            lock (_displayGate)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (Array.IndexOf(_read().SupportedHz, targetHz) < 0)
+                    return new RefreshRateResult { Error = "不支持的刷新率" };
+                return _write(targetHz, ct);
+            }
+        }
+    }
+
     public static class SessionHardware
     {
         [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -67,19 +104,53 @@ namespace MechrevoControl.Frontend
             } catch { }
             return result;
         }
+        public static int? SelectAutoRefreshRate(bool isOnAc, int? currentHz, int[] supportedHz)
+        {
+            if (supportedHz == null) return null;
+            int min = int.MaxValue;
+            int max = 0;
+            foreach (int hz in supportedHz)
+            {
+                if (hz < 60) continue;
+                min = Math.Min(min, hz);
+                max = Math.Max(max, hz);
+            }
+            if (min >= max) return null;
+            int target = isOnAc ? max : min;
+            return currentHz == target ? (int?)null : target;
+        }
+
         public static RefreshRateResult SetRefreshRate(int targetHz)
         {
+            return Display.SetRefreshRate(targetHz, CancellationToken.None);
+        }
+
+        private static readonly DisplayRefreshController Display = new DisplayRefreshController(ReadDisplayRefreshInfo, WriteDisplayRate);
+
+        internal static RefreshRateResult ApplyAutoRefreshRateIfNeeded(bool isOnAc, CancellationToken ct)
+        {
+            return Display.ApplyAutoRefreshRateIfNeeded(isOnAc, ct);
+        }
+
+        private static RefreshRateResult WriteDisplayRate(int targetHz, CancellationToken ct)
+        {
             var result = new RefreshRateResult();
-            try {
-                DisplayRefreshInfo info = ReadDisplayRefreshInfo();
-                if (Array.IndexOf(info.SupportedHz, targetHz) < 0) { result.Error = "不支持的刷新率"; return result; }
-                DEVMODE mode = NewMode(); if (!EnumDisplaySettingsW(null, -1, ref mode)) { result.Error = "无法读取显示模式"; return result; }
-                mode.fields = 0x400000; mode.displayFrequency = targetHz;
+            try
+            {
+                DEVMODE mode = NewMode();
+                if (!EnumDisplaySettingsW(null, -1, ref mode))
+                    return new RefreshRateResult { Error = "无法读取显示模式" };
+                mode.fields = 0x400000;
+                mode.displayFrequency = targetHz;
                 int code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 2, IntPtr.Zero);
+                ct.ThrowIfCancellationRequested();
                 if (code == 0) code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 0, IntPtr.Zero);
-                result.ConfirmedHz = ReadDisplayRefreshInfo().CurrentHz; result.Ok = code == 0 && result.ConfirmedHz == targetHz;
+                result.ConfirmedHz = ReadDisplayRefreshInfo().CurrentHz;
+                result.Ok = code == 0 && result.ConfirmedHz == targetHz;
                 if (!result.Ok) result.Error = "刷新率设置或读回失败 (" + code + ")";
-            } catch (Exception ex) { result.Error = ex.Message; }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex) { result.Error = ex.Message; }
             return result;
         }
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] private class MMDeviceEnumerator { }

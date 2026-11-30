@@ -11,6 +11,7 @@ namespace MechrevoControl.Frontend
 
         DeviceClientState GetState();
         void Start();
+        void SetStatusSubscriptionActive(bool active);
         void Stop();
         Task RefreshNowAsync(CancellationToken cancellationToken);
         Task<PolicySwitchResult> SetPerformancePolicyAsync(string policy, bool smartOnBattery, CancellationToken ct);

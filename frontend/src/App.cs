@@ -6,6 +6,8 @@ using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
 
 namespace MechrevoControl.Frontend
 {
@@ -94,6 +96,7 @@ namespace MechrevoControl.Frontend
                 var powerHistory = new Queue<double>();
                 DateTime lastSampleUtc = DateTime.MinValue;
                 HotkeyEventData lastHotkey = null;
+                var trayModeOverride = new TrayModeOverride();
                 long hotkeySequence = 0;
                 bool isSwitchingFromTray = false;
                 bool isShuttingDown = false;
@@ -103,20 +106,91 @@ namespace MechrevoControl.Frontend
 
                 Action refreshTray = delegate
                 {
-                    tray.UpdateState(client.GetState(), prefs.OsdEnabled, isSwitchingFromTray);
+                    DeviceClientState state = client.GetState();
+                    trayModeOverride.Apply(state);
+                    tray.UpdateState(state, prefs.OsdEnabled, isSwitchingFromTray);
                 };
 
-                Action shutdownAll = delegate
+                Action<HotkeyEventData> showOsd = delegate(HotkeyEventData evt)
                 {
-                    if (isShuttingDown)
+                    if (!prefs.OsdEnabled) return;
+                    if (osdWindow == null) osdWindow = new OsdWindow();
+                    osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
+                };
+
+                // The dispatcher owns pending/work. Coalesce notifications while a display change is in flight.
+                CancellationTokenSource powerWork = null;
+                bool powerPending = false;
+                Forms.PowerLineStatus? lastPowerLine = null;
+                Action requestPowerRefresh = async delegate
+                {
+                    powerPending = !isShuttingDown && !isDemo && prefs.AutoRefreshByPower && lastPowerLine.HasValue;
+                    if (powerWork != null)
                     {
+                        if (!powerPending) powerWork.Cancel();
                         return;
                     }
+                    while (powerPending)
+                    {
+                        powerPending = false;
+                        bool isOnAc = lastPowerLine == Forms.PowerLineStatus.Online;
+                        using (var work = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken))
+                        {
+                            powerWork = work;
+                            try
+                            {
+                                RefreshRateResult result = await Task.Run(() => SessionHardware.ApplyAutoRefreshRateIfNeeded(isOnAc, work.Token), work.Token);
+                                work.Token.ThrowIfCancellationRequested();
+                                if (result != null && result.Ok && result.ConfirmedHz.HasValue)
+                                {
+                                    showOsd(new HotkeyEventData { Action = "refreshRate", State = result.ConfirmedHz.Value + " Hz", SessionMeasured = true });
+                                    if (mainWindow != null) await mainWindow.RefreshSessionAsync();
+                                }
+                            }
+                            catch (OperationCanceledException) { }
+                            finally { powerWork = null; }
+                        }
+                    }
+                };
+                Action<bool> observePower = delegate(bool force)
+                {
+                    if (isShuttingDown || isDemo) return;
+                    Forms.PowerLineStatus line = Forms.SystemInformation.PowerStatus.PowerLineStatus;
+                    if (line == Forms.PowerLineStatus.Unknown)
+                    {
+                        if (force && !prefs.AutoRefreshByPower) requestPowerRefresh();
+                        return;
+                    }
+                    if (!force && line == lastPowerLine) return;
+                    lastPowerLine = line;
+                    requestPowerRefresh();
+                };
+                PowerModeChangedEventHandler powerModeChanged = delegate(object sender, PowerModeChangedEventArgs e)
+                {
+                    if (e.Mode == PowerModes.StatusChange && !shutdownToken.IsCancellationRequested)
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => observePower(false)));
+                };
+
+                RegisteredWaitHandle waitHandle = null;
+                int cleanupDone = 0;
+                Action cleanup = delegate
+                {
+                    if (Interlocked.Exchange(ref cleanupDone, 1) != 0) return;
                     isShuttingDown = true;
+                    if (!isDemo) SystemEvents.PowerModeChanged -= powerModeChanged;
+                    powerPending = false;
                     shutdownCts.Cancel();
                     shutdownCts.Dispose();
-                    client.Stop();
                     client.Dispose();
+                    if (waitHandle != null) waitHandle.Unregister(null);
+                    if (activateEvent != null) activateEvent.Dispose();
+                    winKeyLocker.Dispose();
+                    tray.Dispose();
+                };
+                Action shutdownAll = delegate
+                {
+                    if (isShuttingDown) return;
+                    cleanup();
                     if (osdWindow != null)
                     {
                         osdWindow.HideImmediately();
@@ -127,12 +201,6 @@ namespace MechrevoControl.Frontend
                     {
                         mainWindow.Close();
                         mainWindow = null;
-                    }
-                    winKeyLocker.Dispose();
-                    tray.Dispose();
-                    if (activateEvent != null)
-                    {
-                        activateEvent.Dispose();
                     }
                     app.Shutdown();
                 };
@@ -145,7 +213,10 @@ namespace MechrevoControl.Frontend
                     }
                     if (mainWindow == null)
                     {
+                        trayModeOverride.ClearThrough(Interlocked.Read(ref hotkeySequence));
+                        client.SetStatusSubscriptionActive(true);
                         mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey, winKeyLocker);
+                        mainWindow.AutoRefreshByPowerChanged += delegate { observePower(true); };
                         mainWindow.WinKeyChanged += delegate { tray.SetWinKeyLocked(winKeyLocker.IsHookActive); };
                         mainWindow.OsdEnabledChanged += delegate(object sender, bool enabled)
                         {
@@ -172,10 +243,11 @@ namespace MechrevoControl.Frontend
                                 shutdownAll();
                                 return;
                             }
+                            client.SetStatusSubscriptionActive(false);
                             if (!trayHintShown)
                             {
                                 trayHintShown = true;
-                                tray.ShowTrayBalloon("机械革命控制台仍在运行", "状态与热键订阅在托盘继续工作，双击图标可重新打开主窗口。");
+                                tray.ShowTrayBalloon("机械革命控制台仍在运行", "已暂停实时采样，热键提示继续工作。点击托盘图标可重新打开主窗口。");
                             }
                             app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(delegate
                             {
@@ -200,6 +272,9 @@ namespace MechrevoControl.Frontend
                 {
                     app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
                     {
+                        if (isShuttingDown) return;
+                        if (mainWindow == null && state != null && state.Snapshot != null && !state.IsSnapshotStale)
+                            client.SetStatusSubscriptionActive(false);
                         if (state != null && !state.IsSnapshotStale && state.Snapshot != null &&
                             state.Snapshot.PackageW.HasValue && state.Snapshot.TimestampUtc.HasValue &&
                             state.Snapshot.TimestampUtc.Value != lastSampleUtc)
@@ -223,19 +298,23 @@ namespace MechrevoControl.Frontend
                 client.HotkeyReceived += delegate(object sender, HotkeyEventData evt)
                 {
                     long eventSequence = Interlocked.Increment(ref hotkeySequence);
+                    DeviceSnapshot atArrival = evt.Action == "performanceMode" ? client.GetState().Snapshot : null;
                     Action post = delegate
                     {
                         if (shutdownToken.IsCancellationRequested) return;
                         app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
                         {
-                            if (isShuttingDown || eventSequence != Interlocked.Read(ref hotkeySequence)) return;
+                            if (isShuttingDown) return;
+                            if (mainWindow == null && atArrival != null &&
+                                (evt.State == "balanced" || evt.State == "performance"))
+                            {
+                                trayModeOverride.Remember(eventSequence, evt, atArrival);
+                                refreshTray();
+                            }
+                            if (eventSequence != Interlocked.Read(ref hotkeySequence)) return;
                             lastHotkey = evt;
                             if (mainWindow != null) mainWindow.RecordHotkeyEvent(evt);
-                            if (prefs.OsdEnabled)
-                            {
-                                if (osdWindow == null) osdWindow = new OsdWindow();
-                                osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
-                            }
+                            showOsd(evt);
                         }));
                     };
                     if (!isDemo && evt.State == null && (evt.Action == "microphoneMute" || evt.Action == "refreshRate"))
@@ -298,9 +377,12 @@ namespace MechrevoControl.Frontend
                             }
                             else
                             {
-                                await client.SetPerformanceModeAsync(targetMode, CancellationToken.None);
+                                long beforeWrite = Interlocked.Read(ref hotkeySequence);
+                                ModeSwitchResult result = await client.SetPerformanceModeAsync(targetMode, shutdownToken);
+                                if (result.Success) trayModeOverride.ClearThrough(beforeWrite);
                             }
                         }
+                        catch (OperationCanceledException) { }
                         finally
                         {
                             isSwitchingFromTray = false;
@@ -314,7 +396,6 @@ namespace MechrevoControl.Frontend
                     app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, shutdownAll);
                 };
 
-                RegisteredWaitHandle waitHandle = null;
                 if (activateEvent != null)
                 {
                     waitHandle = ThreadPool.RegisterWaitForSingleObject(
@@ -325,14 +406,13 @@ namespace MechrevoControl.Frontend
                         false);
                 }
 
-                app.Exit += delegate
-                {
-                    if (waitHandle != null)
-                    {
-                        waitHandle.Unregister(null);
-                    }
-                };
+                app.Exit += delegate { cleanup(); };
 
+                if (!isDemo)
+                {
+                    SystemEvents.PowerModeChanged += powerModeChanged;
+                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => observePower(true)));
+                }
                 client.Start();
                 refreshTray();
 
@@ -345,5 +425,6 @@ namespace MechrevoControl.Frontend
                 return 0;
             }
         }
+
     }
 }

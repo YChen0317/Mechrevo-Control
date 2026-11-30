@@ -27,6 +27,7 @@ $success = $false
 $initialServices = @()
 $originalProcesses = @()
 $labels = @('balanced','performance','balanced')
+$statusStream = $null
 
 function Log($message) {
     $entry = '{0:o} {1}' -f [DateTimeOffset]::Now,$message
@@ -39,10 +40,12 @@ function Request([string]$method,[string]$mode) {
     $pipe = [IO.Pipes.NamedPipeClientStream]::new('.','Mechrevo.Control.v1',$access,
         [IO.Pipes.PipeOptions]::Asynchronous,[Security.Principal.TokenImpersonationLevel]::Identification,
         [IO.HandleInheritability]::None)
+    $keepOpen = $false
     try {
         $pipe.Connect(3000)
         $utf8 = [Text.UTF8Encoding]::new($false)
         $writer = [IO.StreamWriter]::new($pipe,$utf8,1024,$true)
+        $writer.NewLine = [char]10
         $reader = [IO.StreamReader]::new($pipe,$utf8,$false,1024,$true)
         try {
             $id = [Guid]::NewGuid().ToString('N')
@@ -53,12 +56,33 @@ function Request([string]$method,[string]$mode) {
             $reply = $read.Result | ConvertFrom-Json
             if ($reply.v -ne 1 -or $reply.requestId -ne $id) { throw 'Unexpected service response.' }
             if ($reply.error) { throw "$($reply.error.code): $($reply.error.message)" }
+            if ($method -eq 'subscribeStatus') {
+                if ($reply.result.subscribed -ne $true) { throw 'Status subscription rejected.' }
+                $keepOpen = $true
+                return [pscustomobject]@{Pipe=$pipe;Reader=$reader;Instance=$null;Generation=$null;Revision=0L}
+            }
             $reply.result
         } finally {
-            $reader.Dispose()
+            if (-not $keepOpen) { $reader.Dispose() }
             $writer.Dispose()
         }
-    } finally { $pipe.Dispose() }
+    } finally { if (-not $keepOpen) { $pipe.Dispose() } }
+}
+
+function Read-Status([int]$timeoutMs = 10000) {
+    $read = $statusStream.Reader.ReadLineAsync()
+    if (-not $read.Wait($timeoutMs) -or -not $read.Result) { throw 'Live status stream timed out or closed.' }
+    $evt = $read.Result | ConvertFrom-Json
+    $snap = $evt.data
+    if ($evt.v -ne 1 -or $evt.event -ne 'status' -or -not $evt.instanceId -or
+        $evt.instanceId -ne $snap.instanceId -or $evt.revision -ne $snap.revision -or
+        $snap.revision -le $statusStream.Revision -or -not $snap.timestamp) { throw 'Unexpected status event.' }
+    if ($statusStream.Instance -and ($snap.instanceId -ne $statusStream.Instance -or
+        $snap.deviceGeneration -ne $statusStream.Generation)) { throw 'Service or device generation changed.' }
+    $statusStream.Instance = $snap.instanceId
+    $statusStream.Generation = $snap.deviceGeneration
+    $statusStream.Revision = $snap.revision
+    $snap
 }
 
 function ReadFirmware {
@@ -99,15 +123,17 @@ function Check-Quiescent {
 }
 
 function Wait-ForModeSnapshot([string]$mode) {
+    # Prompts may leave older events buffered. Start each phase after a new telemetry sample.
+    $baseline = Request 'getSnapshot' ''
     $deadline = [Diagnostics.Stopwatch]::StartNew()
     do {
-        $snap = Request 'getSnapshot' ''
+        $snap = Read-Status ([int][math]::Max(1, 12000 - $deadline.ElapsedMilliseconds))
+        if ($snap.revision -le $baseline.revision -or $snap.timestamp -eq $baseline.timestamp) { continue }
         if ($snap.ac -ne $true) { throw 'AC disconnected during phase start.' }
         if ($snap.mode -eq $mode) {
             Log "Service snapshot synchronized: mode=$mode revision=$($snap.revision)"
-            return
+            return $snap
         }
-        Start-Sleep -Milliseconds 500
     } while ($deadline.Elapsed.TotalSeconds -lt 12)
     RequireMode $mode
     throw "Service snapshot did not synchronize to $mode within 12 seconds (last mode=$($snap.mode))."
@@ -115,28 +141,29 @@ function Wait-ForModeSnapshot([string]$mode) {
 
 function Capture-Phase([string]$round,[int]$step,[string]$mode) {
     RequireMode $mode
-    Wait-ForModeSnapshot $mode
+    $start = Wait-ForModeSnapshot $mode
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $rows = [System.Collections.Generic.List[object]]::new()
-    $revision = -1
+    $lastTimestamp = $start.timestamp
     Log "Sampling $round/$step $mode for 75 seconds. Keep both workloads running."
     while ($timer.Elapsed.TotalSeconds -lt 75) {
         if ($round -eq 'B') { Check-Quiescent }
         elseif (@(Get-Service -Name $serviceNames | Where-Object Status -ne 'Running').Count) {
             throw 'An OEM service stopped during baseline A.'
         }
-        $snap = Request 'getSnapshot' ''
+        $snap = Read-Status
         if ($snap.ac -ne $true -or $snap.mode -ne $mode) {
             throw "Sampling conditions changed: AC=$($snap.ac), mode=$($snap.mode)"
         }
-        if ($snap.revision -ne $revision) {
-            $revision = $snap.revision
-            $row = [pscustomobject]@{round=$round;step=$step;mode=$mode;elapsed=[math]::Round($timer.Elapsed.TotalSeconds,2);
+        if ($snap.timestamp -ne $lastTimestamp) {
+            $lastTimestamp = $snap.timestamp
+            $elapsed = ([DateTimeOffset]$snap.timestamp - [DateTimeOffset]$start.timestamp).TotalSeconds
+            if ($elapsed -gt 75) { break }
+            $row = [pscustomobject]@{round=$round;step=$step;mode=$mode;elapsed=[math]::Round($elapsed,2);
                 capturedAt=$snap.timestamp;packageW=$snap.packageW;cpuMHz=$snap.cpuMHz}
             $rows.Add($row)
             $row | Export-Csv -LiteralPath $csv -NoTypeInformation -Append
         }
-        Start-Sleep -Seconds 2
     }
     RequireMode $mode
     $tail = @($rows | Where-Object { $_.elapsed -ge 45 -and $null -ne $_.packageW })
@@ -156,23 +183,29 @@ try {
     }
     $backend.WaitForStatus('Running',[TimeSpan]::FromSeconds(15))
 
-    $snap = $null
     $lastError = $null
     for ($attempt = 0; $attempt -lt 4; $attempt++) {
         try {
-            $snap = Request 'getSnapshot' ''
-            if ($snap.ac -ne $true) { throw 'Connect AC before starting the test.' }
-            if ($null -ne $snap.packageW) { break }
+            $statusStream = Request 'subscribeStatus' ''
+            break
         } catch {
             $lastError = $_
-            $snap = $null
         }
         Start-Sleep -Seconds 2
     }
-    if ($null -eq $snap -or $null -eq $snap.packageW) {
+    if (-not $statusStream) {
         $backend.Refresh()
         throw "Backend preflight failed, service=$($backend.Status). $lastError"
     }
+    $cached = Read-Status
+    $preflight = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $snap = Read-Status ([int][math]::Max(1, 12000 - $preflight.ElapsedMilliseconds))
+        if ($snap.timestamp -eq $cached.timestamp) { continue }
+        if ($snap.ac -ne $true) { throw 'Connect AC before starting the test.' }
+        if ($null -ne $snap.packageW) { break }
+    } while ($preflight.Elapsed.TotalSeconds -lt 12)
+    if ($snap.timestamp -eq $cached.timestamp -or $null -eq $snap.packageW) { throw 'No live package power reading during preflight.' }
     Log "Backend ready: $($snap.serviceVersion), packageW=$($snap.packageW)"
 
     $missingServices = @(Get-Service -Name $serviceNames | Where-Object Status -ne 'Running')
@@ -222,6 +255,7 @@ try {
     $success = $true
 } catch { Log "TEST STOPPED: $_" }
 finally {
+    if ($statusStream) { $statusStream.Reader.Dispose(); $statusStream.Pipe.Dispose() }
     if ($affected) {
         foreach ($name in @('GCUBridge','EmOSDFunctionService')) {
             if ($name -notin $initialServices) { continue }
