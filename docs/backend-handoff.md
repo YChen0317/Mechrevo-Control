@@ -1,12 +1,14 @@
 # 无界 14 MAX 后端开发与联调计划
 
+> **阶段四交接（2026-11-30）**　当前发布为后端 `0.6.0` 与前端 `0.7.0`。本文保留早期开发计划。当前实机验收与两项可选复核见[协作路线图](collaboration-and-roadmap.md)，剩余候选固件写入与 EC 原始读数的 `KEEP_READ_ONLY` 结论见[OEM IL 审计](research/dove4-oem-il-controls.md)。
+
 0.3.1 服务和 IPC v1 已在目标机通过首版实机验收。本文件保留后端里程碑和剩余功能的验证计划。新前端按[前端重写交接](frontend-handoff.md)推进。目标是让普通权限 Windows 桌面 App 在机械革命无界 14 MAX 上读到真实状态、可靠切换平衡和性能、收到热键提示，并逐项接替原厂后台。首个可交付版本以两档切换的完整流程为准。其余能力独立验收。
 
 适用基线为 Dove4 Lunar Lake、Core Ultra 7 256V、BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05`，原厂控制中心 5.56.1.24、EmOSDFunction 1.0.0.10。新机型或 BIOS 先探测可读能力，写入按已验证组合开放。
 
 ## 两个 agent 怎么合作
 
-> **最新分工约定（2026-11-29）**：自 `0.4.0` 前端（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）交付起，**Gemini** 接管整体项目规划、里程碑拆解与前端开发；**Codex** 负责后端服务、硬件适配实证、性能/资源优化及专项功能修补。详细规则、桌面历史文件盘点与 P0–P2 路线图见 [项目协作分工与后续规划](collaboration-and-roadmap.md) 与 [AGENTS.md](../AGENTS.md)。
+> **初版分工约定（2026-11-29）**：自 `0.4.0` 前端（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）交付起，**Gemini** 接管整体项目规划、里程碑拆解与前端开发；**Codex** 负责后端服务、硬件适配实证、性能/资源优化及专项功能修补。详细规则、桌面历史文件盘点与 P0–P2 路线图见 [项目协作分工与后续规划](collaboration-and-roadmap.md) 与 [AGENTS.md](../AGENTS.md)。
 
 | 归属 | 交付和边界 |
 |---|---|
@@ -101,6 +103,6 @@
 
 每个 PR 写明改动、验证环境、可复现结果与仍待真机确认的项目。研究口径以[实现底稿](dove4-implementation-reference.md)、[WMI 映射](research/dove4-wmi-map.md)、[热键与灯光](research/dove4-hotkeys-and-lighting.md)、[接口路径](research/dove4-interfaces.md)和[双烤实测](research/dove4-mode-measurements.md)为准。页面行为见[前端交接](frontend-handoff.md)。
 
-## 可直接贴到新对话（Codex 后端 / 功能补全 / 收口优化接手指令）
+## 历史接手指令（0.4.0 前端交付时）
 
 > 请接手 `YChen0317/Mechrevo-Control` 的**后端开发、硬件功能补全与后续收口优化**工作。目前项目总体规划与前端由 Gemini 负责（`0.4.0` WPF 前端已合入 `main`）。请先阅读根目录 [AGENTS.md](../AGENTS.md)、[docs/collaboration-and-roadmap.md](collaboration-and-roadmap.md)、[docs/backend-handoff.md](backend-handoff.md) 和 [contracts/v1.json](../contracts/v1.json)。当前按「先补全全部功能、最后统一性能优化」顺序推进：1）配合完成原厂后台独立性双烤对照（`backend/OemPowerTest.cmd`）；2）依次验证并开放日用流畅档、智能选档、麦克风/刷新率真实状态与风扇/温区标定、键盘背光/Win 键锁/电池限充安全写入；3）全部功能稳定后，再统一优化 `ControlService.cs` 2 秒轮询 `Win32_Processor` 的资源开销。任何 IPC 契约变更先更新 `contracts/v1.json`，需要真机按键或测试时明确告知用户具体步骤与预期结果。
