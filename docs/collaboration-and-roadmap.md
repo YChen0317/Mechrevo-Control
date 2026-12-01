@@ -1,15 +1,15 @@
-# 项目协作分工与后续规划（2026-11-30）
+# 项目协作分工与后续规划（2026-12-01）
 
-本文记录 Dove4 Rev05 的发布基线、实机验收结果、Gemini 与 Codex 的分工，以及阶段四固件审计结论。
+本文记录 Dove4 Rev05 的发布基线、无原厂组件独立运行实机验收结果、Gemini 与 Codex 的分工，以及阶段四固件审计结论。
 
 ---
 
-## 一、当前已验证基线（2026-11-30）
+## 一、当前已验证基线（2026-12-01）
 
 | 组件 | 当前版本 | 状态与核心结果 |
 |---|---|---|
-| **Windows 服务后端** | `0.6.0` 实机已上线 | `MechrevoCheck 0.6.0` 连续运行超过 1 小时，专用工作集 `13.16 MB`，`1,092` 个句柄，累计 CPU 时间 `8.38 s`。同期原厂四进程合计专用工作集 `62.76 MB`、总工作集 `129.91 MB`、`3,159` 个句柄（`GCUService`、`GCUBridge`、`EmOSDFunction`、`EmOSDFunctionService`）。[上线实测](https://github.com/YChen0317/Mechrevo-Control/pull/8#issuecomment-7269795413)<br>在线快照读回 `serviceVersion="0.6.0"`、`cpuMHz=2125`、`policy="smart"`、`smartOnBattery=true`。单元测试 **127 / 127** 通过。[后端发布包](../backend/dist/Mechrevo-0.6.0.zip)（SHA-256 `CC252876B7A68792C522B38895A183BA6A4785AE8626CE9270A400B7730B9706`） |
-| **WPF 桌面前端** | `0.7.0` 实机已上线 | 单元测试 **155 / 155** 通过。`frontend/Test.ps1 -LiveVerify` 在实机 `0.5.0` 服务上通过，确认订阅递增、切档和恢复原档。连接该服务时，主窗口打开的专用工作集为 `34.25 MB`（`787` 个句柄），`--minimized` 托盘待机为 `9.02 MB`（`359` 个句柄）。[前端实机验收](https://github.com/YChen0317/Mechrevo-Control/pull/8) · [前端发布包](../frontend/dist/MechrevoControl-Frontend-0.7.0.zip)（SHA-256 `3ED227C5ED621B15B0AFFB12B4A37A6A9646AE2D5C38CC2FCA34A5E78FB07462`） |
+| **Windows 服务后端** | `0.6.0` 实机已上线（独立运行） | `MechrevoCheck 0.6.0` 连续运行超过 1 小时，专用工作集 `13.16 MB`，`1,092` 个句柄，累计 CPU 时间 `8.38 s`。同期卸载前原厂四进程合计专用工作集 `62.76 MB`、总工作集 `129.91 MB`、`3,159` 个句柄（`GCUService`、`GCUBridge`、`EmOSDFunction`、`EmOSDFunctionService`）。[上线实测](https://github.com/YChen0317/Mechrevo-Control/pull/8#issuecomment-7269795413)<br>在线快照读回 `serviceVersion="0.6.0"`、`cpuMHz=2125`、`policy="smart"`、`smartOnBattery=true`。单元测试 **127 / 127** 通过。[后端发布包](../backend/dist/Mechrevo-0.6.0.zip)（SHA-256 `CC252876B7A68792C522B38895A183BA6A4785AE8626CE9270A400B7730B9706`） |
+| **WPF 桌面前端** | `0.7.0` 实机已上线（独立运行） | 单元测试 **155 / 155** 通过。已于 2026-12-01 在目标机彻底卸载全部 5 个机械革命原厂 App 组件（`CCU.WinUI`、`机械革命控制中心 Service`、`EmOSDFunction`、`机械革命电子保修卡`、`星界智联`）后实测：`frontend/Test.ps1 -LiveVerify` 在 `0.6.0` 服务上通过（`performance -> balanced -> performance`、`hotkeyStream=True`），用户实机测试无异常。<br>当前零原厂组件状态下双进程常驻专用工作集合计 **`16.89 MB`**（`MechrevoCheck 0.6.0` `11.04 MB` + `MechrevoControl 0.7.0` 托盘 `5.85 MB`；此前开窗态 `34.25 MB` / `--minimized` 启动态 `9.02 MB`）。[前端实机验收](https://github.com/YChen0317/Mechrevo-Control/pull/8) · [前端发布包](../frontend/dist/MechrevoControl-Frontend-0.7.0.zip)（SHA-256 `3ED227C5ED621B15B0AFFB12B4A37A6A9646AE2D5C38CC2FCA34A5E78FB07462`） |
 | **引用双烤功耗基线** | [switch-validation.md](../backend/switch-validation.md) / [dove4-mode-measurements.md](research/dove4-mode-measurements.md) | 同机 CPU+GPU 双烤末段稳态 `packageW`：插电平衡约 `17.09 W`（~1.3 GHz）、插电性能约 `29.91 W`（~1.95–2.0 GHz）；离电平衡约 `16.80 W`、离电性能约 `30.17 W`。 |
 
 ---
@@ -31,22 +31,22 @@
 
 | 职责 | 负责方 | 具体范围 |
 |---|---|---|
-| **总体规划与前端开发** | **Gemini** | 路线图与验收标准拆解、IPC 需求对齐、`frontend/`（主窗口、托盘、OSD、演示模式、`frontend/tests/`）以及面向用户的实机复核指南。 |
-| **后端开发、功能修补与收口优化** | **Codex** | `backend/`（Windows 服务、硬件适配器、原厂独立性实验、日用流畅、智能选档、音频/刷新率/风扇/温度/背光/限充等能力实现）、定向 Bug 修补、以及全部功能完成后的最终性能与资源优化。 |
+| **总体规划、指挥与交付验收** | **Gemini** | 架构设计、路线图与验收标准拆解、IPC 需求对齐、调度 Codex 并负责最终实机验证与 PR 收口。 |
+| **前后端实现、优化与独立审计** | **Codex (`gpt-6.2-astra`)** | 承担 `backend/` 与 `frontend/` 全部功能开发、常驻资源/性能优化、定向 Bug 修补及跨文件只读审计（默认使用 `-m gpt-6.2-astra -c model_reasoning_effort="xhigh"`）。 |
 
 ### 协同开发规则
 1. **契约先行**：任何新增能力键、字段或方法先在 [contracts/v1.json](../contracts/v1.json) 更新并附样例，再分别接入服务端与 UI。
 2. **分支与 PR**：以 `main` 为统一基线按特性开分支与 PR，PR 中分别记录「模拟验证」和「实机验收」结果；合并后及时清理已合入分支，保持仓库整洁。
-3. **跨体裁复核**：前端改动请 `codex exec` 做协议/并发审查；后端新增能力先通过 `MechrevoCheck.exe` 或命令行回归脚本验证安全恢复，再由前端开放控件。
+3. **跨体裁复核**：重要实现后必须由独立的只读 `codex exec` 做并发、句柄、边界与协议审计；后端新增能力先通过 `MechrevoCheck.exe` 或命令行回归脚本验证安全恢复，再由前端开放控件。
 
 ---
 
-## 四、阶段进度与剩余实机复核
+## 四、阶段进度与后续可推进方向
 
-### 仅余的两项可选实机复核（阶段一）
+### 独立无原厂运行状态（2026-12-01 已完成卸载验收）
 
-1. **物理 Fn 热键与 OSD**。在托盘启用本应用 OSD，实际按触摸板、键盘背光和麦克风静音组合键，观察提示是否与动作一致。[热键与灯光记录](research/dove4-hotkeys-and-lighting.md)
-2. **原厂后台停止后的 CPU＋核显双烤**。插电运行 `OemPowerTest.cmd`，按脚本提示对照原厂运行与停止两轮的「平衡 → 性能 → 平衡」读回和稳态封装功耗，结束时确认原档和原厂服务已恢复。[双烤对照步骤](../backend/oem-power-validation.md)
+- 目标机已彻底卸载全部 5 个机械革命原厂 App 组件（仅保留硬件底层驱动，且离线包仍存于 `Desktop\Mechrevo-Control\Driver\`）。
+- 无原厂状态下实机切档、热键流与前端功能经用户实测均正常；若后续需补充满载双烤功耗数值记录，可直接进行双负载对照实测（注意原厂软件已卸载，`OemPowerTest` 对照中不需等待原厂重启恢复）。[双烤验证背景](../backend/oem-power-validation.md) · [热键与灯光记录](research/dove4-hotkeys-and-lighting.md)
 
 ### 阶段二：全面补齐硬件功能（已完成安全可控部分，见 PR #6 / #7）
 
