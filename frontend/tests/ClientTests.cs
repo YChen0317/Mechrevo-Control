@@ -55,6 +55,18 @@ internal static class ClientTests
             return RunLiveVerify();
         }
 
+        AssertTrue(!SessionEntry.AllowStart(null, () => 2), "Full token blocked before UI");
+        AssertTrue(SessionEntry.AllowStart(null, () => 3), "Limited token accepted");
+        AssertTrue(SessionEntry.AllowStart(new[] { "--allow-elevated" }, () => 2), "Explicit diagnostic override");
+        AssertTrue(!SessionEntry.AllowStart(new[] { "--demo" }, () => 2), "Demo observes elevation guard");
+        string suffix = Guid.NewGuid().ToString("N");
+        using (var closed = new ManualResetEvent(false))
+        using (var listener = new SessionExit(suffix, () => closed.Set()))
+        using (var signal = EventWaitHandle.OpenExisting(@"Local\MechrevoControl.Frontend.Exit." + suffix))
+        {
+            signal.Set();
+            AssertTrue(closed.WaitOne(3000), "Session exit invokes graceful shutdown callback");
+        }
         RunProtocolAndFormattingTests();
         RunSprintBTests();
         RunSprint2BTests();
@@ -196,7 +208,7 @@ internal static class ClientTests
             demo.Start();
             DeviceClientState s0 = demo.GetState();
             AssertTrue(s0.IsDemo, "Demo state marked IsDemo");
-            AssertEqual("0.6.0-demo", s0.Snapshot.ServiceVersion, "Demo identifies the simulated backend version");
+            AssertEqual("1.0.0-demo", s0.Snapshot.ServiceVersion, "Demo identifies the simulated backend version");
             AssertEqual("balanced", s0.Snapshot.Mode, "Demo initial mode balanced");
 
             ModeSwitchResult r1 = demo.SetPerformanceModeAsync("performance", CancellationToken.None).GetAwaiter().GetResult();
@@ -756,8 +768,10 @@ internal static class ClientTests
             await old;
             AssertEqual(2, applied, "Old opening cannot overwrite reopened menu");
             opening.Open();
-            Task closed = opening.ReadAsync(() => 3, x => applied = x);
+            release.Reset();
+            Task closed = opening.ReadAsync(() => { release.Wait(); return 3; }, x => applied = x);
             opening.Close();
+            release.Set();
             await closed;
             AssertEqual(2, applied, "Closed or disposed menu discards late samples");
         }

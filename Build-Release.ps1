@@ -1,0 +1,105 @@
+﻿param()
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion.Major -eq 5) {
+    $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath
+}
+$root = $PSScriptRoot
+. (Join-Path $root 'installer\InstallerCore.ps1')
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+
+function Test-ReleaseZip($Path, $Files) {
+    $seen = @{}
+    $archive = [IO.Compression.ZipFile]::OpenRead($Path)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        foreach ($entry in $archive.Entries) {
+            $name = $entry.FullName.Replace('\','/')
+            if (!$Files.ContainsKey($name) -or $seen.ContainsKey($name)) { throw "Unexpected ZIP entry in $Path : $name" }
+            $seen[$name] = $true
+            $stream = $entry.Open()
+            try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
+            finally { $stream.Dispose() }
+            if ($hash -ne (Get-FileHash -LiteralPath $Files[$name] -Algorithm SHA256).Hash) {
+                throw "ZIP content mismatch in $Path : $name"
+            }
+        }
+        if ($seen.Count -ne $Files.Count) { throw "Missing entries in $Path" }
+    } finally { $sha.Dispose(); $archive.Dispose() }
+}
+
+
+$dist = Join-Path $root 'dist'
+[void][IO.Directory]::CreateDirectory($dist)
+$lock = [IO.FileStream]::new((Join-Path $dist '.release.lock'),'OpenOrCreate','ReadWrite','None',4096,'DeleteOnClose')
+$work = Join-Path $dist ('release-' + [guid]::NewGuid().ToString('N'))
+$back = Join-Path $work 'backend.zip'
+$front = Join-Path $work 'frontend.zip'
+$package = Join-Path $work 'unified.zip'
+try {
+    [void][IO.Directory]::CreateDirectory($work)
+    & (Join-Path $root 'backend\Build.ps1') -OutputZip $back
+    & (Join-Path $root 'frontend\Build.ps1') -OutputZip $front
+    $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    foreach ($class in 'InstallerNative','ReleaseFiles') {
+        & $csc /nologo /langversion:5 /utf8output /codepage:65001 /warnaserror+ /target:library /r:System.Web.Extensions.dll "/out:$work\$class.dll" "$root\installer\$class.cs"
+        if ($LASTEXITCODE) { throw "$class compilation failed" }
+    }
+    $backMap = @{}
+    $frontMap = @{}
+    $packageMap = @{}
+    foreach ($file in $BackendFiles) { $backMap[$file] = Join-Path $root "backend\$file" }
+    foreach ($file in $UnifiedTools) { $packageMap["backend-tools/$file"] = $backMap[$file] }
+    foreach ($file in $FrontendFiles) {
+        $frontMap[$file] = Join-Path $root "frontend\build\$file"
+        $packageMap[$file] = $frontMap[$file]
+    }
+    foreach ($file in $InstalledScripts + @('Setup.cmd')) {
+        $packageMap[$file] = Join-Path $root "installer\$file"
+    }
+    $packageMap['InstallerNative.dll'] = Join-Path $work 'InstallerNative.dll'
+    $core = (Get-FileHash -LiteralPath $packageMap['InstallerCore.ps1']).Hash
+    $nativePin = (Get-FileHash -LiteralPath $packageMap['InstallerNative.dll']).Hash
+    $utf8 = [Text.UTF8Encoding]::new($true)
+    $uninstall = [IO.File]::ReadAllText($packageMap['Uninstall.ps1']).Replace('__CORE_SHA256__',$core).Replace('__NATIVE_SHA256__',$nativePin)
+    $packageMap['Uninstall.ps1'] = Join-Path $work 'Uninstall.ps1'
+    [IO.File]::WriteAllText($packageMap['Uninstall.ps1'],$uninstall,$utf8)
+    $entries = foreach ($file in $PayloadFiles) {
+        $hash = (Get-FileHash -LiteralPath $packageMap[$file.Replace('\','/')]).Hash
+        "    '$file' = '$hash'"
+    }
+    $manifest = Join-Path $work 'PayloadManifest.psd1'
+    [IO.File]::WriteAllLines($manifest,(@('@{') + $entries + @('}')),$utf8)
+    $packageMap['PayloadManifest.psd1'] = $manifest
+    $setup = [IO.File]::ReadAllText("$root\installer\Setup.ps1").Replace('__CORE_SHA256__',$core).Replace('__NATIVE_SHA256__',$nativePin).Replace('__MANIFEST_SHA256__',(Get-FileHash $manifest).Hash)
+    $packageMap['Setup.ps1'] = Join-Path $work 'Setup.ps1'
+    [IO.File]::WriteAllText($packageMap['Setup.ps1'],$setup,$utf8)
+    $archive = [IO.Compression.ZipFile]::Open($package, 'Create')
+    try {
+        foreach ($name in ($packageMap.Keys | Sort-Object)) {
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$packageMap[$name],$name)
+        }
+    } finally { $archive.Dispose() }
+    Test-ReleaseZip $package $packageMap
+    Test-ReleaseZip $back $backMap
+    Test-ReleaseZip $front $frontMap
+    foreach ($zip in $package,$back,$front) {
+        $out = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($zip))
+        [void][IO.Directory]::CreateDirectory($out)
+        & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $out
+        if ($LASTEXITCODE) { throw "ZIP CRC verification failed: $zip" }
+    }
+    & (Join-Path $root 'backend\Test.ps1')
+    & (Join-Path $root 'frontend\Test.ps1')
+    & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work 'unified')
+    if ($LASTEXITCODE) { throw 'Installer tests failed' }
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$work\ReleaseFiles.dll"))
+    $final = @("$dist\MechrevoControl-$InstallerVersion.zip","$root\backend\dist\Mechrevo-$InstallerVersion.zip","$root\frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip")
+    [ReleaseFiles]::Publish(@($package,$back,$front),$final)
+    foreach ($zip in $final) { Write-Host ("{0}  {1}" -f (Get-FileHash -LiteralPath $zip).Hash,$zip) }
+} finally {
+    try {
+        if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($work)) -eq $dist -and [IO.Path]::GetFileName($work) -match '^release-[a-f0-9]{32}$') {
+            Remove-Item -Recurse -Force -LiteralPath $work
+        }
+    } finally { $lock.Dispose() }
+}

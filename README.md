@@ -8,9 +8,31 @@
 - **Codex CLI（`gpt-6.2-astra`，全栈实现与独立审计）**：负责 `backend/` 与 `frontend/` 的功能开发、性能优化、定向修补，以及跨变更并发/协议审计。
 - 详见 [项目协作分工与后续规划](docs/collaboration-and-roadmap.md) 与 [AGENTS.md](AGENTS.md)。
 
-## 后端与前端交接
+## v1.0.0 安装、升级与卸载
 
-当前发布组合为 Windows 后端 **0.6.0** 和 WPF 前端 **0.7.0**。两者已在无界 14 MAX（Dove4 Rev05）彻底卸载全部 5 个机械革命原厂 App 组件（保留硬件驱动与桌面离线包备份）的独立环境中全栈实机通过，通过 `Mechrevo.Control.v1` 通信，双进程常驻专用工作集合计 **`16.89 MB`**。[后端安装与检测](backend/README.md) · [前端运行指南](frontend/README.md) · [实机验收与路线图](docs/collaboration-and-roadmap.md)
+1. 本项目尚未使用付费 EV 代码签名证书。解压前先用 `Get-FileHash .\MechrevoControl-1.0.0.zip -Algorithm SHA256` 核对下方从可信发布渠道取得的摘要。确认一致后，完整解压[统一发布包](dist/MechrevoControl-1.0.0.zip)，普通双击 `Setup.cmd`，按回车接受默认选项，或输入 C 自定义快捷方式、自启和启动选项，然后同意 Windows 提权。安装器默认将前端、服务和检测工具安装到 `%ProgramFiles%\MechrevoControl`，为当前用户创建开始菜单和桌面快捷方式、开启托盘自启，并以普通权限启动前端。
+2. 从历史 `0.3.1`–`0.6.0` 服务或统一版升级时，关闭正在使用的检测工具，然后运行新版统一包的 `Setup.cmd`。安装器核对 SCM 注册路径，备份旧目录，复用服务并等待启动确认。文件替换、启动或卸载项写入失败时恢复旧版。用户设置保存在 `%APPDATA%\MechrevoControl\settings.json`。
+3. 在 Windows「已安装的应用 / 应用和功能」选择「机械革命控制台」，或普通双击安装目录中的 `Uninstall.cmd`。确认后移除服务、程序、快捷方式和托盘自启项。默认保留用户设置，可在提示时选择删除。
+
+无人值守安装使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1 -Unattended`。可组合 `-NoShortcuts`、`-NoDesktopShortcut`、`-NoStartup`、`-NoLaunch` 和 `-InstallDir "D:\Apps\MechrevoControl"`。自定义位置须由管理员控制。若安装目录含额外个人文件，请先移出。直接以管理员身份运行会按选项创建公共快捷方式；安装完成后请普通双击启动，可在前端设置中开启当前用户自启。静默卸载使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1 -Unattended`，加 `-RemoveUserData` 可删除当前桌面用户的设置。
+
+管理员阶段在 `%ProgramData%\MechrevoControl` 中持有独占文件锁，创建由 Administrators 拥有的 `stage-<guid>`，在其中逐文件核对 SHA-256。安装器从已校验的暂存副本发布程序。目标须位于本地固定卷，已有目录须属于已注册的本产品。升级前会检查旧文件的所有者、写权限、重解析点和依赖服务。普通用户阶段以一次限时的 IPC `getSnapshot` 核对服务版本。旧便携版未响应退出请求时，请从其托盘退出，再启动安装目录中的前端。
+
+中断后重新运行安装器或卸载入口即可继续恢复。安装日志 `tx.json` 保存旧服务状态、启动类型、故障恢复配置和带类型的卸载项快照。新版启动并写入卸载项后提交，旧备份占用会留到下次清理。卸载时若「日用流畅」已启用，向导先请求服务恢复电源设置并读回。机器级删除由受保护的 `uninstall-runner-<guid>` 执行。服务待删除时可重启后从「应用和功能」重试。用户令牌不可用时，向导会列出待清理的用户路径。
+
+后端与前端同为 **1.0.0**，通过 `Mechrevo.Control.v1` 通信。**v1.0.0 待实机在线升级验收**。既有资源测量来自 Dove4 Rev05 上的 0.6.0 后端和 0.7.0 前端。[后端检测工具](backend/README.md) · [前端运行指南](frontend/README.md) · [历史实机记录](docs/collaboration-and-roadmap.md)
+
+## 发布包与校验
+
+在仓库根目录运行 `powershell -ExecutionPolicy Bypass -File .\Build-Release.ps1`。两端先构建到本批次的临时发布目录。三套回归、逐项 SHA-256 比对和 CRC 解压检查通过后，构建器使用同一笔本地 NTFS 文件事务替换三个最终 ZIP。构建卷须支持 TxF。Windows PowerShell 5.1 会实际解析构建、安装与包内脚本。仅 `analysis/Get-Dove4PowerMode.ps1` 和 `analysis/Read-OemIl.ps1` 两份显式要求 PowerShell 7 的研究脚本例外。下表对应本次归档；重新编译产生的文件和时间戳可能使摘要变化。
+
+| 发布包 | SHA-256 |
+|---|---|
+| [dist/MechrevoControl-1.0.0.zip](dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
+| [backend/dist/Mechrevo-1.0.0.zip](backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
+| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |
+
+本次自动化通过数为后端 **127/127**、前端 **294/294**、安装器 **157/157**。安装器测试在临时文件树中模拟系统操作。
 
 阶段四对照原厂 IL 与 Rev05 AML 后，剩余候选固件写入和 EC 传感器单位均为 `KEEP_READ_ONLY`。风扇转速、EC 温度与 USB-C VBUS 继续报告原始值，相关固件写入保持关闭。[OEM IL 审计结论](docs/research/dove4-oem-il-controls.md)
 
@@ -18,7 +40,7 @@
 
 [实机验证计划](docs/research/dove4-daily-smooth.md)记录两档的 Core Temp 功耗观察、桌面动画对照方法及前后端分工，供开发时独立验收。
 
-## 当前进度
+## 历史实机结果与研究进度
 
 - `analysis/Get-PowerPlan.ps1` 读取当前 Windows 电源计划。已在目标机器验证输出与 `powercfg /getactivescheme` 一致。
 - `analysis/Read-OemIl.ps1` 使用 PowerShell 7 和 .NET 元数据 API 读取原厂程序集中的方法指令，运行时只打开文件。

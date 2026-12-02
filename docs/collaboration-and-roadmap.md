@@ -1,10 +1,22 @@
-# 项目协作分工与后续规划（2026-12-01）
+# 项目协作分工与后续规划（2026-12-02）
 
 本文记录 Dove4 Rev05 的发布基线、无原厂组件独立运行实机验收结果、Gemini 与 Codex 的分工，以及阶段四固件审计结论。
 
 ---
 
-## 一、当前已验证基线（2026-12-01）
+## v1.0.0 统一发布（2026-12-02）
+
+前后端版本统一为 `1.0.0`，沿用 IPC v1 与阶段四的 `KEEP_READ_ONLY` 决策。完整解压统一包后，普通双击 `Setup.cmd` 安装或原位升级。卸载入口位于 Windows「应用和功能」和安装目录的 `Uninstall.cmd`，可保留或清理个人设置。两阶段向导将系统服务和当前用户的桌面配置分别交给提权进程和普通用户进程处理。
+
+默认发布构建的通过数为后端 **127/127**、前端 **294/294**、安装器 **157/157**。安装器沙箱覆盖历史单文件布局、管理员暂存及哈希校验、旧文件 ACL、SCM 状态与依赖、持久化中断恢复、受保护卸载入口、ARP 类型、普通用户退出交接及随机私有管道实收发。三包逐项校验后使用 NTFS 事务共同发布。安装、构建与包内脚本通过 Windows PowerShell 5.1 语法检查。两份声明 `#Requires -Version 7` 的研究脚本例外，分别是 `analysis/Get-Dove4PowerMode.ps1` 和 `analysis/Read-OemIl.ps1`。**待实机在线升级验收**，包括目标机 UAC、SCM、ARP 卸载和普通权限启动。
+
+| 发布产物 | SHA-256 |
+|---|---|
+| [dist/MechrevoControl-1.0.0.zip](../dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
+| [backend/dist/Mechrevo-1.0.0.zip](../backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
+| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |
+
+## 一、历史实机基线（2026-12-01）
 
 | 组件 | 当前版本 | 状态与核心结果 |
 |---|---|---|
@@ -22,7 +34,7 @@
 |---|---|
 | `Desktop\Mechrevo-Control\app\` | 开箱即用的桌面程序（`MechrevoControl.exe`、`Start-Demo.cmd`、`README-运行说明.txt`） |
 | `Desktop\Mechrevo-Control\app\backend-tools\` | 后端服务安装、检测与实验脚本（`MechrevoCheck.exe`、`Install.cmd`、`ServiceSwitchTest.cmd`、`OemPowerTest.cmd` 等） |
-| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库（干净跟踪 `main` 分支） |
+| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库，本轮发布分支为 `release/v1.0.0` |
 | `Desktop\Mechrevo-Control\Driver\` | 原厂 25 个驱动/控制中心软件包（仅作只读参考；原 `Mechrevo-0.3.0-Integration` 历史临时目录已移除） |
 
 ---
@@ -62,4 +74,4 @@
 
 ### 阶段四 OEM IL 与 Rev05 AML 审计（已完成）
 
-剩余候选固件写入和 EC 原始读数的审计结论均为 `KEEP_READ_ONLY`。风扇控制、触摸板、Fn 锁、固件 Win 键锁、键盘背光亮度与超时、充电模式与限充阈值均保持禁写。双风扇、EC 温度和 USB-C VBUS 的物理单位仍待标定。生产版本沿用后端 `0.6.0` 与前端 `0.7.0`。[逐项审计与证据](research/dove4-oem-il-controls.md) · [AML 只读边界](research/dove4-aml-controls.md)
+剩余候选固件写入和 EC 原始读数的审计结论均为 `KEEP_READ_ONLY`。风扇控制、触摸板、Fn 锁、固件 Win 键锁、键盘背光亮度与超时、充电模式与限充阈值均保持禁写。双风扇、EC 温度和 USB-C VBUS 的物理单位仍待标定。该次实机审计使用后端 `0.6.0` 与前端 `0.7.0`。[逐项审计与证据](research/dove4-oem-il-controls.md) · [AML 只读边界](research/dove4-aml-controls.md)

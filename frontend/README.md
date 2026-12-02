@@ -1,6 +1,6 @@
 # 机械革命控制台 Windows 前端（WPF / IPC v1）
 
-简体中文 Windows 桌面前端 `0.8.0`，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 0.3.1、0.4.0、0.5.0 和 0.6.0 后端服务。
+简体中文 Windows 桌面前端 `1.0.0`，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 1.0.0 和兼容的 0.3.1–0.6.0 后端。
 
 ## 技术栈与目录
 
@@ -20,10 +20,16 @@
 
 ## 构建与运行（可双击）
 
-### 方式 A：直接运行发布包（推荐）
+### 安装或升级完整控制台
+
+完整解压统一包后普通双击顶层的 `Setup.cmd`。默认创建当前用户的开始菜单与桌面快捷方式，并设置带 `--minimized` 的登录自启。升级保留原有用户设置。卸载可用安装目录中的 `Uninstall.cmd` 或 Windows「应用和功能」，按需删除 `settings.json`。[安装选项与统一包校验](../README.md#发布包与校验)
+
+前端会在建立单实例互斥体之前检查 UAC 令牌。使用普通用户双击启动，诊断时可显式指定 `--allow-elevated`。升级会向同会话旧前端发送退出事件，等待最多 3 秒。旧版本未响应时，请从托盘退出后启动安装目录内的 `MechrevoControl.exe`。
+
+### 独立运行前端
 
 1. 确保目标机已安装并运行兼容的后端服务。可用服务安装包内的 `MechrevoCheck.exe` 核对。
-2. 解压 `frontend/dist/MechrevoControl-Frontend-0.8.0.zip` 到任意文件夹。
+2. 解压 `frontend/dist/MechrevoControl-Frontend-1.0.0.zip` 到任意文件夹。
 3. **实机模式**：直接双击 **`MechrevoControl.exe`**（普通用户权限即可）。
 4. **演示模式**：直接双击 **`Start-Demo.cmd`**（等价于 `MechrevoControl.exe --demo`，无需本机服务）。
 
@@ -35,7 +41,7 @@
 powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 ```
 
-编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.8.0.zip`。
+编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-1.0.0.zip`。
 
 ### 权限说明
 
@@ -71,4 +77,14 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.8.0.zip` SHA-256：`C4F1CD62AC77DB8027BC0E8A8E205025EB69E25A910F1E6C18B82C3B619602DB`
+- [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](dist/MechrevoControl-Frontend-1.0.0.zip) SHA-256 `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3`。本版前端自动化测试 **294/294** 通过。**v1.0.0 待实机在线升级验收**。
+
+## 本次统一发布校验
+
+后端 **127/127**、前端 **294/294**、安装器 **157/157** 项通过。
+
+| 发布包 | SHA-256 |
+|---|---|
+| [统一包](../dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
+| [独立后端包](../backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
+| [独立前端包](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |

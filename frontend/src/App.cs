@@ -18,6 +18,19 @@ namespace MechrevoControl.Frontend
         [STAThread]
         public static int Main(string[] args)
         {
+            try
+            {
+                if (!SessionEntry.AllowStart(args, SessionEntry.ReadElevationType))
+                {
+                    MessageBox.Show("机械革命控制台请以普通用户权限运行，无需管理员权限。");
+                    return 1;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception ex)
+            {
+                MessageBox.Show("无法确认当前权限：" + ex.Message);
+                return 1;
+            }
             // Avoid loading Intel/GPU D3D9 shader compiler DLLs (~80-120 MB private WS) for a lightweight utility UI.
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
@@ -181,6 +194,7 @@ namespace MechrevoControl.Frontend
                 };
 
                 RegisteredWaitHandle waitHandle = null;
+                SessionExit exitEvent = null;
                 int cleanupDone = 0;
                 Action cleanup = delegate
                 {
@@ -191,6 +205,7 @@ namespace MechrevoControl.Frontend
                     shutdownCts.Cancel();
                     shutdownCts.Dispose();
                     client.Dispose();
+                    if (exitEvent != null) exitEvent.Dispose();
                     if (waitHandle != null) waitHandle.Unregister(null);
                     if (activateEvent != null) activateEvent.Dispose();
                     winKeyLocker.Dispose();
@@ -213,6 +228,11 @@ namespace MechrevoControl.Frontend
                     }
                     app.Shutdown();
                 };
+
+                exitEvent = new SessionExit(instanceSuffix, delegate
+                {
+                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, shutdownAll);
+                });
 
                 Func<string, CancellationToken, Task<ModeSwitchResult>> switchMode = async delegate(string target, CancellationToken token)
                 {
