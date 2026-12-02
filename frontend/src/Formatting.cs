@@ -199,10 +199,62 @@ namespace MechrevoControl.Frontend
         public static string FormatFnLockRaw(int? value) { return value.HasValue ? "原始值 " + Raw(value) : "未知"; }
         public static string FormatKeyboardBacklight(string value) { return value == "off" ? "已关闭" : value == "low" ? "半亮" : value == "high" ? "高亮" : "未知"; }
 
+        public static string FormatRadioState(RadioPowerState? state)
+        {
+            if (!state.HasValue) return "不可用";
+            switch (state.Value)
+            {
+                case RadioPowerState.On: return "已开启";
+                case RadioPowerState.Off: return "已关闭";
+                case RadioPowerState.Disabled: return "硬件已禁用";
+                default: return "未知";
+            }
+        }
+
+        internal static string FormatSpeaker(int? percent, bool? muted)
+        {
+            return FormatPercent(percent) + (muted == true ? "（已静音）" : muted == false ? "" : "（静音状态未知）");
+        }
+
+        internal static string WriteError(string code, string message)
+        {
+            return String.IsNullOrWhiteSpace(message) ? FormatIpcError(code, null) : message;
+        }
+
+        public static string FormatWifiSummary(SessionHardwareSnapshot session)
+        {
+            if (session == null) return "不可用";
+            string connection = session.WifiConnected == true ? "已连接 · " + (WindowsWlan.DisplaySsid(session.WifiSsid) ?? (session.WifiSsidAccessDenied ? "SSID 访问受限" : "SSID 不可用"))
+                              : session.WifiConnected == false ? "未连接" : "连接未知";
+            return FormatRadioState(session.WifiRadioState) + " · " + connection;
+        }
+
+        public static string FormatBluetoothSummary(SessionHardwareSnapshot session)
+        {
+            if (session == null) return "不可用";
+            if (session.BluetoothRadioState.HasValue) return FormatRadioState(session.BluetoothRadioState);
+            return session.BluetoothPresent == false ? "未检测到设备" :
+                   session.BluetoothPresent == true ? "设备存在 · 无线电状态未知" : "不可用";
+        }
+
         public static OsdPayload FormatHotkeyOsd(HotkeyEventData evt)
         {
             string action = evt != null ? evt.Action : null;
             string state = evt != null ? evt.State : null;
+
+            if (action == "wifi" || action == "bluetooth" || action == "winKeyLock")
+            {
+                bool known = state == "on" || state == "off";
+                bool locked = action == "winKeyLock";
+                return new OsdPayload {
+                    Title = locked ? "Win 键锁" : action == "wifi" ? "Wi-Fi" : "蓝牙",
+                    IconKind = locked ? "fnlock" : action,
+                    StatusText = !known ? "状态未知" : locked ? (state == "on" ? "已锁定" : "已解锁")
+                                                            : (state == "on" ? "已开启" : "已关闭"),
+                    IsStateUnknown = !known,
+                    Tone = known && state == "on" ? OsdTone.Positive : OsdTone.Neutral
+                };
+            }
 
             if (string.Equals(action, "touchpad", StringComparison.Ordinal))
             {

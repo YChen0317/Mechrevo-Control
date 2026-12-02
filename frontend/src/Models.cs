@@ -4,6 +4,8 @@ using System.IO;
 using System.Text;
 using System.Web.Script.Serialization;
 
+[assembly: System.Reflection.AssemblyVersion(MechrevoControl.Frontend.AppInfo.Version)]
+
 namespace MechrevoControl.Frontend
 {
     public enum ConnectionPhase
@@ -292,6 +294,27 @@ namespace MechrevoControl.Frontend
         public IpcError LastError { get; set; }
         public DateTime? LastConfirmedAtUtc { get; set; }
 
+        public bool WriteConfirmedSnapshotPending { get; set; }
+
+        internal bool CanWrite(string key)
+        {
+            FeatureCapability cap = Capabilities == null ? null : Capabilities.Get(key);
+            return Phase == ConnectionPhase.Connected && !IsSnapshotStale && !WriteConfirmedSnapshotPending &&
+                Snapshot != null && cap != null && cap.Writable;
+        }
+
+        internal bool? PolicyBatteryTarget(bool? explicitChoice)
+        {
+            if (!CanWrite("policy") || (Snapshot.Policy != "smart" && Snapshot.Policy != "manual")) return null;
+            return explicitChoice ?? Snapshot.SmartOnBattery;
+        }
+
+        internal bool NeedsTrayProbe(bool windowOpen)
+        {
+            return !windowOpen || WriteConfirmedSnapshotPending || IsSnapshotStale ||
+                Phase == ConnectionPhase.Reconnecting || Phase == ConnectionPhase.Disconnected;
+        }
+
         public DeviceClientState Clone()
         {
             return new DeviceClientState
@@ -300,6 +323,7 @@ namespace MechrevoControl.Frontend
                 SourceLabel = SourceLabel,
                 Phase = Phase,
                 IsSnapshotStale = IsSnapshotStale,
+                WriteConfirmedSnapshotPending = WriteConfirmedSnapshotPending,
                 StaleReason = StaleReason,
                 HotkeyStreamAvailable = HotkeyStreamAvailable,
                 HotkeyStreamReason = HotkeyStreamReason,
@@ -309,6 +333,11 @@ namespace MechrevoControl.Frontend
                 LastConfirmedAtUtc = LastConfirmedAtUtc
             };
         }
+    }
+
+    public static class AppInfo
+    {
+        public const string Version = "0.8.0";
     }
 
     public sealed class UserPreferences
@@ -321,7 +350,7 @@ namespace MechrevoControl.Frontend
 
         public UserPreferences()
         {
-            OsdEnabled = false;
+            OsdEnabled = true;
             CloseToTray = true;
             ShowCpuFrequency = true;
             OsdDurationMs = 1800;

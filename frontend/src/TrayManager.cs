@@ -16,6 +16,19 @@ namespace MechrevoControl.Frontend
         private readonly ToolStripMenuItem _exitItem;
         private readonly ToolStripMenuItem _winKeyItem;
 
+        private readonly ToolStripMenuItem _smartItem, _dailyItem, _refreshItem, _micItem;
+        private readonly Font _openFont;
+        private readonly bool _isDemo;
+        private bool _hasRates;
+        private bool? _displayedMic;
+        private readonly MenuOpeningSequence _opening = new MenuOpeningSequence();
+
+        public event EventHandler<bool> SmartRequested;
+        public event EventHandler<bool> DailyRequested;
+        public event EventHandler<int> RefreshRateRequested;
+        public event EventHandler<bool> MicToggleRequested;
+        public event EventHandler MenuOpening;
+
         private Icon _currentIcon;
         private string _lastIconKey;
         private bool _disposed;
@@ -29,19 +42,50 @@ namespace MechrevoControl.Frontend
 
         public TrayManager(bool isDemo, bool osdEnabled)
         {
+            _isDemo = isDemo;
             _menu = new ContextMenuStrip();
             _openItem = new ToolStripMenuItem("打开主窗口");
-            _openItem.Font = new Font(_menu.Font, FontStyle.Bold);
+            _openFont = new Font(_menu.Font, FontStyle.Bold);
+            _openItem.Font = _openFont;
             _openItem.Click += delegate { Raise(OpenRequested); };
 
             _statusItem = new ToolStripMenuItem("当前档位：连接中...");
             _statusItem.Enabled = false;
 
-            _balancedItem = new ToolStripMenuItem("切换到平衡档");
+            _balancedItem = new ToolStripMenuItem("平衡模式");
             _balancedItem.Click += delegate { RaiseSwitch("balanced"); };
 
-            _performanceItem = new ToolStripMenuItem("切换到性能档");
+            _performanceItem = new ToolStripMenuItem("性能模式");
             _performanceItem.Click += delegate { RaiseSwitch("performance"); };
+
+            _smartItem = new ToolStripMenuItem("智能选档（Smart）");
+            _smartItem.Click += delegate { if (SmartRequested != null) SmartRequested(this, !_smartItem.Checked); };
+            _dailyItem = new ToolStripMenuItem("日用流畅（Daily Smooth）");
+            _dailyItem.Click += delegate { if (DailyRequested != null) DailyRequested(this, !_dailyItem.Checked); };
+            _refreshItem = new ToolStripMenuItem("屏幕刷新率");
+            _micItem = new ToolStripMenuItem("麦克风静音");
+            _micItem.Click += delegate
+            {
+                if (_displayedMic.HasValue && MicToggleRequested != null)
+                    MicToggleRequested(this, !_displayedMic.Value);
+            };
+            _menu.Opening += delegate
+            {
+                _opening.Open();
+                _displayedMic = null;
+                _hasRates = false;
+                _micItem.CheckState = CheckState.Indeterminate;
+                ClearRates();
+                UpdateSessionItems();
+                Raise(MenuOpening);
+            };
+            _menu.Opened += async delegate
+            {
+                if (!_isDemo) await _opening.ReadAsync(
+                    () => new { Display = SessionHardware.ReadDisplayRefreshInfo(), Mic = SessionHardware.ReadMicMuted() },
+                    reading => ApplyMenuHardware(reading.Display, reading.Mic));
+            };
+            _menu.Closed += delegate { _opening.Close(); };
 
             _osdItem = new ToolStripMenuItem("启用本应用 OSD 提示");
             _osdItem.CheckOnClick = false;
@@ -66,8 +110,14 @@ namespace MechrevoControl.Frontend
             _menu.Items.Add(_balancedItem);
             _menu.Items.Add(_performanceItem);
             _menu.Items.Add(new ToolStripSeparator());
-            _menu.Items.Add(_osdItem);
+            _menu.Items.Add(_smartItem);
+            _menu.Items.Add(_dailyItem);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_refreshItem);
+            _menu.Items.Add(_micItem);
             _menu.Items.Add(_winKeyItem);
+            _menu.Items.Add(new ToolStripSeparator());
+            _menu.Items.Add(_osdItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(_exitItem);
 
@@ -89,6 +139,38 @@ namespace MechrevoControl.Frontend
             };
         }
 
+        private void ClearRates()
+        {
+            while (_refreshItem.DropDownItems.Count > 0)
+            {
+                ToolStripItem item = _refreshItem.DropDownItems[0];
+                _refreshItem.DropDownItems.RemoveAt(0);
+                item.Dispose();
+            }
+        }
+
+        internal void ApplyMenuHardware(DisplayRefreshInfo display, bool? muted)
+        {
+            foreach (int hz in display.SupportedHz)
+            {
+                var item = new ToolStripMenuItem(hz + " Hz") { Checked = hz == display.CurrentHz, Enabled = hz != display.CurrentHz };
+                int target = hz;
+                item.Click += delegate { if (RefreshRateRequested != null) RefreshRateRequested(this, target); };
+                _refreshItem.DropDownItems.Add(item);
+            }
+            _hasRates = display.SupportedHz.Length > 0;
+            _displayedMic = muted;
+            _micItem.CheckState = !muted.HasValue ? CheckState.Indeterminate : muted.Value ? CheckState.Checked : CheckState.Unchecked;
+            UpdateSessionItems();
+        }
+
+        private void UpdateSessionItems()
+        {
+            _refreshItem.Enabled = !_isDemo && _hasRates;
+            _micItem.Enabled = !_isDemo && _displayedMic.HasValue;
+            _winKeyItem.Enabled = !_isDemo;
+        }
+
         public void UpdateState(DeviceClientState state, bool osdEnabled, bool modeSwitchBusy)
         {
             if (_disposed || state == null)
@@ -97,18 +179,28 @@ namespace MechrevoControl.Frontend
             }
 
             _osdItem.Checked = osdEnabled;
+            UpdateSessionItems();
 
             DeviceSnapshot snap = state.Snapshot;
             string mode = snap != null ? snap.Mode : null;
             string modeText = Formatting.FormatMode(mode);
             bool connected = state.Phase == ConnectionPhase.Connected;
             FeatureCapability modeCap = state.Capabilities != null ? state.Capabilities.Mode : null;
-            bool canWriteMode = connected && !modeSwitchBusy && modeCap != null && modeCap.Writable;
+            bool canWrite = connected && !state.IsSnapshotStale && !modeSwitchBusy;
+            bool canWriteMode = canWrite && modeCap != null && modeCap.Writable;
 
-            string statusSuffix = state.IsSnapshotStale ? " (旧快照)" : (!connected ? " (" + Formatting.FormatConnectionPhase(state.Phase, state.IsDemo) + ")" : "");
+            string statusSuffix = state.WriteConfirmedSnapshotPending ? "（写入已确认，快照待核对）" : state.IsSnapshotStale ? " (旧快照)" : (!connected ? " (" + Formatting.FormatConnectionPhase(state.Phase, state.IsDemo) + ")" : "");
             string policyText = snap != null && snap.Policy == "smart" ? "智能" : snap != null && snap.Policy == "manual" ? "手动" : null;
             _statusItem.Text = "当前档位：" + modeText + (policyText != null ? " · " + policyText : "") + statusSuffix;
 
+            _smartItem.CheckState = snap == null || (snap.Policy != "smart" && snap.Policy != "manual")
+                ? CheckState.Indeterminate : snap.Policy == "smart" ? CheckState.Checked : CheckState.Unchecked;
+            _dailyItem.CheckState = snap == null || !snap.DailySmooth.HasValue
+                ? CheckState.Indeterminate : snap.DailySmooth.Value ? CheckState.Checked : CheckState.Unchecked;
+            _smartItem.Enabled = canWrite && snap != null && (snap.Policy == "manual" || snap.Policy == "smart") &&
+                state.Capabilities != null && state.Capabilities.Policy != null && state.Capabilities.Policy.Writable;
+            _dailyItem.Enabled = canWrite && snap != null && snap.DailySmooth.HasValue && state.Capabilities != null &&
+                state.Capabilities.DailySmooth != null && state.Capabilities.DailySmooth.Writable;
             _balancedItem.Enabled = canWriteMode;
             _performanceItem.Enabled = canWriteMode;
             _balancedItem.Checked = string.Equals(mode, "balanced", StringComparison.Ordinal);
@@ -185,9 +277,12 @@ namespace MechrevoControl.Frontend
                 return;
             }
             _disposed = true;
+            _opening.Close();
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
+            ClearRates();
             _menu.Dispose();
+            _openFont.Dispose();
             if (_currentIcon != null)
             {
                 _currentIcon.Dispose();

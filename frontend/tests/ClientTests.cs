@@ -7,6 +7,10 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Threading;
+using Forms = System.Windows.Forms;
 using MechrevoControl.Frontend;
 
 internal static class ClientTests
@@ -58,7 +62,13 @@ internal static class ClientTests
         RunTrayModeOrderingTests();
         RunDemoClientTests();
         RunRefreshRateAndPreferencesTests();
+        RunWirelessTests();
+        RunWirelessConcurrencyTests();
+        RunWirelessFormattingTests();
         RunDisplayGateTest();
+        RunSessionWorkTests();
+        RunTrayPresentationTests();
+        RunConfirmedWriteRefreshTests();
         RunMockPipeIntegrationTests();
         RunStatusStandbyTests();
 
@@ -249,12 +259,18 @@ internal static class ClientTests
         try
         {
             File.WriteAllText(path, "{\"osdDurationMs\":1400}");
+            AssertTrue(new UserPreferences().OsdEnabled, "New preferences enable OSD");
+            AssertTrue(UserPreferences.Load(path).OsdEnabled, "Legacy preferences without OSD enable it");
+            File.WriteAllText(path, "{\"osdEnabled\":false,\"osdDurationMs\":1400}");
             UserPreferences prefs = UserPreferences.Load(path);
+            AssertTrue(!prefs.OsdEnabled, "Explicit false is respected when loading settings");
             AssertTrue(!prefs.AutoRefreshByPower && prefs.OsdDurationMs == 1400, "Legacy preferences keep duration and opt out of auto refresh");
             prefs.AutoRefreshByPower = true;
             prefs.OsdDurationMs = 2500;
             prefs.Save(path);
             var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
+            AssertEqual(false, json["osdEnabled"], "Explicit false is persisted");
+            AssertTrue(!UserPreferences.Load(path).OsdEnabled, "OSD remains disabled after save and reload");
             AssertEqual(true, json["autoRefreshByPower"], "Auto refresh saved under public JSON key");
             UserPreferences restored = UserPreferences.Load(path);
             AssertTrue(restored.AutoRefreshByPower && restored.OsdDurationMs == 2500, "Auto refresh and duration survive reload");
@@ -279,8 +295,12 @@ internal static class ClientTests
         state.Snapshot.Revision++;
         overlay.Apply(state);
         AssertEqual("balanced", state.Snapshot.Mode, "State-only confirmation supersedes a previously received hotkey");
-        state.LastConfirmedAtUtc = time.AddSeconds(2);
         overlay.Remember(2, evt, state.Snapshot);
+        state.LastConfirmedAtUtc = time.AddSeconds(2);
+        tray = state.Clone();
+        overlay.Apply(tray);
+        AssertEqual("performance", tray.Snapshot.Mode, "Same revision RPC arrival preserves the newer hotkey");
+        state.Snapshot.TimestampUtc = time.AddSeconds(2);
         overlay.Apply(state);
         AssertEqual("balanced", state.Snapshot.Mode, "Delayed hotkey cannot replace a mode confirmed after the event");
         overlay.ClearThrough(4);
@@ -288,6 +308,255 @@ internal static class ClientTests
         overlay.Remember(3, evt, state.Snapshot);
         overlay.Apply(state);
         AssertEqual("balanced", state.Snapshot.Mode, "A queued hotkey cannot revive an override retired by a write");
+    }
+
+    private static RadioToggleResult Set(this WirelessRadioController controller, WirelessKind kind, RadioPowerState target, CancellationToken token)
+    {
+        return controller.SetAsync(kind, target, token).GetAwaiter().GetResult();
+    }
+
+    private static WirelessRadioController FakeRadioController(Func<WirelessKind, CancellationToken, RadioEndpoint> open)
+    {
+        return new WirelessRadioController((kind, ct) => Task.FromResult(open(kind, ct)), () => Task.FromResult(1));
+    }
+
+    private static RadioEndpoint FakeEndpoint(Func<RadioPowerState> read, Action<RadioPowerState, CancellationToken> write, Action release)
+    {
+        return new RadioEndpoint(read, (target, token) => { write(target, token); return Task.FromResult(1); }, release);
+    }
+
+    private static void RunWirelessTests()
+    {
+        // Only injected endpoints are opened here. No test binds the native radio writer.
+        var state = RadioPowerState.Off;
+        int writes = 0, reads = 0, releases = 0;
+        bool mismatch = false, failRead = false, denied = false, timeout = false;
+        var controller = FakeRadioController((kind, ct) => FakeEndpoint(delegate
+        {
+            reads++;
+            if (failRead) throw new InvalidOperationException("模拟读取错误");
+            return state;
+        }, delegate(RadioPowerState target, CancellationToken token)
+        {
+            writes++;
+            if (denied) throw new UnauthorizedAccessException();
+            if (timeout) throw new TimeoutException();
+            if (!mismatch) state = target;
+        }, () => releases++));
+
+        var none = CancellationToken.None;
+        RadioToggleResult result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(result.Ok && result.ConfirmedState == RadioPowerState.On && reads == 2 && writes == 1, "Wi-Fi on requires post-write confirmation");
+        result = controller.Set(WirelessKind.Bluetooth, RadioPowerState.Off, none);
+        AssertTrue(result.Ok && result.ConfirmedState == RadioPowerState.Off && reads == 4 && writes == 2, "Bluetooth off requires post-write confirmation");
+        AssertTrue(controller.Set(WirelessKind.Wifi, state, none).Ok && writes == 2, "Confirmed target skips redundant write");
+        state = RadioPowerState.Disabled;
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.ConfirmedState == state && result.Error.Contains("硬件") && writes == 2, "Hardware disable rejects software write");
+        state = RadioPowerState.Unknown;
+        result = controller.Set(WirelessKind.Bluetooth, RadioPowerState.Off, none);
+        AssertTrue(!result.Ok && result.Error.Contains("未知") && writes == 2, "Unknown radio cannot be toggled");
+        state = RadioPowerState.Off;
+        mismatch = true;
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.ConfirmedState == state && result.Error.Contains("读回") && writes == 3, "Mismatch returns actual state without retry");
+        denied = true;
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.Error.Contains("拒绝") && writes == 4, "Access denial is isolated");
+        denied = false;
+        timeout = true;
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.Error.Contains("超时") && writes == 5, "Timeout is reported without replay");
+        timeout = false;
+        failRead = true;
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.Error.Contains("模拟读取错误") && writes == 5, "Read exception is isolated");
+        AssertEqual(9, releases, "Endpoint released on all acquired paths");
+        result = controller.Set(WirelessKind.Wifi, RadioPowerState.Disabled, none);
+        AssertTrue(!result.Ok && releases == 9, "Invalid target rejected before opening endpoint");
+        int settlingReads = 0, settlingWrites = 0;
+        var settling = FakeRadioController((kind, token) => FakeEndpoint(
+            () => ++settlingReads >= 3 ? RadioPowerState.On : RadioPowerState.Off,
+            delegate { settlingWrites++; }, null));
+        result = settling.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(result.Ok && settlingReads == 3 && settlingWrites == 1, "Delayed radio transition is confirmed without a second write");
+        var failedRelease = FakeRadioController((kind, token) => FakeEndpoint(
+            () => RadioPowerState.On, delegate { }, delegate { throw new InvalidOperationException("释放失败"); }));
+        result = failedRelease.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.Error.Contains("释放失败"), "Endpoint disposal error cannot report success");
+        var interrupted = FakeRadioController(delegate { throw new OperationCanceledException(); });
+        result = interrupted.Set(WirelessKind.Wifi, RadioPowerState.On, none);
+        AssertTrue(!result.Ok && result.Error.Contains("已取消"), "System cancellation is reported when caller is active");
+
+        int postReads = 0;
+        var postFailure = FakeRadioController((kind, token) => FakeEndpoint(delegate
+        {
+            if (++postReads > 2) throw new Exception("模拟读回错误");
+            return RadioPowerState.On;
+        }, delegate { }, null));
+        result = postFailure.Set(WirelessKind.Bluetooth, RadioPowerState.Off, none);
+        AssertTrue(!result.Ok && result.ConfirmedState == RadioPowerState.Unknown && result.Error.Contains("读回"), "Failed readback after write has unknown outcome");
+        var missing = FakeRadioController(delegate { throw new InvalidOperationException("设备已移除"); });
+        AssertTrue(missing.Set(WirelessKind.Wifi, RadioPowerState.On, none).Error.Contains("设备已移除"), "Missing device handled before acquisition");
+
+        using (var canceled = new CancellationTokenSource())
+        {
+            canceled.Cancel();
+            bool stopped = false;
+            try { controller.Set(WirelessKind.Wifi, RadioPowerState.On, canceled.Token); }
+            catch (OperationCanceledException) { stopped = true; }
+            AssertTrue(stopped && releases == 9, "Pre-cancelled operation does not open endpoint");
+        }
+        using (var cancel = new CancellationTokenSource())
+        {
+            int attempted = 0;
+            var canceledAfterRead = FakeRadioController((kind, token) => FakeEndpoint(
+                delegate { cancel.Cancel(); return RadioPowerState.Off; }, delegate { attempted++; }, null));
+            bool stopped = false;
+            try { stopped = !canceledAfterRead.Set(WirelessKind.Wifi, RadioPowerState.On, cancel.Token).Ok; }
+            catch (OperationCanceledException) { stopped = true; }
+            AssertTrue(stopped && attempted == 0, "Cancellation after initial read prevents write");
+        }
+    }
+
+    private static void RunWirelessConcurrencyTests()
+    {
+        var consent = new TaskCompletionSource<int>();
+        int caller = Thread.CurrentThread.ManagedThreadId, prompts = 0, promptThread = 0, opens = 0;
+        var auth = new WirelessRadioController((k, ct) =>
+        {
+            opens++;
+            return Task.FromResult(FakeEndpoint(() => RadioPowerState.On, delegate { }, null));
+        }, delegate { promptThread = Thread.CurrentThread.ManagedThreadId; prompts++; return prompts == 1 ? consent.Task : Task.FromResult(1); });
+        AssertTrue(WindowsRadios.CanOfferToggle(1, RadioPowerState.Off) && !WindowsRadios.CanOfferToggle(2, RadioPowerState.On) &&
+            !WindowsRadios.CanOfferToggle(1, RadioPowerState.Disabled) && prompts == 0, "Passive eligibility needs no consent");
+        Task<RadioToggleResult> first = auth.SetAsync(WirelessKind.Wifi, RadioPowerState.On, CancellationToken.None);
+        AssertTrue(!first.IsCompleted && promptThread == caller && opens == 0, "First click starts consent on caller thread and returns asynchronously");
+        consent.SetResult(2);
+        AssertTrue(!first.Result.Ok && first.Result.Error.Contains("拒绝") && opens == 0, "User denial never opens a writer");
+        AssertTrue(auth.Set(WirelessKind.Wifi, RadioPowerState.On, CancellationToken.None).Ok && prompts == 2, "Explicit click retries denied consent");
+        AssertTrue(auth.Set(WirelessKind.Bluetooth, RadioPowerState.On, CancellationToken.None).Ok && prompts == 2, "Allowed consent is reused across radios");
+
+        using (var enumerating = new ManualResetEventSlim())
+        using (var enumerationCanceled = new CancellationTokenSource())
+        {
+            var list = new TaskCompletionSource<RadioEndpoint>();
+            int opened = 0, written = 0, released = 0;
+            var controller = new WirelessRadioController((kind, token) =>
+            {
+                Interlocked.Increment(ref opened);
+                enumerating.Set();
+                return list.Task;
+            }, () => Task.FromResult(1));
+            var click = controller.SetAsync(WirelessKind.Wifi, RadioPowerState.On, enumerationCanceled.Token);
+            AssertTrue(enumerating.Wait(3000), "Write transaction begins asynchronous enumeration");
+            enumerationCanceled.Cancel();
+            AssertTrue(click.Wait(3000) && !click.Result.Ok &&
+                !controller.Set(WirelessKind.Wifi, RadioPowerState.Off, CancellationToken.None).Ok && opened == 1,
+                "Canceled enumeration retains gate until native list completes");
+            list.SetResult(FakeEndpoint(() => RadioPowerState.Off, delegate { written++; }, () => Interlocked.Increment(ref released)));
+            AssertTrue(WaitUntil(() => Volatile.Read(ref released) == 1, 3000) && written == 0,
+                "Late enumeration disposes its endpoint without starting an abandoned write");
+        }
+
+        foreach (int status in new[] { 2, 3 })
+        {
+            var native = new RadioCompletion();
+            int closed = 0, released = 0;
+            Task<int> failure = WindowsRadios.FinishOnTerminal<int>(native.Completion.Task,
+                delegate { throw new InvalidOperationException(); }, () => closed++, () => released++);
+            native.Invoke(IntPtr.Zero, status);
+            bool faulted = false;
+            try { failure.GetAwaiter().GetResult(); } catch (InvalidOperationException) { faulted = true; }
+            AssertTrue(faulted && closed == 1 && released == 1, "Terminal canceled/error operation closes once even when GetResults fails");
+        }
+
+        foreach (bool cancelCaller in new[] { false, true })
+        using (var started = new ManualResetEventSlim())
+        using (var reconciling = new ManualResetEventSlim())
+        using (var finishRead = new ManualResetEventSlim())
+        using (var abandoned = new CancellationTokenSource())
+        {
+            var native = new RadioCompletion();
+            int writes = 0, reads = 0, closes = 0, releases = 0, endpoints = 0;
+            var radio = new WirelessRadioController((kind, ct) => Task.FromResult(new RadioEndpoint(delegate
+            {
+                if (Interlocked.Increment(ref reads) == 1) return RadioPowerState.Off;
+                reconciling.Set();
+                if (!finishRead.Wait(3000)) throw new TimeoutException();
+                return RadioPowerState.On;
+            }, delegate
+            {
+                writes++;
+                var result = WindowsRadios.FinishOnTerminal(native.Completion.Task, () => 1, () => closes++, () => releases++);
+                started.Set();
+                return result;
+            }, () => Interlocked.Increment(ref endpoints))), () => Task.FromResult(1), cancelCaller ? 5000 : 350);
+            var pending = radio.SetAsync(WirelessKind.Wifi, RadioPowerState.On, abandoned.Token);
+            AssertTrue(started.Wait(3000), "Fake native write started");
+            if (cancelCaller) abandoned.Cancel();
+            native.Invoke(IntPtr.Zero, 0);
+            bool unknown;
+            try { var result = pending.GetAwaiter().GetResult(); unknown = !result.Ok && result.ConfirmedState == RadioPowerState.Unknown; }
+            catch (OperationCanceledException) { unknown = cancelCaller; }
+            AssertTrue(unknown && closes == 0 && releases == 0 && endpoints == 0, "Abandoning a Started operation leaves native ownership intact");
+            AssertTrue(!radio.Set(WirelessKind.Wifi, RadioPowerState.Off, CancellationToken.None).Ok && writes == 1, "Conflicting write is rejected after caller returns");
+            native.Invoke(IntPtr.Zero, 1);
+            native.Invoke(IntPtr.Zero, 1);
+            AssertTrue(reconciling.Wait(3000) && closes == 1 && releases == 1, "Duplicate completion closes and releases exactly once");
+            AssertTrue(!radio.Set(WirelessKind.Wifi, RadioPowerState.Off, CancellationToken.None).Ok && endpoints == 0, "Terminal write holds gate through readback");
+            finishRead.Set();
+            AssertTrue(WaitUntil(() => radio.Set(WirelessKind.Wifi, RadioPowerState.On, CancellationToken.None).Ok, 3000) &&
+                writes == 1 && endpoints == 2, "Gate reopens after reconciliation without replay");
+        }
+    }
+
+    private static void RunWirelessFormattingTests()
+    {
+        AssertEqual("0", WindowsWlan.DecodeSsid(new byte[] { 48 }), "ASCII SSID zero is a name");
+        AssertEqual("实验网络", WindowsWlan.DecodeSsid(Encoding.UTF8.GetBytes("实验网络")), "UTF-8 SSID retains characters");
+        AssertEqual("FF-00", WindowsWlan.DecodeSsid(new byte[] { 255, 0 }), "Binary SSID remains distinguishable");
+        AssertEqual("A\\u000A", WindowsWlan.DecodeSsid(new byte[] { 65, 10 }), "Control bytes cannot break a diagnostic line");
+        AssertEqual("A\\u000A", WindowsWlan.DisplaySsid("A\n"), "WinRT SSID uses the same one-line representation");
+        AssertEqual(null, WindowsWlan.DecodeSsid(new byte[0]), "Empty SSID is unavailable");
+        AssertEqual(null, WindowsWlan.DecodeSsid(new byte[33]), "Invalid SSID length rejected");
+        AssertEqual("不可用", Formatting.FormatRadioState(null), "No radio reading");
+        AssertEqual("未知", Formatting.FormatRadioState((RadioPowerState)0), "Reported state zero is unknown");
+        AssertEqual("已开启", Formatting.FormatRadioState(RadioPowerState.On), "Radio on");
+        AssertEqual("已关闭", Formatting.FormatRadioState(RadioPowerState.Off), "Radio off");
+        AssertEqual("硬件已禁用", Formatting.FormatRadioState(RadioPowerState.Disabled), "Radio disabled");
+        var snap = new SessionHardwareSnapshot { WifiRadioState = RadioPowerState.On, WifiConnected = true, WifiSsid = "网络-0" };
+        AssertEqual("已开启 · 已连接 · 网络-0", Formatting.FormatWifiSummary(snap), "Wi-Fi shows exact SSID");
+        snap.WifiSsid = null;
+        AssertTrue(Formatting.FormatWifiSummary(snap).Contains("SSID 不可用"), "Connected without SSID");
+        snap.WifiSsidAccessDenied = true;
+        AssertTrue(Formatting.FormatWifiSummary(snap).Contains("SSID 访问受限"), "SSID permission denial preserves connection");
+        snap.WifiConnected = false;
+        AssertEqual("已开启 · 未连接", Formatting.FormatWifiSummary(snap), "Disconnected differs from radio off");
+        snap.WifiConnected = null;
+        AssertEqual("已开启 · 连接未知", Formatting.FormatWifiSummary(snap), "Unknown connection differs from false");
+        AssertEqual("不可用", Formatting.FormatBluetoothSummary(snap), "Null presence and state");
+        snap.BluetoothPresent = false;
+        AssertEqual("未检测到设备", Formatting.FormatBluetoothSummary(snap), "False presence is a valid reading");
+        snap.BluetoothPresent = true;
+        AssertTrue(Formatting.FormatBluetoothSummary(snap).Contains("设备存在"), "Presence-only fallback");
+        snap.BluetoothRadioState = RadioPowerState.Off;
+        AssertEqual("已关闭", Formatting.FormatBluetoothSummary(snap), "Bluetooth radio off");
+        foreach (string action in new[] { "wifi", "bluetooth", "winKeyLock" })
+        {
+            var evt = new HotkeyEventData { Action = action, State = "on" };
+            OsdPayload on = Formatting.FormatHotkeyOsd(evt);
+            AssertTrue(!on.IsStateUnknown && on.IconKind == (action == "winKeyLock" ? "fnlock" : action) &&
+                on.StatusText == (action == "winKeyLock" ? "已锁定" : "已开启"), action + " on OSD");
+            evt.State = "off";
+            AssertEqual(action == "winKeyLock" ? "已解锁" : "已关闭", Formatting.FormatHotkeyOsd(evt).StatusText, action + " off OSD");
+            evt.State = null;
+            AssertTrue(Formatting.FormatHotkeyOsd(evt).IsStateUnknown, action + " unknown OSD");
+        }
+        foreach (string uri in new[] { "ms-settings:network-wifi", "ms-settings:bluetooth", "ms-settings:display", "ms-settings:sound" })
+            AssertTrue(SessionHardware.IsAllowedSettingsUri(uri), "Allowed settings " + uri);
+        foreach (string uri in new[] { null, "", "ms-settings:", "ms-settings:sound & calc", "ms-settings:display?x=1", "file:///C:/Windows", "cmd.exe", "https://example.org" })
+            AssertTrue(!SessionHardware.IsAllowedSettingsUri(uri) && !SessionHardware.OpenWindowsSettings(uri), "Rejected URI " + uri);
     }
 
     private static void RunDisplayGateTest()
@@ -312,12 +581,12 @@ internal static class ClientTests
                 hz = target;
                 return new RefreshRateResult { Ok = true, ConfirmedHz = hz };
             });
-            var auto = Task.Run(() => display.ApplyAutoRefreshRateIfNeeded(true, CancellationToken.None));
+            var auto = Task.Run(() => display.ApplyAutoRefreshRateIfNeeded(true, display.Requests.Reserve(), CancellationToken.None));
             AssertTrue(autoReading.Wait(3000), "Auto refresh enters display decision");
             var manual = Task.Run(delegate
             {
                 manualStarted.Set();
-                return display.SetRefreshRate(90, CancellationToken.None);
+                return display.SetRefreshRate(90, display.Requests.Reserve(), CancellationToken.None);
             });
             try
             {
@@ -326,6 +595,237 @@ internal static class ClientTests
             finally { releaseAuto.Set(); }
             AssertTrue(auto.Result.ConfirmedHz == 120 && manual.Result.ConfirmedHz == 90 && hz == 90,
                 "Serialized auto and manual writes leave the later manual rate confirmed");
+            long previousWindow = display.Requests.Reserve();
+            long automatic = display.Requests.Reserve();
+            long tray = display.Requests.Reserve();
+            AssertTrue(display.SetRefreshRate(120, tray, CancellationToken.None).Ok &&
+                display.ApplyAutoRefreshRateIfNeeded(false, automatic, CancellationToken.None) == null &&
+                !display.SetRefreshRate(60, previousWindow, CancellationToken.None).Ok && hz == 120,
+                "Reverse dispatch across window, power and tray preserves the last submitted display target");
+        }
+    }
+
+    private static void RunSessionWorkTests()
+    {
+        var none = CancellationToken.None;
+        bool mic = false;
+        int reads = 0, writes = 0;
+        Func<bool> read = delegate { reads++; return mic; };
+        Action<bool> write = delegate(bool value) { writes++; mic = value; };
+        AssertTrue(SessionHardware.ConfirmMicTarget(true, read, write, none) == true && reads == 2 && writes == 1,
+            "Microphone checks, writes and verifies explicit target on the same endpoint");
+        AssertTrue(SessionHardware.ConfirmMicTarget(true, read, write, none) == null && writes == 1,
+            "Changed microphone precondition aborts without another write");
+        AssertTrue(SessionHardware.ConfirmMicTarget(false, read, delegate { }, none) == null,
+            "Microphone readback mismatch is unconfirmed");
+
+        var lifetime = new WindowLifetime();
+        var token = lifetime.Token;
+        var running = new TaskCompletionSource<bool>();
+        WaitHandle handle = token.WaitHandle;
+        Task<bool> work = lifetime.Run(async delegate
+        {
+            await running.Task.ConfigureAwait(false);
+            return token.WaitHandle.WaitOne(0);
+        });
+        lifetime.Close();
+        AssertTrue(token.IsCancellationRequested && !handle.SafeWaitHandle.IsClosed, "Closing cancels window and retains in-flight WaitHandle");
+        running.SetResult(true);
+        AssertTrue(work.Result && handle.SafeWaitHandle.IsClosed, "Last worker releases window CTS after reading cancellation");
+
+        lifetime.Close();
+        bool skipped = false;
+        try { lifetime.Run(() => Task.FromResult(false)).GetAwaiter().GetResult(); }
+        catch (OperationCanceledException) { skipped = true; }
+        AssertTrue(skipped, "Late dispatcher callback sees cancellation after final CTS disposal");
+
+        foreach (var device in new[] { SessionHardware.BrightnessRequests, SessionHardware.VolumeRequests, SessionHardware.MuteRequests })
+        {
+            int count = 0;
+            long old = device.Reserve();
+            long newer = device.Reserve();
+            device.Run(newer, none, () => ++count, 0);
+            AssertEqual(0, device.Run(old, none, () => ++count, 0), "Older device request is skipped across windows");
+            bool canceled = false;
+            try { device.Run(device.Reserve(), new CancellationToken(true), () => ++count, 0); }
+            catch (OperationCanceledException) { canceled = true; }
+            AssertTrue(canceled && count == 1, "Closed window cannot submit pending device write");
+        }
+
+        var snap = new SessionHardwareSnapshot();
+        WindowsWlan.RecordSsid(snap, null, true);
+        WindowsWlan.RecordSsid(snap, null, false);
+        AssertTrue(snap.WifiSsidAccessDenied && snap.WifiSsid == null, "Later adapter failure preserves earlier SSID access denial");
+        WindowsWlan.RecordSsid(snap, "中文Wi-Fi", false);
+        AssertTrue(!snap.WifiSsidAccessDenied && snap.WifiSsid == "中文Wi-Fi", "First valid profile clears SSID denial");
+        snap.WifiConnected = true;
+        snap.WifiSsid = "中文\u2028A\u2029\u202e\u2067\u200e\u200f\u061cZ";
+        string escaped = @"中文\u2028A\u2029\u202E\u2067\u200E\u200F\u061CZ";
+        AssertEqual(escaped, WindowsWlan.DisplaySsid(snap.WifiSsid), "Line separators and bidi controls escaped without losing Chinese text");
+        AssertTrue(Formatting.FormatWifiSummary(snap).Contains(escaped) &&
+            SessionHardware.BuildDiagnosticsReport(null, snap, null, false, "test").Contains("SSID: " + escaped),
+            "Session UI and exported diagnostics sanitize raw SSIDs");
+        AssertEqual("0%（已静音）", Formatting.FormatSpeaker(0, true), "Muted volume zero remains visible");
+        AssertEqual("0%（静音状态未知）", Formatting.FormatSpeaker(0, null), "Unknown mute state remains distinct from false");
+        AssertEqual("已格式化", Formatting.WriteError("Timeout", "已格式化"), "Policy error uses the formatted message once");
+        AssertEqual(Formatting.FormatIpcError("Timeout", null), Formatting.WriteError("Timeout", "  "), "Blank policy error uses code fallback");
+        var caps = IpcProtocol.ParseCapabilities(new Dictionary<string, object> {
+            { "policy", new Dictionary<string, object> { { "writable", true } } } });
+        var state = new DeviceClientState { Capabilities = caps, Phase = ConnectionPhase.Connected };
+        AssertTrue(!state.PolicyBatteryTarget(true).HasValue, "Missing snapshot cannot select smart policy");
+        state.Snapshot = new DeviceSnapshot { Policy = "manual" };
+        AssertTrue(!state.PolicyBatteryTarget(null).HasValue && state.PolicyBatteryTarget(false) == false, "Unknown preserved battery policy requires explicit choice");
+        state.Snapshot.SmartOnBattery = false;
+        AssertTrue(state.PolicyBatteryTarget(null) == false, "Known false battery policy is preserved");
+        state.IsSnapshotStale = true;
+        AssertTrue(!state.PolicyBatteryTarget(true).HasValue, "Stale state cannot submit an explicit battery policy");
+        state.IsSnapshotStale = false;
+        state.Phase = ConnectionPhase.Disconnected;
+        AssertTrue(state.NeedsTrayProbe(true) && !state.PolicyBatteryTarget(false).HasValue, "Disconnected menu permits a read probe only");
+        state.Phase = ConnectionPhase.Reconnecting;
+        AssertTrue(state.NeedsTrayProbe(true), "Reconnecting menu can recover through an opening probe");
+
+        SessionHardwareSnapshot liveRead = SessionHardware.ReadSnapshot();
+        AssertTrue(liveRead != null && liveRead.SupportedRefreshHz != null, "Passive ReadSnapshot completes on the real read-only adapter path");
+    }
+
+    private static T Field<T>(object owner, string name)
+    {
+        return (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);
+    }
+
+    private static void RunTrayPresentationTests()
+    {
+        Exception failure = null;
+        var thread = new Thread(delegate()
+        {
+            var dispatcher = Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+            dispatcher.BeginInvoke(new Action(async delegate
+            {
+                try { await CheckPresentationAsync(); }
+                catch (Exception ex) { failure = ex; }
+                finally { dispatcher.InvokeShutdown(); }
+            }));
+            Dispatcher.Run();
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure != null) throw new Exception("Presentation regression", failure);
+    }
+
+    private static async Task CheckPresentationAsync()
+    {
+        var queue = new SessionRefreshQueue();
+        var first = new TaskCompletionSource<bool>();
+        int reads = 0;
+        bool requestedDetails = false;
+        Func<bool, Task> sample = delegate(bool details)
+        {
+            requestedDetails = details;
+            return ++reads == 1 ? first.Task : Task.FromResult(true);
+        };
+        Task drain = queue.Request(sample, false);
+        bool shared = true;
+        for (int i = 0; i < 20; i++) shared &= queue.Request(sample, i == 1) == drain;
+        AssertTrue(shared && reads == 1, "Burst of refreshes shares one in-flight snapshot");
+        first.SetResult(true);
+        await drain;
+        AssertTrue(reads == 2 && requestedDetails, "Exactly one follow-up preserves explicit SSID detail request");
+        first = new TaskCompletionSource<bool>();
+        reads = 0;
+        drain = queue.Request(sample, false);
+        Task pending = queue.Request(sample, false);
+        queue.Close();
+        first.SetResult(true);
+        await pending;
+        AssertTrue(drain == pending && reads == 1, "Closing drops queued snapshot and releases all waiters");
+
+        var opening = new MenuOpeningSequence();
+        int applied = 0;
+        using (var release = new ManualResetEventSlim())
+        {
+            opening.Open();
+            Task old = opening.ReadAsync(() => { release.Wait(3000); return 1; }, x => applied = x);
+            AssertTrue(!old.IsCompleted, "Opening returns while local hardware read is pending");
+            opening.Close();
+            opening.Open();
+            await opening.ReadAsync(() => 2, x => applied = x);
+            release.Set();
+            await old;
+            AssertEqual(2, applied, "Old opening cannot overwrite reopened menu");
+            opening.Open();
+            Task closed = opening.ReadAsync(() => 3, x => applied = x);
+            opening.Close();
+            await closed;
+            AssertEqual(2, applied, "Closed or disposed menu discards late samples");
+        }
+
+        using (var tray = new TrayManager(false, false))
+        {
+            tray.ApplyMenuHardware(new DisplayRefreshInfo { CurrentHz = 60, SupportedHz = new[] { 60, 120 } }, false);
+            tray.UpdateState(new DeviceClientState { Phase = ConnectionPhase.Disconnected }, false, true);
+            var mic = Field<Forms.ToolStripMenuItem>(tray, "_micItem");
+            AssertTrue(mic.Enabled && Field<Forms.ToolStripMenuItem>(tray, "_refreshItem").Enabled &&
+                Field<Forms.ToolStripMenuItem>(tray, "_winKeyItem").Enabled && !Field<Forms.ToolStripMenuItem>(tray, "_smartItem").Enabled,
+                "Busy IPC leaves supported local tray controls enabled");
+            bool? target = null;
+            tray.MicToggleRequested += delegate(object sender, bool value) { target = value; };
+            mic.PerformClick();
+            AssertEqual(true, target, "Tray mic click carries inverse of displayed false");
+            AssertTrue(Field<Forms.ToolStripMenuItem>(tray, "_dailyItem").CheckState == Forms.CheckState.Indeterminate &&
+                Field<Forms.ToolStripMenuItem>(tray, "_smartItem").CheckState == Forms.CheckState.Indeterminate, "Unknown tray policy and daily state are indeterminate");
+        }
+
+        using (var demo = new DemoDeviceClient())
+        {
+            var prefs = new UserPreferences { CloseToTray = false };
+            var window = new MainWindow(demo, prefs, null) { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            int closed = 0;
+            window.Closed += delegate { closed++; };
+            window.Show();
+            window.RestorePage(2);
+            window.WindowState = WindowState.Minimized;
+            AssertTrue(closed == 0 && window.IsLoaded && window.SelectedPage == 2, "Ordinary minimize retains the window and current tab");
+            window.WindowState = WindowState.Normal;
+            prefs.CloseToTray = true;
+            window.WindowState = WindowState.Minimized;
+            AssertTrue(closed == 1, "Hide-to-tray minimize releases the original window");
+            var reopened = new MainWindow(demo, prefs, null);
+            reopened.RestorePage(window.SelectedPage);
+            AssertEqual(2, reopened.SelectedPage, "Reopened window restores previous tab");
+            reopened.Close();
+        }
+    }
+
+    private static void RunConfirmedWriteRefreshTests()
+    {
+        string name = "Mechrevo.Control.Test." + Guid.NewGuid().ToString("N");
+        using (var mock = new MockPipeServer(name))
+        using (var client = new NamedPipeDeviceClient(name))
+        {
+            mock.Start();
+            var token = CancellationToken.None;
+            client.RefreshNowAsync(token).Wait();
+            long revision = client.GetState().Snapshot.Revision;
+            for (int i = 0; i < 2; i++)
+            {
+                mock.FailSnapshot = true;
+                bool ok = i == 0 ? client.SetPerformancePolicyAsync("smart", false, token).Result.Success :
+                    client.SetDailySmoothAsync(true, token).Result.Success;
+                DeviceClientState state = client.GetState();
+                AssertTrue(ok && state.WriteConfirmedSnapshotPending && state.IsSnapshotStale && state.NeedsTrayProbe(true),
+                    "Acknowledged extension write survives failed snapshot and requests a read probe");
+                AssertTrue(!client.SetPerformancePolicyAsync("manual", true, token).Result.Success && mock.ExtensionWrites == i + 1,
+                    "Client rechecks latest connection and policy under the write gate before sending");
+                mock.FailSnapshot = false;
+                client.RefreshNowAsync(token).Wait();
+                state = client.GetState();
+                AssertTrue(!state.WriteConfirmedSnapshotPending && !state.IsSnapshotStale && state.Phase == ConnectionPhase.Connected &&
+                    state.Snapshot.Revision == revision && state.Snapshot.Policy == "smart" && state.Snapshot.SmartOnBattery == false &&
+                    state.Snapshot.DailySmooth == (i == 1) && mock.ExtensionWrites == i + 1, "Same-revision read recovers connection with no write replay");
+            }
         }
     }
 
@@ -608,12 +1108,16 @@ internal static class ClientTests
         private long _statusRev = 1;
         private long _hotkeyRev = 0;
         private string _mode = "balanced";
+        private string _policy = "manual";
+        private bool _batteryPolicy, _dailySmooth;
         private int _writeAttempts;
         private int _hotkeySubscriptionsOpened;
         private int _statusSubscriptionsOpened;
         private int _capabilityRequests;
         private int _snapshotRequests;
         private int _rejectedHotkeys;
+        public volatile bool FailSnapshot;
+        public int ExtensionWrites;
         public volatile bool RejectHotkeySubscription;
         public int RejectedHotkeys { get { return Volatile.Read(ref _rejectedHotkeys); } }
 
@@ -814,6 +1318,8 @@ internal static class ClientTests
                                     charging = new { readable = true, writable = false, values = new string[0], reason = (string)null },
                                     packageW = new { readable = true, writable = false, values = new string[0], reason = (string)null },
                                     cpuMHz = new { readable = true, writable = false, values = new string[0], reason = (string)null },
+                                    policy = new { readable = true, writable = true },
+                                    dailySmooth = new { readable = true, writable = true },
                                     hotkeys = new { readable = true, writable = false, values = new string[0], reason = (string)null }
                                 }
                             }));
@@ -821,7 +1327,8 @@ internal static class ClientTests
                         else if (method == "getSnapshot")
                         {
                             Interlocked.Increment(ref _snapshotRequests);
-                            writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = BuildSnapshotObject() }));
+                            if (FailSnapshot) writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, error = new { code = "Timeout", message = "snapshot unavailable" } }));
+                            else writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = BuildSnapshotObject() }));
                         }
                         else if (method == "setPerformanceMode")
                         {
@@ -853,10 +1360,20 @@ internal static class ClientTests
                         }
                         else if (method == "setPerformancePolicy" || method == "setDailySmooth")
                         {
+                            Interlocked.Increment(ref ExtensionWrites);
                             string err = NextWriteErrorCode; NextWriteErrorCode = null;
                             if (err != null) writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, error = new { code = err, message = err } }));
-                            else if (method == "setPerformancePolicy") writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { policy = req["policy"], smartOnBattery = req["smartOnBattery"], mode = _mode } }));
-                            else writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { dailySmooth = req["enabled"] } }));
+                            else if (method == "setPerformancePolicy")
+                            {
+                                _policy = (string)req["policy"];
+                                _batteryPolicy = (bool)req["smartOnBattery"];
+                                writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { policy = _policy, smartOnBattery = _batteryPolicy, mode = _mode } }));
+                            }
+                            else
+                            {
+                                _dailySmooth = (bool)req["enabled"];
+                                writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, result = new { dailySmooth = _dailySmooth } }));
+                            }
                         }
                         else if (method == "subscribeStatus")
                         {
@@ -935,6 +1452,9 @@ internal static class ClientTests
                 model = "WUJIE Series",
                 mode = _mode,
                 modeError = (string)null,
+                policy = _policy,
+                smartOnBattery = _batteryPolicy,
+                dailySmooth = _dailySmooth,
                 ac = true,
                 batteryPercent = 85,
                 charging = false,

@@ -360,7 +360,7 @@ namespace MechrevoControl.Frontend
             }
         }
 
-        private async Task<ParsedIpcResponse> WriteExtensionAsync(string method, System.Collections.Generic.Dictionary<string, object> args, CancellationToken cancellationToken)
+        private async Task<ParsedIpcResponse> WriteExtensionAsync(string method, System.Collections.Generic.Dictionary<string, object> args, CancellationToken cancellationToken, Func<bool> canSubmit = null)
         {
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
             {
@@ -368,12 +368,34 @@ namespace MechrevoControl.Frontend
                 await _writeGate.WaitAsync(ct).ConfigureAwait(false);
                 try
                 {
+                    if (canSubmit != null && !canSubmit())
+                        return new ParsedIpcResponse { Error = new IpcError { Code = "CapabilityUnavailable", Message = "策略状态或写入能力已变化，请刷新后重试。" } };
                     ParsedIpcResponse response = null; IpcError caught = null;
                     try { response = await SendRequestWithParamsAsync(method, args, WriteTimeoutMs, ct).ConfigureAwait(false); }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { caught = ToIpcError(ex); if (ex is TimeoutException) caught.Code = "Timeout"; }
                     if (caught != null) { await TryQuietRefreshAfterErrorAsync(caught, ct).ConfigureAwait(false); return new ParsedIpcResponse { Error = caught }; }
-                    try { await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false); } catch (OperationCanceledException) { throw; } catch { }
+                    if (response.Error != null)
+                    {
+                        await TryQuietRefreshAfterErrorAsync(response.Error, ct).ConfigureAwait(false);
+                        return response;
+                    }
+                    try { await RefreshCapabilitiesAndSnapshotAsync(ct).ConfigureAwait(false); }
+                    catch (Exception ex)
+                    {
+                        bool confirmed = method == "setDailySmooth"
+                            ? IpcProtocol.ToNullableBool(IpcProtocol.GetValue(response.Result, "dailySmooth")) == (bool)args["enabled"]
+                            : IpcProtocol.ToStringOrNull(IpcProtocol.GetValue(response.Result, "policy")) == (string)args["policy"] &&
+                              IpcProtocol.ToNullableBool(IpcProtocol.GetValue(response.Result, "smartOnBattery")) == (bool)args["smartOnBattery"];
+                        UpdateState(s =>
+                        {
+                            s.WriteConfirmedSnapshotPending = confirmed;
+                            s.IsSnapshotStale = s.Snapshot != null;
+                            s.Phase = ConnectionPhase.Reconnecting;
+                            s.StaleReason = confirmed ? "写入已确认，快照待核对。" : "快照待核对。";
+                            s.LastError = ToIpcError(ex);
+                        });
+                    }
                     return response;
                 }
                 finally { try { _writeGate.Release(); } catch (ObjectDisposedException) { } }
@@ -383,7 +405,14 @@ namespace MechrevoControl.Frontend
         {
             if (policy != "manual" && policy != "smart") return new PolicySwitchResult { ErrorCode = "InvalidRequest", ErrorMessage = "策略无效" };
             var args = new System.Collections.Generic.Dictionary<string, object>(); args["policy"] = policy; args["smartOnBattery"] = smartOnBattery;
-            ParsedIpcResponse response = await WriteExtensionAsync("setPerformancePolicy", args, ct).ConfigureAwait(false);
+            DeviceSnapshot before = GetState().Snapshot;
+            ParsedIpcResponse response = await WriteExtensionAsync("setPerformancePolicy", args, ct, delegate
+            {
+                DeviceClientState latest = GetState();
+                return before != null && latest.PolicyBatteryTarget(smartOnBattery).HasValue &&
+                    latest.Snapshot.InstanceId == before.InstanceId && latest.Snapshot.DeviceGeneration == before.DeviceGeneration &&
+                    latest.Snapshot.Policy == before.Policy && latest.Snapshot.SmartOnBattery == before.SmartOnBattery;
+            }).ConfigureAwait(false);
             if (response.Error != null) return new PolicySwitchResult { ErrorCode = response.Error.Code, ErrorMessage = Formatting.FormatIpcError(response.Error.Code, response.Error.Message), OutcomeUnknown = response.Error.Code == "Timeout" || response.Error.Code == "ServiceOffline" };
             string actual = IpcProtocol.ToStringOrNull(IpcProtocol.GetValue(response.Result, "policy"));
             bool? battery = IpcProtocol.ToNullableBool(IpcProtocol.GetValue(response.Result, "smartOnBattery"));
@@ -837,6 +866,7 @@ namespace MechrevoControl.Frontend
                     _state.Snapshot = snap;
                     _state.Phase = ConnectionPhase.Connected;
                     _state.IsSnapshotStale = false;
+                    _state.WriteConfirmedSnapshotPending = false;
                     _state.StaleReason = null;
                     _state.LastError = null;
                     _state.LastConfirmedAtUtc = DateTime.UtcNow;
@@ -849,7 +879,10 @@ namespace MechrevoControl.Frontend
                         current.DeviceGeneration == snap.DeviceGeneration)
                     {
                         _state.Phase = ConnectionPhase.Connected;
+                        if (!current.TimestampUtc.HasValue || snap.TimestampUtc >= current.TimestampUtc)
+                            _state.Snapshot = snap;
                         _state.IsSnapshotStale = false;
+                        _state.WriteConfirmedSnapshotPending = false;
                         _state.StaleReason = null;
                         _state.LastError = null;
                         _state.LastConfirmedAtUtc = DateTime.UtcNow;
