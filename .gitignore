@@ -1,3 +1,10 @@
 frontend/build/
 backend/MechrevoCheck.exe
 backend/tests/*.exe
+!/dist/
+/dist/*
+!/dist/MechrevoControl-1.0.0.zip
+!/backend/dist/
+!/backend/dist/Mechrevo-1.0.0.zip
+!/frontend/dist/
+!/frontend/dist/MechrevoControl-Frontend-1.0.0.zip

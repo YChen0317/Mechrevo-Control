@@ -1,4 +1,4 @@
-param([switch]$Elevated, [switch]$ShowFailure)
+﻿param([switch]$Elevated, [switch]$ShowFailure)
 
 $ErrorActionPreference = 'Stop'
 trap {
@@ -13,7 +13,7 @@ if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Secur
     $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -Elevated' -f $PSCommandPath
     $arguments += ' -ShowFailure'
     try {
-        $process = Start-Process -FilePath (Join-Path $PSHOME 'powershell.exe') -Verb RunAs -ArgumentList $arguments -Wait -PassThru
+        $process = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe') -Verb RunAs -ArgumentList $arguments -Wait -PassThru
     } catch {
         throw "Could not get administrator access. Approve the Windows prompt or enter administrator credentials. $($_.Exception.Message)"
     }
@@ -26,6 +26,7 @@ if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Secur
 $name = 'MechrevoControl'
 $exe = Join-Path $env:ProgramFiles 'MechrevoControl\MechrevoCheck.exe'
 $source = Join-Path $PSScriptRoot 'MechrevoCheck.exe'
+if ((Test-Path -LiteralPath (Join-Path (Split-Path $exe) 'Uninstall.ps1')) -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl')) { throw 'Use the top-level Setup.cmd for the unified installation.' }
 $config = Get-ItemProperty "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
 if ($config.ImagePath -ne ('"{0}" service' -f $exe)) {
     throw "Unexpected service path. Installed path: $($config.ImagePath)"

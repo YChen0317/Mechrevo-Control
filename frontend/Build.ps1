@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿param([string]$OutputZip)
+$ErrorActionPreference = 'Stop'
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $srcDir = Join-Path $root 'src'
@@ -110,10 +111,10 @@ $guide = @"
 ========================================
 
 1. 实机启动（普通权限，无需管理员）：
-   - 支持 MechrevoControl 服务 0.3.1、0.4.0、0.5.0 和 0.6.0，控件按服务报告的能力开放。
-   - 双击 MechrevoControl.exe 即可运行。
+   - 支持 MechrevoControl 服务 0.3.1、0.4.0、0.5.0、0.6.0 和 1.0.0，控件按服务报告的能力开放。
+   - 统一包请先解压并普通双击 Setup.cmd 安装或升级。可在 Windows「应用和功能」或通过安装目录的 Uninstall.cmd 卸载。独立前端包可直接双击 MechrevoControl.exe。
    - 默认关闭或最小化主窗口后进入托盘待机。热键提示继续工作，打开主窗口即恢复实时状态。用 --minimized 启动会先获取一次确认快照。
-   - 配合 0.6.0 服务，所有状态订阅断开且智能选档关闭后，后台采样间隔为 20 秒。
+   - 配合 1.0.0 服务，所有状态订阅断开且智能选档关闭后，后台采样间隔为 20 秒。
    - 在「会话快捷控制」中可开启按电源切换刷新率。开启时、下次启动及供电变化时自动应用：插电选最高，离电选不低于 60 Hz 的最低值。当前分辨率需支持至少两个符合条件的刷新率。
 
 2. 演示模式（无需本机服务）：
@@ -127,7 +128,7 @@ $guide = @"
 "@
 [System.IO.File]::WriteAllText((Join-Path $buildDir 'README-运行说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($false)))
 
-$zipPath = Join-Path $distDir "MechrevoControl-Frontend-$appVersion.zip"
+$zipPath = if ($OutputZip) { $OutputZip } else { Join-Path $distDir "MechrevoControl-Frontend-$appVersion.zip" }
 if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }

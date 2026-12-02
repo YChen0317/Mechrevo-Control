@@ -6,7 +6,7 @@ namespace MechrevoControl.Frontend
 {
     public sealed class DemoDeviceClient : IDeviceClient
     {
-        private const string DemoServiceVersion = "0.6.0-demo";
+        private const string DemoServiceVersion = AppInfo.Version + "-demo";
         private readonly object _gate = new object();
         private readonly string _instanceId = Guid.NewGuid().ToString();
         private Timer _timer;

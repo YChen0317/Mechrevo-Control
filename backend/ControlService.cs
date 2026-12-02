@@ -20,7 +20,7 @@ internal sealed class ControlService : ServiceBase
     const string Pipe = "Mechrevo.Control.v1";
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static readonly string Instance = Guid.NewGuid().ToString();
-    const string Version = "0.6.0";
+    const string Version = "1.0.0";
     const string VerifiedBios = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05";
     static readonly object DeviceGate = new object();
     static readonly object CimGate = new object();

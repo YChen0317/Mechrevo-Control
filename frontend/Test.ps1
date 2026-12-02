@@ -17,6 +17,7 @@ $coreSources = @(
     (Join-Path $srcDir 'Models.cs'),
     (Join-Path $srcDir 'SessionHardware.cs'),
     (Join-Path $srcDir 'SessionWork.cs'),
+    (Join-Path $srcDir 'SessionEntry.cs'),
     (Join-Path $srcDir 'MainWindow.cs'),
     (Join-Path $srcDir 'TrayManager.cs'),
     (Join-Path $srcDir 'Theme.cs'),
