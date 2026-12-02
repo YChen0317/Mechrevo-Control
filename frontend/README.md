@@ -1,6 +1,6 @@
 # 机械革命控制台 Windows 前端（WPF / IPC v1）
 
-简体中文 Windows 桌面前端，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 0.3.1、0.4.0、0.5.0 和 0.6.0 后端服务。
+简体中文 Windows 桌面前端 `0.8.0`，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 0.3.1、0.4.0、0.5.0 和 0.6.0 后端服务。
 
 ## 技术栈与目录
 
@@ -11,7 +11,8 @@
   - `frontend/src/RevisionTracker.cs`：状态与热键独立修订号、`instanceId`、`deviceGeneration` 与断线跳号校验
   - `frontend/src/Formatting.cs`：简体中文文案、错误解释与 OSD 事件映射
   - `frontend/src/NamedPipeDeviceClient.cs`：实机命名管道客户端（RPC、状态订阅、热键独立订阅、断线旧快照保留与重连刷新）
-  - `frontend/src/SessionHardware.cs`：普通用户会话侧硬件适配器（60/120 Hz 显示刷新率、CoreAudio 扬声器与麦克风控制、屏幕亮度、开机静默自启、诊断报告导出、PnP 摄像头与无线只读状态）
+  - `frontend/src/SessionHardware.cs`：普通用户会话侧硬件适配器（60/120 Hz 显示刷新率、CoreAudio 扬声器与麦克风控制、屏幕亮度、开机静默自启、诊断报告导出、PnP 摄像头、无线控制器与读回确认）
+  - `frontend/src/WindowsRadios.cs`、`WindowsWlan.cs`：WinRT 无线电与 WLAN 连接适配器，使用系统 DLL，无需 SDK 的 `.winmd` 文件
   - `frontend/src/WinKeyLocker.cs`：用户会话 `WH_KEYBOARD_LL` Win 键锁钩子（仅开启时拦截左右 Win 键，关闭或退出自动卸载）
   - `frontend/src/DemoDeviceClient.cs`：独立演示客户端（明确标注「演示数据」）
   - `frontend/src/MainWindow.cs`、`TrayManager.cs`、`OsdWindow.cs`、`Theme.cs`、`App.cs`：简体中文主窗口、托盘与可开关穿透 OSD
@@ -22,7 +23,7 @@
 ### 方式 A：直接运行发布包（推荐）
 
 1. 确保目标机已安装并运行兼容的后端服务。可用服务安装包内的 `MechrevoCheck.exe` 核对。
-2. 解压 `frontend/dist/MechrevoControl-Frontend-0.7.0.zip` 到任意文件夹。
+2. 解压 `frontend/dist/MechrevoControl-Frontend-0.8.0.zip` 到任意文件夹。
 3. **实机模式**：直接双击 **`MechrevoControl.exe`**（普通用户权限即可）。
 4. **演示模式**：直接双击 **`Start-Demo.cmd`**（等价于 `MechrevoControl.exe --demo`，无需本机服务）。
 
@@ -34,7 +35,7 @@
 powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 ```
 
-编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.7.0.zip`。
+编译产物位于 `frontend/build/MechrevoControl.exe`，同时会生成 `frontend/dist/MechrevoControl-Frontend-0.8.0.zip`。
 
 ### 权限说明
 
@@ -47,18 +48,22 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 - **断线与重连**：状态订阅断线时保留最后一次确认的快照并显示黄色「旧快照」横幅，禁用写入；重连后自动重新拉取 `getCapabilities` 与 `getSnapshot` 并恢复最新状态。
 - **未知值与零值**：`null` 显示「不可用」或「未知」，合法 `0` 显示 `0%`、`0.0 W`、`0 MHz`、`未充电`。
 - **托盘待机**：默认关闭或最小化主窗口会释放窗口并暂停状态订阅。托盘保留最近一次功耗读数，并随档位热键更新图标。打开窗口即重新读取能力与快照。`--minimized` 启动时先取得初始快照。0.6.0 服务在没有状态订阅且未启用智能选档时每 20 秒采样一次。
-- **热键与 OSD**：托盘待机期间持续监听热键。实机默认关闭本应用 OSD，可通过托盘菜单开启，在「设备与传感器」选择 1.2、1.8 或 2.5 秒的显示时长。
+- **热键与 OSD**：托盘待机期间持续监听热键。独立运行时，新配置默认开启本应用 OSD，升级会保留已保存的开关。可从托盘或主窗口切换，在「设备与传感器」选择 1.2、1.8 或 2.5 秒的显示时长。
 - **按电源切换刷新率**：在「会话快捷控制」中开启后立即应用，下次启动和电源状态变化时也会检查。插电使用最高刷新率，离电使用不低于 60 Hz 的最低刷新率。当前分辨率至少需要两个符合条件的刷新率。此项默认关闭。
+
+- **托盘快捷操作**：右键打开菜单可切换智能选档、日用流畅、刷新率、麦克风静音和会话 Win 键锁。菜单展开后异步读取刷新率与麦克风状态。新一次打开只接收本次读数。IPC 忙碌期间仍可使用本地控件。写策略或日用流畅成功后若快照读取失败，托盘显示「写入已确认，快照待核对」，下次打开菜单时合并发起只读探测。断线时也可通过打开菜单恢复。
+- **Wi-Fi 与蓝牙**：会话卡片分别显示无线电状态、Wi-Fi 连接和 SSID。打开窗口只枚举无线电和读取状态。首次点击唯一且可切换的设备时向 Windows 请求授权，允许后在本次会话复用，拒绝后可点「设置」或再次点击重试。单次写入会核对实际状态。若等待超时，同一无线电须等原生操作结束并完成核对后才能再次写入。SSID 优先通过连接配置的 `GetConnectedSsid` 读取。手动点击「刷新会话状态」时，如果仍缺少 SSID，应用才会查询可能需要位置权限的 WLAN 连接详情。诊断报告包含单行转义后的网络名称。
+- **应用设置**：在「能力与诊断」可切换登录时静默启动、关闭或最小化时隐藏到托盘，以及 CPU 频率显示。取消隐藏到托盘后，关闭主窗口会退出，最小化会保留任务栏入口。隐藏到托盘时会释放主窗口、暂停实时状态订阅，并记住窗口位置、大小和当前标签页。使用任务栏最小化时保留原窗口。
 
 ## 自动化测试
 
-- 模拟验证（协议、格式、RevisionTracker、演示客户端、本地模拟命名管道全流程）：
+- 模拟验证（协议、格式、用户配置、无线电串行与取消、演示客户端及本地模拟命名管道）。无线写入测试使用注入的模拟端点，自动化测试只对本机设备执行读取：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1
 ```
 
-- 实机客户端联调回归（需本机运行 `0.3.1` 服务，普通权限即可）：
+- 实机客户端联调回归（会请求切换性能档位并恢复。需运行兼容服务，普通权限即可）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
@@ -66,4 +71,4 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- `frontend/dist/MechrevoControl-Frontend-0.7.0.zip` SHA-256：`3ED227C5ED621B15B0AFFB12B4A37A6A9646AE2D5C38CC2FCA34A5E78FB07462`
+- `frontend/dist/MechrevoControl-Frontend-0.8.0.zip` SHA-256：`C4F1CD62AC77DB8027BC0E8A8E205025EB69E25A910F1E6C18B82C3B619602DB`

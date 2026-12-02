@@ -65,13 +65,22 @@ $csc = Join-Path $framework 'csc.exe'
 
 $sources = Get-ChildItem -Path $srcDir -Filter '*.cs' | Sort-Object Name | Select-Object -ExpandProperty FullName
 $outExe = Join-Path $buildDir 'MechrevoControl.exe'
-$manifest = Join-Path $root 'app.manifest'
+$modelSource = Get-Content -LiteralPath (Join-Path $srcDir 'Models.cs') -Raw -Encoding UTF8
+if ($modelSource -notmatch 'public const string Version\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"') {
+    throw 'AppInfo.Version is missing or invalid'
+}
+$appVersion = $Matches[1]
+$manifest = Join-Path $buildDir 'app.manifest'
+[xml]$manifestXml = Get-Content -LiteralPath (Join-Path $root 'app.manifest') -Raw -Encoding UTF8
+$manifestXml.assembly.assemblyIdentity.SetAttribute('version', "$appVersion.0")
+$manifestXml.Save($manifest)
 
 $cscArgs = @(
     '/nologo',
     '/target:winexe',
     '/platform:x64',
     '/optimize+',
+    '/langversion:5',
     '/utf8output',
     '/warnaserror+',
     '/codepage:65001',
@@ -97,7 +106,7 @@ if ($LASTEXITCODE -ne 0) {
 Copy-Item -Force (Join-Path $root 'Start-Demo.cmd') (Join-Path $buildDir 'Start-Demo.cmd')
 
 $guide = @"
-机械革命控制台 Windows 前端 0.7.0 (IPC v1)
+机械革命控制台 Windows 前端 $appVersion (IPC v1)
 ========================================
 
 1. 实机启动（普通权限，无需管理员）：
@@ -112,12 +121,13 @@ $guide = @"
    - 界面会显著标注「演示数据」，可测试正常态、双烤参考功耗、读回失败、只读受限、断线/重连、不可用读数、零值读数和热键 OSD。
 
 3. OSD 验证说明：
-   - 实机模式默认关闭本应用 OSD 提示；需要测试触摸板、键盘背光等本应用 OSD 时，在主窗口或托盘菜单打开「启用本应用 OSD 提示」。
-   - 可在「设备与传感器」选择 1.2、1.8 或 2.5 秒的显示时长。如需避免重复弹窗，可在原厂控制中心关闭原厂 OSD。
+   - 新配置默认开启热键和会话操作 OSD，可通过托盘或主窗口调整。升级会保留原有设置。
+   - 在「设备与传感器」可选择 1.2、1.8 或 2.5 秒的显示时长。
+   - 在「会话快捷控制」查看 Wi-Fi、SSID 和蓝牙状态。系统允许时可切换无线电，操作结果以读回为准。写入受限时可打开对应的 Windows 设置页。
 "@
 [System.IO.File]::WriteAllText((Join-Path $buildDir 'README-运行说明.txt'), $guide, (New-Object System.Text.UTF8Encoding($false)))
 
-$zipPath = Join-Path $distDir 'MechrevoControl-Frontend-0.7.0.zip'
+$zipPath = Join-Path $distDir "MechrevoControl-Frontend-$appVersion.zip"
 if (Test-Path $zipPath) {
     Remove-Item -Force $zipPath
 }
