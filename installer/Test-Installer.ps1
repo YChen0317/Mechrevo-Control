@@ -55,7 +55,7 @@ $mock = @{
     Transaction = { param($action) & $action }
     Store=(Join-Path $sandbox 'store')
     LoadNative={ param($dir) Assert-TestTarget $dir }
-    PinStore={ param($path) Assert-TestTarget $path; [IO.MemoryStream]::new() }
+    PinStore={ param($path) Assert-TestTarget $path; [IO.File]::Open("$path\installer.lock",'OpenOrCreate','ReadWrite','None') }
     OpenFile={ param($path,$readable,$mode) Assert-TestTarget $path; [IO.File]::Open($path,$mode,'ReadWrite','None') }
     CheckBoundary={ param($dir) Assert-TestTarget $dir }
     RunUninstaller={ param($tx) if (![IO.File]::Exists("$($tx.runnerDir)\Uninstall.ps1")) { throw 'Missing protected runner' }; Complete-Uninstall $tx $mock }
@@ -279,10 +279,6 @@ try {
     $state.Fault='start'
     Expect-Failure { Install-Machine $sourceDir $nested $mock } 'Injected start' 'Nested custom installation rollback'
     Check (!(Test-Path "$sandbox\protected-parent")) 'Rollback reclaims only the empty parents created by this install'
-    $mockLock=Open-InstallerLock $mock
-    try { Expect-Failure { Open-InstallerLock $mock } '.+' 'Store file lock excludes a second writer' }
-    finally { $mockLock.Dispose() }
-    Check ([IO.File]::Exists("$($mock.Store)\installer.lock")) 'Machine lock resides in protected store'
     $state.Retries=0
     $result=Invoke-FileRetry {
         $state.Retries++
@@ -334,9 +330,17 @@ try {
     & "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /target:library /langversion:5 /warnaserror+ /utf8output /codepage:65001 /r:System.Web.Extensions.dll "/out:$sandbox\NativeTests.dll" "$PSScriptRoot\InstallerNative.cs" "$PSScriptRoot\Test-Transport.cs" "$PSScriptRoot\ReleaseFiles.cs"
     if ($LASTEXITCODE) { throw 'Native test compilation failed' }
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$sandbox\NativeTests.dll"))
-    foreach ($case in 'snapshot','restore','wrongId','timeout') {
+    foreach ($case in 'snapshot','restore','wrongId','timeout','delayed','transient','absent','disconnect') {
         [InstallerTransportTests]::Probe($case)
         Check $true "Private IPC pipe $case"
+    }
+    foreach ($case in 'busyThenReady','writeBusy','accessDenied','busyTimeout') {
+        [InstallerTransportTests]::ErrorResponse($case)
+        Check $true "Private IPC pipe $case"
+    }
+    foreach ($counts in @(@(0,0),@(1,0),@(1,1))) {
+        [InstallerTransportTests]::ExpiredBudget($counts[0],$counts[1])
+        Check $true "Expired IPC budget stops before further I/O after $($counts[0]) writes and $($counts[1]) reads"
     }
     Check ([Mechrevo.Installer.Paths]::Resolve("$sandbox\future") -eq "$sandbox\future") 'Canonicalize a non-existent target from its existing ancestor'
     Expect-Failure { Assert-TargetBoundary 'D:\Alias\App' { "$env:SystemRoot\App" } } '物理路径' 'Reject an alias to a protected subtree'
@@ -352,6 +356,38 @@ try {
     [ReleaseFiles]::Publish($from,$to)
     Check (@($to | Where-Object { [IO.File]::ReadAllText($_) -eq 'new' }).Count -eq 3) 'A successful transaction publishes the complete set'
     if ($PackageRoot) {
+        # Exercise both packaged entry points with a pinned fixture core. Any
+        # attempt to advance to machine or power operations fails the test.
+        & {
+            $fixture=Join-Path $sandbox 'unattended'
+            [void][IO.Directory]::CreateDirectory($fixture)
+            Copy-Item -LiteralPath "$PackageRoot\InstallerNative.dll" -Destination $fixture
+            $denied='静默模式（-Unattended）请在 64 位管理员终端中运行，避免等待 UAC 弹窗。'
+            Expect-Failure { Assert-UnattendedPrivilege $true $false } ([regex]::Escape($denied)) 'Unattended rejects a 32-bit administrator'
+            Assert-UnattendedPrivilege $true $true
+            Check $true 'Unattended accepts a 64-bit administrator'
+            $fakeCore=Join-Path $fixture 'InstallerCore.ps1'
+            $coreText='function Assert-UnattendedPrivilege {' + (Get-Command Assert-UnattendedPrivilege).Definition + '}' +@'
+
+function Test-Administrator { $false }
+function Get-DefaultInstallDir { throw 'Reached path selection' }
+function Restore-DailySmooth { throw 'Reached power restoration' }
+function New-WindowsOperations { throw 'Reached Windows operations' }
+'@
+            [IO.File]::WriteAllText($fakeCore,$coreText,[Text.UTF8Encoding]::new($true))
+            $originalPin=(Get-FileHash "$PackageRoot\InstallerCore.ps1").Hash
+            $fixturePin=(Get-FileHash $fakeCore).Hash
+            foreach ($entry in 'Setup','Uninstall') {
+                $entryText=[IO.File]::ReadAllText("$PackageRoot\$entry.ps1").Replace($originalPin,$fixturePin)
+                [IO.File]::WriteAllText("$fixture\$entry.ps1",$entryText,[Text.UTF8Encoding]::new($true))
+                $stderr=[Console]::Error; $printed=[IO.StringWriter]::new()
+                try {
+                    [Console]::SetError($printed)
+                    & "$fixture\$entry.ps1" -Unattended
+                    Check ($LASTEXITCODE -eq 1 -and $printed.ToString().Trim() -ceq $denied) "$entry unattended exits before elevation, restore or machine operations"
+                } finally { [Console]::SetError($stderr); $printed.Dispose() }
+            }
+        }
         $hashes = Import-PowerShellDataFile -LiteralPath "$PackageRoot\PayloadManifest.psd1"
         $setupText = [IO.File]::ReadAllText("$PackageRoot\Setup.ps1")
         $coreHash=(Get-FileHash -LiteralPath "$PackageRoot\InstallerCore.ps1").Hash
@@ -380,24 +416,39 @@ function Install-Machine($from,$dir,$Ops) {
             . ([scriptblock]::Create($pinFunction.Extent.Text))
             $assignment=$ast.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ops.Elevate'},$true)
             $elevate=& ([scriptblock]::Create($assignment.Right.Extent.Text))
-            $capture=@{}
+            $capture=@{prompt=$false}
+            $Unattended=$true
             function Start-Process($FilePath,$ArgumentList,$WorkingDirectory,$Verb,[switch]$Wait,[switch]$PassThru) {
-                $capture.args=$ArgumentList
-                if ($Verb -ne 'RunAs') { throw 'Missing elevation verb' }
-                return @{ExitCode=0}
+                if ($Verb -ne 'RunAs' -or $ArgumentList -notmatch '^-NonInteractive ') { throw 'Invalid unattended launcher' }
+                $p=[Diagnostics.ProcessStartInfo]::new($FilePath,$ArgumentList)
+                $p.UseShellExecute=$false; $p.CreateNoWindow=$true; $p.RedirectStandardOutput=$true; $p.RedirectStandardError=$true
+                $child=[Diagnostics.Process]::Start($p)
+                try {
+                    if (!$child.WaitForExit(10000)) { $child.Kill(); throw 'Fixture blocked' }
+                    $capture.output=$child.StandardOutput.ReadToEnd()
+                    return @{ExitCode=$child.ExitCode}
+                } finally { $child.Dispose() }
             }
             & $elevate "$fixture\Setup.ps1" $fixture
-            if ($capture.args -notmatch '-EncodedCommand ([A-Za-z0-9+/=]+)$') { throw 'Missing captured bootstrap' }
-            $encoded=$Matches[1]
-            $exe=Get-WindowsPowerShell
-            $result=& $exe -NoProfile -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $encoded
-            Check ($LASTEXITCODE -eq 0 -and $result -contains 'verified-fixture') 'Real UAC bootstrap preserves quoted path and pinned arguments in an unelevated fixture'
+            Check ($capture.output.Trim() -eq 'verified-fixture') 'Real UAC bootstrap preserves quoted path and pinned arguments in an unelevated fixture'
             [IO.File]::AppendAllText($fakeCore,' ')
-            $p=[Diagnostics.ProcessStartInfo]::new($exe,"-NoProfile -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $encoded")
-            $p.UseShellExecute=$false; $p.CreateNoWindow=$true; $p.RedirectStandardError=$true
-            $child=[Diagnostics.Process]::Start($p)
-            try { $message=$child.StandardError.ReadToEnd(); $child.WaitForExit(); Check ($child.ExitCode -eq 1 -and $message.Contains('SHA-256')) 'Captured UAC bootstrap rejects core replacement before executing fixture' }
-            finally { $child.Dispose() }
+            Expect-Failure { & $elevate "$fixture\Setup.ps1" $fixture } '管理员阶段失败（1）：安装器核心 SHA-256 不匹配，请核对发布包。' 'Setup parent receives exact pin failure even before loading core'
+            $uninstallAst=[Management.Automation.Language.Parser]::ParseFile("$PackageRoot\Uninstall.ps1",[ref]$null,[ref]$null)
+            $assignment=$uninstallAst.Find({param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$ops.Elevate'},$true)
+            $uninstall=& ([scriptblock]::Create($assignment.Right.Extent.Text))
+            [IO.File]::WriteAllText("$fixture\Uninstall.ps1",@'
+param([switch]$Unattended,[switch]$ElevatedStage,$InstallDir)
+if (!$Unattended -or !$ElevatedStage -or $InstallDir -ne $PSScriptRoot) { throw 'Invalid uninstall arguments' }
+throw '卸载回传：目录正被占用。'
+'@,[Text.UTF8Encoding]::new($true))
+            Expect-Failure { & $uninstall "$fixture\Uninstall.ps1" $fixture } '管理员阶段失败（1）：卸载回传：目录正被占用。' 'Uninstall parent receives exact child failure without prompting'
+            function Read-Host { $capture.prompt=$true }
+            $stderr=[Console]::Error; $printed=[IO.StringWriter]::new()
+            try {
+                [Console]::SetError($printed)
+                Write-ElevationFailure '测试回传通道不可用' ('Local\missing-'+[guid]::NewGuid()) $true
+            } finally { [Console]::SetError($stderr); $printed.Dispose() }
+            Check (!$capture.prompt -and $printed.ToString().Contains('测试回传通道不可用')) 'Unattended failure prints the reason without prompting when its channel is unavailable'
         }
         Check ($hashes.Count -eq $PayloadFiles.Count -and !@($PayloadFiles | Where-Object { $hashes[$_] -ne (Get-FileHash -LiteralPath (Join-Path $PackageRoot $_)).Hash }).Count) 'Every installed payload matches its archived manifest'
         Check (@(Get-ChildItem "$PackageRoot\backend-tools" -File).Count -eq 7 -and !(Test-Path "$PackageRoot\backend-tools\Update.ps1")) 'Unified archive contains exactly the seven permitted backend tools'
@@ -413,6 +464,186 @@ function Install-Machine($from,$dir,$Ops) {
     } finally { $lease.Dispose() }
     [IO.Directory]::Move($leaseDir,"$leaseDir.other")
     Check ([IO.Directory]::Exists("$leaseDir.other")) 'Store lease released after transaction'
+    & {
+        $dataRoot=Join-Path $sandbox 'ProgramData'
+        $outside=[Security.AccessControl.DirectorySecurity]::new()
+        $isElevated=Test-Administrator
+        $userSid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        # Only an elevated token can assign BA as owner. In an ordinary build,
+        # use the fixture owner's SID in the administrator role on this NTFS tree.
+        if (!$isElevated) { $InstallerAdmins=$userSid }
+        $protected="O:${InstallerAdmins}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;$InstallerAdmins)(A;OICI;0x1200a9;;;BU)"
+        $lockSddl="O:${InstallerAdmins}D:P(A;;FA;;;SY)(A;;FA;;;$InstallerAdmins)"
+        # Change where the original relative path resolves after opening the
+        # directory. Both inventories and the lock must still use the first handle.
+        [void][IO.Directory]::CreateDirectory("$sandbox\anchor")
+        [void][IO.Directory]::CreateDirectory("$profileDir\anchor")
+        [IO.File]::WriteAllText("$profileDir\anchor\other.txt",'other directory')
+        $savedCwd=[Environment]::CurrentDirectory
+        try {
+            [Environment]::CurrentDirectory=$sandbox
+            $anchor=[Mechrevo.Installer.StoreLease]::new('anchor')
+            try {
+                [Environment]::CurrentDirectory=$profileDir
+                Check (@($anchor.EntryNames()).Count -eq 0) 'Initial inventory uses the pinned empty directory'
+                $anchor.AcquireInstallerLock($lockSddl,$false)
+                Check ((@($anchor.EntryNames()) -join ',') -ceq 'installer.lock' -and
+                    [IO.File]::Exists("$sandbox\anchor\installer.lock") -and ![IO.File]::Exists("$profileDir\anchor\installer.lock")) 'Lock creation and repeated inventory stay relative to the pinned handle'
+            } finally { $anchor.Dispose() }
+        } finally { [Environment]::CurrentDirectory=$savedCwd }
+        $outside.SetSecurityDescriptorSddlForm($protected)
+        $parentAcl=[Security.AccessControl.DirectorySecurity]::new()
+        $parentAcl.SetSecurityDescriptorSddlForm($protected+'(A;OICI;0x116;;;BU)')
+        [IO.DirectoryInfo]::new($dataRoot).Create($parentAcl)
+        $programs=Join-Path $sandbox 'Program Files'
+        [IO.DirectoryInfo]::new($programs).Create($outside)
+        $readFixtureAcl={
+            param($p)
+            if ($p -eq $dataRoot -or $p.StartsWith("$dataRoot\",[StringComparison]::OrdinalIgnoreCase) -or
+                $p -eq $programs -or $p.StartsWith("$programs\",[StringComparison]::OrdinalIgnoreCase)) {
+                return Get-Acl -LiteralPath $p
+            }
+            return $outside
+        }
+        $app=Join-Path $programs 'MechrevoControl'
+        [IO.DirectoryInfo]::new($app).Create($outside)
+        $exe=Join-Path $app 'MechrevoCheck.exe'
+        $fileAcl=[Security.AccessControl.FileSecurity]::new()
+        $fileAcl.SetSecurityDescriptorSddlForm($protected.Replace(';OICI;',';;'))
+        [IO.FileStream]::new($exe,'CreateNew',[Security.AccessControl.FileSystemRights]::Write,'None',4096,'None',$fileAcl).Dispose()
+        Assert-ProtectedLocation $app $readFixtureAcl
+        Assert-ProtectedLocation $exe $readFixtureAcl
+        Check $true 'Protected Program Files installation and service executable pass with real NTFS ACLs'
+        $fixtureOps=$mock.Clone()
+        $fixtureOps.PinStore=(New-WindowsOperations).PinStore
+        $fixtureOps.RunUninstaller={ param($tx) Complete-Uninstall $tx $fixtureOps }
+        $fixtureOps.CheckPermissions={
+            param($p,[bool]$ancestorsOnly)
+            Assert-TestTarget $p
+            if ($p.StartsWith("$dataRoot\")) { Assert-ProtectedLocation $p $readFixtureAcl -AncestorsOnly:$ancestorsOnly }
+        }
+        Expect-Failure { Assert-ProtectedLocation $dataRoot $readFixtureAcl } '普通用户修改' 'ProgramData itself rejects Users write'
+        Expect-Failure { Assert-ProtectedLocation "$dataRoot\NonExistentNewTarget" $readFixtureAcl } '普通用户修改' 'Missing direct child rejects writable ProgramData'
+        foreach ($right in 'SD','0x40','WD','WO','GA') {
+            $danger=Join-Path $dataRoot "ancestor-$right"
+            $dangerAcl=[Security.AccessControl.DirectorySecurity]::new()
+            $dangerAcl.SetSecurityDescriptorSddlForm($protected+"(A;;$right;;;BU)")
+            [IO.DirectoryInfo]::new($danger).Create($dangerAcl)
+            [IO.DirectoryInfo]::new("$danger\safe-child").Create($outside)
+            Expect-Failure { Assert-ProtectedLocation "$danger\safe-child" $readFixtureAcl } '普通用户修改' "Ancestor tamper right $right still refused"
+        }
+        foreach ($case in 'empty','backup','interrupted','locked','writable','unexpected','directory','junction','hardlink','owner') {
+            $store=Join-Path $dataRoot $case
+            $fixtureOps.Store=$store
+            [void][IO.Directory]::CreateDirectory($store)
+            $backupPath=Join-Path $store 'daily-smooth-backup.json'
+            if ($case -in 'backup','interrupted','locked') {
+                # The service backup is trusted but may still need its ACL normalized.
+                $safeBackup=[Security.AccessControl.FileSecurity]::new()
+                $safeBackup.SetSecurityDescriptorSddlForm("O:${InstallerAdmins}D:P(A;;FA;;;$InstallerAdmins)(A;;FA;;;SY)")
+                [IO.FileStream]::new($backupPath,'CreateNew',[Security.AccessControl.FileSystemRights]::Write,'None',4096,'None',$safeBackup).Dispose()
+                [IO.File]::WriteAllText($backupPath,'old power settings')
+            }
+            if ($case -in 'writable','hardlink','owner') { [IO.File]::WriteAllText($backupPath,'untrusted contents') }
+            if ($isElevated) {
+                foreach ($item in @($store,$backupPath)) {
+                    if (!(Test-Path -LiteralPath $item)) { continue }
+                    $a=Get-Acl -LiteralPath $item
+                    $a.SetOwner([Security.Principal.SecurityIdentifier]::new($InstallerAdmins))
+                    Set-Acl -LiteralPath $item -AclObject $a
+                }
+            }
+            $beforeAcl=(Get-Acl -LiteralPath $store).Sddl
+            Expect-Failure { Assert-ProtectedLocation $store $readFixtureAcl } '普通用户修改' "Legacy $case store inherited Users write"
+            if ($case -eq 'writable') {
+                $beforeBackup=(Get-Acl -LiteralPath $backupPath).Sddl
+                Expect-Failure { Invoke-MachineTransaction -Ops $fixtureOps { throw 'Reached transaction' } } '普通用户修改.*daily-smooth-backup\.json' 'Reject a trusted-owner backup granting inherited Users WriteData'
+                Check ((Get-Acl -LiteralPath $store).Sddl -ceq $beforeAcl -and (Get-Acl -LiteralPath $backupPath).Sddl -ceq $beforeBackup -and
+                    ![IO.File]::Exists("$store\installer.lock")) 'Writable backup rejected before sealing the store, file or lock'
+                continue
+            }
+            if ($case -eq 'unexpected') { [IO.File]::WriteAllText("$store\tx.json",'foreign') }
+            if ($case -eq 'directory') { [void][IO.Directory]::CreateDirectory($backupPath) }
+            if ($case -eq 'hardlink') { [void](New-Item -ItemType HardLink -Path "$sandbox\linked-backup" -Target $backupPath) }
+            if ($case -eq 'junction') {
+                [void](New-Item -ItemType Junction -Path $backupPath -Target $profileDir)
+                try {
+                    Expect-Failure { Invoke-MachineTransaction -Ops $fixtureOps { throw 'Reached transaction' } } '重解析点' 'Reject a backup name pointing to a junction'
+                } finally { [IO.Directory]::Delete($backupPath) }
+                continue
+            }
+            if ($case -in 'unexpected','directory','hardlink') {
+                Expect-Failure { Invoke-MachineTransaction -Ops $fixtureOps { throw 'Reached transaction' } } '非预期|类型不符|硬链接' "Reject $case before hardening"
+                Check ((Get-Acl -LiteralPath $store).Sddl -ceq $beforeAcl) "Rejected $case leaves store ACL intact"
+                continue
+            }
+            if ($case -eq 'owner') {
+                & {
+                    if ($isElevated) {
+                        $a=Get-Acl -LiteralPath $backupPath
+                        $a.SetOwner([Security.Principal.SecurityIdentifier]::new($userSid))
+                        Set-Acl -LiteralPath $backupPath -AclObject $a
+                    } else {
+                        # The token can create only one owner. Give the directory a BA
+                        # descriptor in this negative fixture; check the file's real,
+                        # untrusted owner through the normal pinned-handle reader.
+                        $InstallerAdmins='S-1-5-32-544'
+                        $originalReader=${function:Get-LeaseAcl}
+                        function Get-LeaseAcl($Lease,[switch]$Directory) {
+                            if (!$Directory) { return & $originalReader $Lease }
+                            $a=[Security.AccessControl.DirectorySecurity]::new()
+                            $a.SetSecurityDescriptorSddlForm('O:BAD:AI(A;OICIID;0x116;;;BU)(A;OICIID;FA;;;BA)')
+                            return $a
+                        }
+                    }
+                    Expect-Failure { (Open-InstallerStore $store).Dispose() } '拥有.*daily-smooth-backup' 'Reject a backup owned by an untrusted user'
+                }
+                Check ((Get-Acl -LiteralPath $store).Sddl -ceq $beforeAcl) 'Foreign backup owner rejected before ACL mutation'
+                continue
+            }
+            if ($case -in 'interrupted','locked') {
+                $lease=[Mechrevo.Installer.StoreLease]::new($store)
+                try {
+                    $fileLease=$lease.OpenBackup()
+                    try { $fileLease.Protect($protected.Replace(';OICI;',';;')) } finally { $fileLease.Dispose() }
+                    $writer=$lease.LockForMigration($InstallerAdmins)
+                    try { $writer.Protect($protected.Replace(';OICI;',';;')) } finally { $writer.Dispose() }
+                    if ($case -eq 'locked') { $lease.AcquireInstallerLock($lockSddl,$false) }
+                } finally { $lease.Dispose() }
+            }
+            [void][IO.Directory]::CreateDirectory($target)
+            [IO.File]::WriteAllText("$target\MechrevoCheck.exe",'0.6.0')
+            $state.Cmd=$validCommand; $state.Running=$true
+            $creates=$state.Creates
+            Invoke-MachineTransaction -Ops $fixtureOps {
+                if ($case -eq 'empty') {
+                    $lockPath=Join-Path $store 'installer.lock'
+                    Check ([IO.File]::Exists($lockPath) -and (Test-StoreProtection (Get-Acl -LiteralPath $lockPath) $lockSddl)) 'Empty legacy store has an explicitly protected lock before transaction work'
+                    Expect-Failure { [IO.File]::OpenRead($lockPath).Dispose() } '.+' 'Machine transaction retains the exclusive lock'
+                }
+                Install-Machine $sourceDir $target $fixtureOps
+            }
+            Check ($state.Running -and $state.Creates -eq $creates -and $state.Arp.DisplayVersion -eq '1.0.0') "Upgrade 0.6.0 with $case legacy store in place"
+            $acl=Get-Acl -LiteralPath $store
+            Check (Test-StoreProtection $acl $protected) "Hardened $case store owner and exact protected DACL"
+            Assert-ProtectedLocation "$store\stage-test" $readFixtureAcl
+            Assert-ProtectedLocation "$store\installer.lock" $readFixtureAcl
+            Check $true 'Protected children pass below a ProgramData ancestor granting Users 0x116'
+            if ($case -in 'backup','interrupted','locked') {
+                Assert-ProtectedLocation $backupPath $readFixtureAcl
+                Check ((Test-StoreProtection (Get-Acl -LiteralPath $backupPath) $protected.Replace(';OICI;',';;')) -and [IO.File]::ReadAllText($backupPath) -ceq 'old power settings') 'Backup is independently protected with original contents'
+            }
+            Invoke-MachineTransaction -Ops $fixtureOps { Uninstall-Machine $target $fixtureOps }
+        }
+        $foreign=Join-Path $dataRoot 'foreign-owner'
+        $foreignAcl=[Security.AccessControl.DirectorySecurity]::new()
+        $foreignAcl.SetSecurityDescriptorSddlForm("O:${userSid}D:P(A;;FA;;;$userSid)")
+        [IO.DirectoryInfo]::new($foreign).Create($foreignAcl)
+        & {
+            $InstallerAdmins='S-1-5-32-544'
+            Expect-Failure { Open-InstallerStore $foreign } '拥有' 'Reject real NTFS store with untrusted owner'
+        }
+    }
     $generic = [Security.AccessControl.FileSecurity]::new()
     foreach ($ace in 'GW','GA','WD') {
         $generic.SetSecurityDescriptorSddlForm("O:BAD:P(A;;FA;;;BA)(A;;$ace;;;BU)")

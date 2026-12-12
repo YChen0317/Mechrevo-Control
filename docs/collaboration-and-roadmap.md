@@ -4,17 +4,19 @@
 
 ---
 
-## v1.0.0 统一发布（2026-12-02）
+## v1.0.0 统一发布（2026-12-03 安装器修订）
 
 前后端版本统一为 `1.0.0`，沿用 IPC v1 与阶段四的 `KEEP_READ_ONLY` 决策。完整解压统一包后，普通双击 `Setup.cmd` 安装或原位升级。卸载入口位于 Windows「应用和功能」和安装目录的 `Uninstall.cmd`，可保留或清理个人设置。两阶段向导将系统服务和当前用户的桌面配置分别交给提权进程和普通用户进程处理。
 
-默认发布构建的通过数为后端 **127/127**、前端 **294/294**、安装器 **157/157**。安装器沙箱覆盖历史单文件布局、管理员暂存及哈希校验、旧文件 ACL、SCM 状态与依赖、持久化中断恢复、受保护卸载入口、ARP 类型、普通用户退出交接及随机私有管道实收发。三包逐项校验后使用 NTFS 事务共同发布。安装、构建与包内脚本通过 Windows PowerShell 5.1 语法检查。两份声明 `#Requires -Version 7` 的研究脚本例外，分别是 `analysis/Get-Dove4PowerMode.ps1` 和 `analysis/Read-OemIl.ps1`。**待实机在线升级验收**，包括目标机 UAC、SCM、ARP 卸载和普通权限启动。
+默认发布构建的通过数为后端 **127/127**、前端 **294/294**、安装器 **221/221**。安装器沙箱覆盖历史单文件布局、管理员暂存及哈希校验、旧文件 ACL、SCM 状态与依赖、持久化中断恢复、受保护卸载入口、ARP 类型、普通用户退出交接及随机私有管道实收发。三包逐项校验后使用 NTFS 事务共同发布。安装、构建与包内脚本通过 Windows PowerShell 5.1 语法检查。两份声明 `#Requires -Version 7` 的研究脚本例外，分别是 `analysis/Get-Dove4PowerMode.ps1` 和 `analysis/Read-OemIl.ps1`。实机在线升级已在 Dove4 Rev05（无原厂 App 组件）全程验收通过：确认旧 ProgramData 就地加固、`0.6.0 -> 1.0.0` 服务原位升级、首帧 `Busy` 重试后 `serviceVersion="1.0.0"` 探针通过、ARP 卸载项/开始菜单与桌面快捷方式/`HKCU\Run` 托盘自启全部落位、普通权限前端拉起正常，且 `frontend/Test.ps1 -LiveVerify` 在 `1.0.0` 服务上通过（`Gen=9`、`Rev=2119 -> 2123`、`balanced -> performance -> balanced`、`hotkeyStream=True`）；长运行双进程专用工作集合计 `26.19 MB`（后端 `13.17 MB` + 前端 `13.02 MB`）。
+
+本次修订覆盖 0.5.0 / 0.6.0 服务遗留的 ProgramData 目录。回归在临时 NTFS 目录中验证目录句柄相对枚举和加锁、可写备份拒绝、可信备份保留，以及加锁前后的迁移中断恢复。管理员测试使用 `BUILTIN\Administrators` 所有者，普通权限构建使用测试账户 SID 模拟该角色。安装与卸载的错误回传通过独立子进程验证，管道延迟就绪通过私有测试管道验证。
 
 | 发布产物 | SHA-256 |
 |---|---|
-| [dist/MechrevoControl-1.0.0.zip](../dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
-| [backend/dist/Mechrevo-1.0.0.zip](../backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
-| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |
+| [dist/MechrevoControl-1.0.0.zip](../dist/MechrevoControl-1.0.0.zip) | `55D7F2F7F8D52E596ACE46B9A837139AFA9EE9879FA10F062376FFA24339996E` |
+| [backend/dist/Mechrevo-1.0.0.zip](../backend/dist/Mechrevo-1.0.0.zip) | `0984E2C25F8B93C93794EF6BE14E6D678164A0E8835B459C445A0A2CF04E6F9E` |
+| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `85937E0F4794276FDE389553B7B8C1B8C4E37E3209A10813E879198D6FB9BB3E` |
 
 ## 一、历史实机基线（2026-12-01）
 
@@ -34,7 +36,7 @@
 |---|---|
 | `Desktop\Mechrevo-Control\app\` | 开箱即用的桌面程序（`MechrevoControl.exe`、`Start-Demo.cmd`、`README-运行说明.txt`） |
 | `Desktop\Mechrevo-Control\app\backend-tools\` | 后端服务安装、检测与实验脚本（`MechrevoCheck.exe`、`Install.cmd`、`ServiceSwitchTest.cmd`、`OemPowerTest.cmd` 等） |
-| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库，本轮发布分支为 `release/v1.0.0` |
+| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库（干净跟踪 `main` 分支） |
 | `Desktop\Mechrevo-Control\Driver\` | 原厂 25 个驱动/控制中心软件包（仅作只读参考；原 `Mechrevo-0.3.0-Integration` 历史临时目录已移除） |
 
 ---

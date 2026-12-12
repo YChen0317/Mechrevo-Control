@@ -77,14 +77,14 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1 -LiveVerify
 
 ## 产物校验
 
-- [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](dist/MechrevoControl-Frontend-1.0.0.zip) SHA-256 `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3`。本版前端自动化测试 **294/294** 通过。**v1.0.0 待实机在线升级验收**。
+- [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](dist/MechrevoControl-Frontend-1.0.0.zip) SHA-256 `85937E0F4794276FDE389553B7B8C1B8C4E37E3209A10813E879198D6FB9BB3E`。本版前端自动化测试 **294/294** 通过。v1.0.0 实机在线升级已通过管理员阶段，普通用户阶段的快照探针待实机复验。
 
 ## 本次统一发布校验
 
-后端 **127/127**、前端 **294/294**、安装器 **157/157** 项通过。
+后端 **127/127**、前端 **294/294**、安装器 **221/221** 项通过。
 
 | 发布包 | SHA-256 |
 |---|---|
-| [统一包](../dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
-| [独立后端包](../backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
-| [独立前端包](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |
+| [统一包](../dist/MechrevoControl-1.0.0.zip) | `55D7F2F7F8D52E596ACE46B9A837139AFA9EE9879FA10F062376FFA24339996E` |
+| [独立后端包](../backend/dist/Mechrevo-1.0.0.zip) | `0984E2C25F8B93C93794EF6BE14E6D678164A0E8835B459C445A0A2CF04E6F9E` |
+| [独立前端包](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `85937E0F4794276FDE389553B7B8C1B8C4E37E3209A10813E879198D6FB9BB3E` |
