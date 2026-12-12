@@ -8,3 +8,4 @@ backend/tests/*.exe
 !/backend/dist/Mechrevo-1.0.0.zip
 !/frontend/dist/
 !/frontend/dist/MechrevoControl-Frontend-1.0.0.zip
+/rust-proto/target/
