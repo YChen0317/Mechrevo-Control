@@ -62,8 +62,11 @@ $nativePin = '__NATIVE_SHA256__'
 try {
     Read-PinnedCore (Join-Path $PSScriptRoot 'InstallerNative.dll') $nativePin -Library
     . (Read-PinnedCore (Join-Path $PSScriptRoot 'InstallerCore.ps1') $corePin)
+    $admin = Test-Administrator
+    # The desktop cleanup stage already has its intended limited token.
+    if ($Unattended -and (!$UserCleanupStage -or $RunnerTransaction)) { Assert-UnattendedPrivilege $admin }
     if ($RunnerTransaction) {
-        if (!(Test-Administrator) -or $RunnerTransaction.runnerDir -ne $PSScriptRoot) { throw '卸载恢复入口无效。' }
+        if (!$admin -or $RunnerTransaction.runnerDir -ne $PSScriptRoot) { throw '卸载恢复入口无效。' }
         Complete-Uninstall $RunnerTransaction $RunnerOperations
         exit 0
     }
@@ -73,11 +76,14 @@ try {
     if (!$InstallDir) { $InstallDir = Get-DefaultInstallDir }
     $dir = Get-InstallPath $InstallDir
     $ops = New-WindowsOperations
+    $ops.Elevate = {
+        param($entry,$target)
+        Invoke-ElevatedStage '& $a[0] -ElevatedStage -InstallDir $a[1] -Unattended:$quiet' @($entry,$target) $Unattended
+    }
     Assert-NoLinks $PSScriptRoot
     Assert-ProtectedLocation (Join-Path $PSScriptRoot 'Uninstall.ps1')
     Assert-ProtectedLocation (Join-Path $PSScriptRoot 'InstallerNative.dll')
     Import-InstallerNative $PSScriptRoot
-    $admin = Test-Administrator
     if ($UserCleanupStage) {
         if ($admin) { throw '需要普通用户令牌。' }
         try { Restore-DailySmooth $ops } catch { [Console]::Error.WriteLine($_); exit 23 }
@@ -100,6 +106,7 @@ try {
     Write-Host '机器卸载已完成，已确认服务、安装目录和卸载项清理完毕。'
     exit 0
 } catch {
+    if ($ElevatedStage -or $RunnerTransaction) { throw }
     [Console]::Error.WriteLine($_.Exception.Message)
     if (!$Unattended -and !$ElevatedStage -and !$UserCleanupStage -and !$RunnerTransaction) { [void](Read-Host '按回车关闭') }
     exit 1

@@ -9,6 +9,8 @@ $BackendFiles = @('MechrevoCheck.exe', 'Install.cmd', 'Update.cmd', 'Update.ps1'
     'Probe.cmd', 'ServiceSwitchTest.cmd', 'OemPowerTest.cmd', 'OemPowerTest.ps1', 'SwitchTest.cmd', 'SwitchTest.ps1')
 $UnifiedTools = @($BackendFiles | Where-Object { $_ -notin @('Install.cmd','Update.cmd','Update.ps1','Uninstall.cmd') })
 $PayloadFiles = $FrontendFiles + $InstalledScripts + @($UnifiedTools | ForEach-Object { "backend-tools\$_" })
+$InstallerAdmins = 'S-1-5-32-544'
+$InstallerWriteMask = 0x500d0156
 
 function Get-InstallPath([string]$Path) {
     if ($Path -notmatch '^[a-z]:\\' -or $Path.Substring(2) -match '[<>:"|?*/\x00-\x1f]' -or
@@ -493,35 +495,128 @@ function Test-Administrator {
     } finally { $identity.Dispose() }
 }
 
-function Assert-ProtectedLocation([string]$Path,[scriptblock]$ReadAcl={ param($p) Get-Acl -LiteralPath $p }) {
+function Assert-UnattendedPrivilege([bool]$Admin,[bool]$Is64Bit=[Environment]::Is64BitProcess) {
+    if (!$Admin -or !$Is64Bit) {
+        throw '静默模式（-Unattended）请在 64 位管理员终端中运行，避免等待 UAC 弹窗。'
+    }
+}
+
+function Assert-ProtectedLocation([string]$Path,[scriptblock]$ReadAcl={ param($p) Get-Acl -LiteralPath $p },[switch]$AncestorsOnly) {
     Assert-NoLinks $Path
     # A SYSTEM service must not load executables from a user-writable location.
     $rights = [Security.AccessControl.FileSystemRights]
-    $replace = 0x50000000 -bor $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor
-        $rights::TakeOwnership -bor $rights::WriteAttributes -bor $rights::WriteExtendedAttributes
+    $replace = 0x10000000 -bor $rights::Delete -bor $rights::DeleteSubdirectoriesAndFiles -bor $rights::ChangePermissions -bor $rights::TakeOwnership
+    $missing = ![IO.Directory]::Exists($Path) -and ![IO.File]::Exists($Path)
     $parent = [IO.Path]::GetDirectoryName($Path)
     while ($parent -and ![IO.Directory]::Exists($parent)) { $parent = [IO.Path]::GetDirectoryName($parent) }
-    for ($p = $Path; $p; $p = [IO.Path]::GetDirectoryName($p)) {
+    $first = if ($AncestorsOnly) { [IO.Path]::GetDirectoryName($Path) } else { $Path }
+    for ($p = $first; $p; $p = [IO.Path]::GetDirectoryName($p)) {
         if (!(Test-Path -LiteralPath $p)) { continue }
         $mask = $replace
-        if ($p -eq $Path -or ($p -eq $parent -and ![IO.Directory]::Exists($Path) -and ![IO.File]::Exists($Path))) { $mask = $mask -bor $rights::WriteData -bor $rights::AppendData }
+        if ($p -eq $Path -or ($missing -and $p -eq $parent)) { $mask = $InstallerWriteMask }
         $acl = & $ReadAcl $p
         Assert-InstallerAcl $acl $mask $p
     }
 }
 
-function Assert-InstallerAcl($acl,$mask,$p) {
-    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+function Assert-InstallerAcl($acl,$mask,$p,[switch]$CheckLegacy) {
+    $trusted = @('S-1-5-18', $InstallerAdmins, 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
     $descriptor = [Security.AccessControl.RawSecurityDescriptor]::new($acl.GetSecurityDescriptorBinaryForm(),0)
     if ($null -eq $descriptor.DiscretionaryAcl) { throw "路径缺少受保护的 DACL：$p" }
     if ($trusted -notcontains $acl.GetOwner([Security.Principal.SecurityIdentifier]).Value) {
         throw "服务路径必须由管理员或系统拥有：$p"
     }
+    $legacy = $false
     foreach ($rule in $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
         if ($rule.AccessControlType -eq 'Allow' -and !($rule.PropagationFlags -band 2) -and
             ($rule.FileSystemRights -band $mask) -and $trusted -notcontains $rule.IdentityReference.Value) {
-            throw "服务路径允许普通用户修改，请选择受保护的安装位置：$p"
+            if ($CheckLegacy -and $acl -is [Security.AccessControl.DirectorySecurity] -and
+                $rule.IsInherited -and $rule.IdentityReference.Value -eq 'S-1-5-32-545' -and
+                !($rule.FileSystemRights -band $mask -band (-bnot 0x116))) {
+                $legacy = $true
+            } else { throw "服务路径允许普通用户修改，请选择受保护的安装位置：$p" }
         }
+    }
+    if ($CheckLegacy) { return $legacy }
+}
+
+function Get-LeaseAcl($Lease,[switch]$Directory) {
+    $acl = if ($Directory) { [Security.AccessControl.DirectorySecurity]::new() } else { [Security.AccessControl.FileSecurity]::new() }
+    $acl.SetSecurityDescriptorBinaryForm($Lease.Descriptor)
+    return $acl
+}
+
+function Get-LegacyBackup($Pin,$Path,[switch]$AllowLock) {
+    $backup = $null
+    $lockSeen = $false
+    foreach ($entry in $Pin.EntryNames()) {
+        if ($AllowLock -and !$lockSeen -and [string]::Equals($entry,'installer.lock',[StringComparison]::OrdinalIgnoreCase)) {
+            $lockSeen = $true
+            continue
+        }
+        if ($backup -or ![string]::Equals($entry,'daily-smooth-backup.json',[StringComparison]::OrdinalIgnoreCase)) {
+            throw "旧版数据目录含非预期项目，请先检查：$Path\$entry"
+        }
+        $backup = Join-Path $Path $entry
+    }
+    return $backup
+}
+
+function Test-StoreProtection($Acl,$Sddl) {
+    $sections = [Security.AccessControl.AccessControlSections]'Owner,Access'
+    $wanted = [Security.AccessControl.CommonSecurityDescriptor]::new(($Acl -is [Security.AccessControl.DirectorySecurity]),$false,$Sddl)
+    return ($Acl.GetSecurityDescriptorSddlForm($sections).Replace('D:PAI','D:P') -ceq $wanted.GetSddlForm($sections))
+}
+
+function Open-InstallerStore($Path) {
+    $pin = [Mechrevo.Installer.StoreLease]::new($Path)
+    $writer = $null
+    $backup = $null
+    try {
+        $acl = Get-LeaseAcl $pin -Directory
+        $legacy = Assert-InstallerAcl $acl $InstallerWriteMask $Path -CheckLegacy
+        $sealed = "O:${InstallerAdmins}D:P(A;;FA;;;SY)(A;;FA;;;$InstallerAdmins)(A;;0x1200a9;;;BU)"
+        # A non-inheriting seal is the durable intermediate state. If interrupted
+        # here, repeat the inventory before enabling inheritance or reading a journal.
+        $pending = Test-StoreProtection $acl $sealed
+        if ($legacy -or $pending) {
+            $writer = $pin.LockForMigration($InstallerAdmins)
+            $acl = Get-LeaseAcl $pin -Directory
+            $legacy = Assert-InstallerAcl $acl $InstallerWriteMask $Path -CheckLegacy
+            $pending = Test-StoreProtection $acl $sealed
+            if (!$legacy -and !$pending) { throw "旧版数据目录权限已变化，请重试：$Path" }
+            $backupPath = Get-LegacyBackup $pin $Path -AllowLock:$pending
+            if ($backupPath) {
+                $backup = $pin.OpenBackup()
+                Assert-InstallerAcl (Get-LeaseAcl $backup) $InstallerWriteMask $backupPath
+                $backup.Protect($sealed)
+                $acl = Get-LeaseAcl $backup
+                Assert-InstallerAcl $acl $InstallerWriteMask $backupPath
+                if (!(Test-StoreProtection $acl $sealed)) { throw "备份文件权限校验失败：$backupPath" }
+            }
+            if (!$pending) {
+                $writer.Protect($sealed)
+                if (!(Test-StoreProtection (Get-LeaseAcl $pin -Directory) $sealed)) { throw "数据目录权限校验失败：$Path" }
+            }
+        }
+        $lockSddl = "O:${InstallerAdmins}D:P(A;;FA;;;SY)(A;;FA;;;$InstallerAdmins)"
+        $pin.AcquireInstallerLock($lockSddl, !$legacy)
+        $lockAcl = Get-LeaseAcl $pin.InstallerLock
+        Assert-InstallerAcl $lockAcl $InstallerWriteMask "$Path\installer.lock"
+        if ($legacy -or $pending) {
+            if (!(Test-StoreProtection $lockAcl $lockSddl)) { throw "安装锁权限校验失败：$Path\installer.lock" }
+            if ((Get-LegacyBackup $pin $Path -AllowLock) -cne $backupPath) { throw "旧版数据目录内容已变化，请重新检查：$Path" }
+            $protected = $sealed.Replace('(A;;','(A;OICI;')
+            $writer.Protect($protected)
+            $acl = Get-LeaseAcl $pin -Directory
+            Assert-InstallerAcl $acl $InstallerWriteMask $Path
+            if (!(Test-StoreProtection $acl $protected)) { throw "数据目录权限校验失败：$Path" }
+        }
+        return $pin
+    } catch { $pin.Dispose(); throw }
+    finally {
+        if ($backup) { $backup.Dispose() }
+        if ($writer) { $writer.Dispose() }
     }
 }
 
@@ -790,22 +885,12 @@ function New-WindowsOperations {
         Store=$store
         ManifestHash=$null
         LoadNative={ param($dir) Import-InstallerNative $dir }
-        PinStore={
-            param($path)
-            $pin = [Mechrevo.Installer.StoreLease]::new($path)
-            try {
-                $acl = [Security.AccessControl.DirectorySecurity]::new()
-                $acl.SetSecurityDescriptorBinaryForm($pin.Descriptor)
-                Assert-InstallerAcl $acl 0x500d0156 $path
-                return $pin
-            } catch { $pin.Dispose(); throw }
-        }
+        PinStore={ param($path) Open-InstallerStore $path }
         IsAdmin={ Test-Administrator }
         CheckBoundary={ param($dir) Assert-TargetBoundary $dir }
-        Elevate={ param($entry,$dir) Invoke-ElevatedStage $entry $dir }
         Transaction={ param($action) Invoke-MachineTransaction $action -Ops $ops }
         DesktopCleanup={ param($entry,$dir,$remove) Invoke-DesktopCleanup $entry $dir $remove }
-        CheckPermissions={ param($path) Assert-ProtectedLocation $path }
+        CheckPermissions={ param($path,[bool]$ancestorsOnly) Assert-ProtectedLocation $path -AncestorsOnly:$ancestorsOnly }
         ProtectFile={ param($path) Assert-ProtectedLocation $path }
         CreateDirectory={ param($path,[bool]$private) New-ProtectedDirectory $path $private }
         OpenFile={ param($path,[bool]$readable,$mode) New-InstallerFile $path $readable $mode }
@@ -892,17 +977,6 @@ function New-WindowsOperations {
     }
 }
 
-function Open-InstallerLock($Ops) {
-    $root = $Ops.Store
-    Assert-NoLinks $root
-    if (![IO.Directory]::Exists($root)) { & $Ops.CreateDirectory $root }
-    & $Ops.CheckPermissions $root
-    $path = Join-Path $root 'installer.lock'
-    Assert-NoLinks $path
-    if ([IO.File]::Exists($path)) { & $Ops.CheckPermissions $path }
-    return (& $Ops.OpenFile $path $false 'OpenOrCreate')
-}
-
 function Invoke-MachineTransaction([scriptblock]$Action,[switch]$BothStages,$Ops) {
     if ($BothStages) {
         $mutex = [Threading.Mutex]::new($false,'Local\MechrevoControl-Installer-v1')
@@ -915,10 +989,9 @@ function Invoke-MachineTransaction([scriptblock]$Action,[switch]$BothStages,$Ops
         $root = $Ops.Store
         Assert-NoLinks $root
         if (![IO.Directory]::Exists($root)) { & $Ops.CreateDirectory $root }
+        & $Ops.CheckPermissions $root $true
         $pin = & $Ops.PinStore $root
-        $lock = $null
         try {
-            $lock = Open-InstallerLock $Ops
             $receipts = @(Get-ChildItem -LiteralPath $Ops.Store -Filter 'cleanup-*.json' -File)
             $orphans = @(Get-ChildItem -LiteralPath $Ops.Store -Directory -Force)
             & $Action
@@ -929,10 +1002,7 @@ function Invoke-MachineTransaction([scriptblock]$Action,[switch]$BothStages,$Ops
                 }
             }
             foreach ($receipt in $receipts) { Clear-CommittedTransaction $receipt.FullName $Ops }
-        } finally {
-            if ($lock) { $lock.Dispose() }
-            $pin.Dispose()
-        }
+        } finally { $pin.Dispose() }
     }
 }
 
@@ -942,11 +1012,57 @@ function Get-WindowsPowerShell {
     return Join-Path $system 'WindowsPowerShell\v1.0\powershell.exe'
 }
 
-function Invoke-ElevatedStage($ScriptPath, $Dir) {
-    # -File arguments are data; paths are canonical and cannot contain a quote.
-    $arguments = '-NoProfile -ExecutionPolicy Bypass -File "{0}" -ElevatedStage -InstallDir "{1}"' -f $ScriptPath, $Dir
-    $child = Start-Process -FilePath (Get-WindowsPowerShell) -ArgumentList $arguments -Verb RunAs -Wait -PassThru -WorkingDirectory $env:windir
-    if ($child.ExitCode -ne 0) { throw "管理员阶段失败（退出码 $($child.ExitCode)）。" }
+function Write-ElevationFailure([string]$Message,$Name,[bool]$Quiet) {
+    [Console]::Error.WriteLine($Message)
+    try {
+        $map = [IO.MemoryMappedFiles.MemoryMappedFile]::OpenExisting($Name,[IO.MemoryMappedFiles.MemoryMappedFileRights]::Write)
+        try {
+            $view = $map.CreateViewStream(0,65536,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Write)
+            try {
+                if ($Message.Length -gt 16000) { $Message = $Message.Substring(0,16000) + '…' }
+                $bytes = [Text.Encoding]::UTF8.GetBytes($Message)
+                $view.Write([BitConverter]::GetBytes($bytes.Length),0,4)
+                $view.Write($bytes,0,$bytes.Length)
+                $view.Flush()
+            } finally { $view.Dispose() }
+        } finally { $map.Dispose() }
+    } catch {
+        if (!$Quiet) { [void](Read-Host '按回车关闭') }
+    }
+}
+
+function Invoke-ElevatedStage([string]$Command,[string[]]$StageArgs,[bool]$Quiet) {
+    # Create the diagnostic channel before RunAs. It also works when the store
+    # or a payload pin fails validation. No privileged write goes to a caller path.
+    $name = 'Local\MechrevoControl-error-' + [guid]::NewGuid().ToString('N')
+    $security = [IO.MemoryMappedFiles.MemoryMappedFileSecurity]::new()
+    $user = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try { $security.SetSecurityDescriptorSddlForm("D:P(A;;GA;;;$($user.User.Value))(A;;GA;;;BA)(A;;GA;;;SY)") }
+    finally { $user.Dispose() }
+    $map = [IO.MemoryMappedFiles.MemoryMappedFile]::CreateNew($name,65536,'ReadWrite','None',$security,'None')
+    try {
+        $args64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $StageArgs -Compress)))
+        $bootstrap = '$ErrorActionPreference="Stop"; $env:PSModulePath=[IO.Path]::Combine($PSHOME,"Modules");' +
+            'function Write-ElevationFailure {' + (Get-Command Write-ElevationFailure).Definition + '};' +
+            '$quiet=$' + $Quiet.ToString() + '; try { $a=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $args64 + '")));' +
+            $Command + '; exit 0 } catch { Write-ElevationFailure $_.Exception.Message "' + $name + '" $quiet; exit 1 }'
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
+        $arguments = "-NoProfile -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        if ($Quiet) { $arguments = '-NonInteractive ' + $arguments }
+        $child = Start-Process -FilePath (Get-WindowsPowerShell) -ArgumentList $arguments -Verb RunAs -Wait -PassThru -WorkingDirectory $env:windir
+        if ($child.ExitCode -ne 0) {
+            $view = $map.CreateViewStream(0,65536,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::Read)
+            try {
+                $reader = [IO.BinaryReader]::new($view)
+                $length = $reader.ReadInt32()
+                if ($length -gt 0 -and $length -le 65532) {
+                    $bytes = $reader.ReadBytes($length)
+                    throw "管理员阶段失败（$($child.ExitCode)）：$([Text.Encoding]::UTF8.GetString($bytes))"
+                }
+            } finally { $view.Dispose() }
+            throw "管理员阶段失败（$($child.ExitCode)）。"
+        }
+    } finally { $map.Dispose() }
 }
 
 function Get-DefaultInstallDir {

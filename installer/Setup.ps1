@@ -22,6 +22,8 @@ $manifestPin = '__MANIFEST_SHA256__'
 try {
     Read-PinnedCore (Join-Path $PSScriptRoot 'InstallerNative.dll') $nativePin -Library
     . (Read-PinnedCore (Join-Path $PSScriptRoot 'InstallerCore.ps1') $corePin)
+    $admin = Test-Administrator
+    if ($Unattended) { Assert-UnattendedPrivilege $admin }
     if (!$InstallDir) { $InstallDir = Get-DefaultInstallDir }
     $dir = Get-InstallPath $InstallDir
     $ops = New-WindowsOperations
@@ -32,16 +34,11 @@ try {
         param($entry,$target)
         # Carry the already-loaded bootstrap and its pins across UAC. The elevated
         # process never executes a script directly from the extraction directory.
-        $args64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json @($source,$target,$corePin,$manifestPin,$nativePin) -Compress)))
-        $bootstrap = '$ErrorActionPreference="Stop"; $env:PSModulePath=[IO.Path]::Combine($PSHOME,"Modules"); function Read-PinnedCore {' + (Get-Command Read-PinnedCore).Definition + '}' +
-            '$a=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $args64 + '")));' +
-            'try { Read-PinnedCore (Join-Path $a[0] "InstallerNative.dll") $a[4] -Library; . (Read-PinnedCore (Join-Path $a[0] "InstallerCore.ps1") $a[2]); $ops=New-WindowsOperations; $ops.ManifestHash=$a[3];' +
-            'Invoke-MachineTransaction -Ops $ops { Install-Machine $a[0] $a[1] $ops }; exit 0 } catch { [Console]::Error.WriteLine($_); exit 1 }'
-        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
-        $child = Start-Process (Get-WindowsPowerShell) -ArgumentList "-NoProfile -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $encoded" -WorkingDirectory $env:SystemRoot -Verb RunAs -Wait -PassThru
-        if ($child.ExitCode) { throw "管理员安装阶段失败（$($child.ExitCode)）。" }
+        $command = 'function Read-PinnedCore {' + (Get-Command Read-PinnedCore).Definition + '};' +
+            'Read-PinnedCore (Join-Path $a[0] "InstallerNative.dll") $a[4] -Library; . (Read-PinnedCore (Join-Path $a[0] "InstallerCore.ps1") $a[2]); $ops=New-WindowsOperations; $ops.ManifestHash=$a[3];' +
+            'Invoke-MachineTransaction -Ops $ops { Install-Machine $a[0] $a[1] $ops }'
+        Invoke-ElevatedStage $command @($source,$target,$corePin,$manifestPin,$nativePin) $Unattended
     }
-    $admin = Test-Administrator
     if ($ElevatedStage) {
         if (!$admin) { throw '管理员阶段需要 Windows 提权。' }
         Invoke-MachineTransaction -Ops $ops { Install-Machine $PSScriptRoot $dir $ops }

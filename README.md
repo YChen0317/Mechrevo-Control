@@ -14,13 +14,15 @@
 2. 从历史 `0.3.1`–`0.6.0` 服务或统一版升级时，关闭正在使用的检测工具，然后运行新版统一包的 `Setup.cmd`。安装器核对 SCM 注册路径，备份旧目录，复用服务并等待启动确认。文件替换、启动或卸载项写入失败时恢复旧版。用户设置保存在 `%APPDATA%\MechrevoControl\settings.json`。
 3. 在 Windows「已安装的应用 / 应用和功能」选择「机械革命控制台」，或普通双击安装目录中的 `Uninstall.cmd`。确认后移除服务、程序、快捷方式和托盘自启项。默认保留用户设置，可在提示时选择删除。
 
-无人值守安装使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1 -Unattended`。可组合 `-NoShortcuts`、`-NoDesktopShortcut`、`-NoStartup`、`-NoLaunch` 和 `-InstallDir "D:\Apps\MechrevoControl"`。自定义位置须由管理员控制。若安装目录含额外个人文件，请先移出。直接以管理员身份运行会按选项创建公共快捷方式；安装完成后请普通双击启动，可在前端设置中开启当前用户自启。静默卸载使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1 -Unattended`，加 `-RemoveUserData` 可删除当前桌面用户的设置。
+静默安装和卸载均需在 64 位管理员终端中运行。权限或进程位数不符合要求时，命令立即报错退出。无人值守安装使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1 -Unattended`。可组合 `-NoShortcuts`、`-NoDesktopShortcut`、`-NoStartup`、`-NoLaunch` 和 `-InstallDir "D:\Apps\MechrevoControl"`。自定义位置须由管理员控制。若安装目录含额外个人文件，请先移出。直接以管理员身份运行会按选项创建公共快捷方式；安装完成后请普通双击启动，可在前端设置中开启当前用户自启。静默卸载使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1 -Unattended`，加 `-RemoveUserData` 可删除当前桌面用户的设置。
 
-管理员阶段在 `%ProgramData%\MechrevoControl` 中持有独占文件锁，创建由 Administrators 拥有的 `stage-<guid>`，在其中逐文件核对 SHA-256。安装器从已校验的暂存副本发布程序。目标须位于本地固定卷，已有目录须属于已注册的本产品。升级前会检查旧文件的所有者、写权限、重解析点和依赖服务。普通用户阶段以一次限时的 IPC `getSnapshot` 核对服务版本。旧便携版未响应退出请求时，请从其托盘退出，再启动安装目录中的前端。
+管理员阶段在 `%ProgramData%\MechrevoControl` 中持有独占文件锁，创建由 Administrators 拥有的 `stage-<guid>`，在其中逐文件核对 SHA-256。安装器从已校验的暂存副本发布程序。目标须位于本地固定卷，已有目录须属于已注册的本产品。升级前会检查旧文件的所有者、写权限、重解析点和依赖服务。普通用户阶段通过 IPC `getSnapshot` 核对服务版本。旧便携版未响应退出请求时，请从其托盘退出，再启动安装目录中的前端。
+
+从 0.5.0 或 0.6.0 升级时，若数据目录继承了标准 ProgramData 写权限，安装器会核对所有者和目录内容。空目录或仅含受信任服务备份 `daily-smooth-backup.json` 的目录可原位加固，备份文件本身必须禁止普通用户写入。安装器在已钉住的目录句柄上创建独占锁，持锁复核目录的重解析标志后继续迁移，保留备份内容。发现额外项目、链接或不受信任的所有者时，向导会显示对应路径和原因。服务刚启动、首帧尚未就绪时，`getSnapshot` 收到 `Busy` 会关闭连接，在剩余预算内最多等待 200 毫秒后重新查询。连接、收发和等待共用 12 秒。写请求 `setDailySmooth` 收到服务错误时立即报告错误码与消息。
 
 中断后重新运行安装器或卸载入口即可继续恢复。安装日志 `tx.json` 保存旧服务状态、启动类型、故障恢复配置和带类型的卸载项快照。新版启动并写入卸载项后提交，旧备份占用会留到下次清理。卸载时若「日用流畅」已启用，向导先请求服务恢复电源设置并读回。机器级删除由受保护的 `uninstall-runner-<guid>` 执行。服务待删除时可重启后从「应用和功能」重试。用户令牌不可用时，向导会列出待清理的用户路径。
 
-后端与前端同为 **1.0.0**，通过 `Mechrevo.Control.v1` 通信。**v1.0.0 待实机在线升级验收**。既有资源测量来自 Dove4 Rev05 上的 0.6.0 后端和 0.7.0 前端。[后端检测工具](backend/README.md) · [前端运行指南](frontend/README.md) · [历史实机记录](docs/collaboration-and-roadmap.md)
+后端与前端同为 **1.0.0**，通过 `Mechrevo.Control.v1` 通信。已在无界 14 MAX（Dove4 Rev05，无原厂 App 组件）完成一键 `Setup.cmd` 全程实机升级验收（`0.6.0 -> 1.0.0` 原地服务升级、IPC `serviceVersion="1.0.0"` 探针、`frontend/Test.ps1 -LiveVerify` 双向切档与热键流、ARP 卸载项、开始菜单/桌面快捷方式及托盘自启均通过；长运行双进程专用工作集合计 `26.19 MB`，其中后端 `13.17 MB`、前端 `13.02 MB`）。[后端检测工具](backend/README.md) · [前端运行指南](frontend/README.md) · [实机验收记录](docs/collaboration-and-roadmap.md)
 
 ## 发布包与校验
 
@@ -28,11 +30,11 @@
 
 | 发布包 | SHA-256 |
 |---|---|
-| [dist/MechrevoControl-1.0.0.zip](dist/MechrevoControl-1.0.0.zip) | `F236BE3B2E6CD0D43CA290458DD5AD5DA0961D8461B1541B6309FE977820915C` |
-| [backend/dist/Mechrevo-1.0.0.zip](backend/dist/Mechrevo-1.0.0.zip) | `482CBC8D51264BED9ED699498C0301B6A2C37B7DBF7E55EEC8719E04C454D6B8` |
-| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `8619A0E65548DA97BCB1FFB2ED248723B4C4D2FB5D595867B81C8735D834C0A3` |
+| [dist/MechrevoControl-1.0.0.zip](dist/MechrevoControl-1.0.0.zip) | `55D7F2F7F8D52E596ACE46B9A837139AFA9EE9879FA10F062376FFA24339996E` |
+| [backend/dist/Mechrevo-1.0.0.zip](backend/dist/Mechrevo-1.0.0.zip) | `0984E2C25F8B93C93794EF6BE14E6D678164A0E8835B459C445A0A2CF04E6F9E` |
+| [frontend/dist/MechrevoControl-Frontend-1.0.0.zip](frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `85937E0F4794276FDE389553B7B8C1B8C4E37E3209A10813E879198D6FB9BB3E` |
 
-本次自动化通过数为后端 **127/127**、前端 **294/294**、安装器 **157/157**。安装器测试在临时文件树中模拟系统操作。
+本次自动化通过数为后端 **127/127**、前端 **294/294**、安装器 **221/221**。安装器测试在临时文件树中模拟系统操作。
 
 阶段四对照原厂 IL 与 Rev05 AML 后，剩余候选固件写入和 EC 传感器单位均为 `KEEP_READ_ONLY`。风扇转速、EC 温度与 USB-C VBUS 继续报告原始值，相关固件写入保持关闭。[OEM IL 审计结论](docs/research/dove4-oem-il-controls.md)
 

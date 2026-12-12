@@ -1,12 +1,14 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using Microsoft.Win32.SafeHandles;
@@ -18,42 +20,209 @@ namespace Mechrevo.Installer
     public sealed class StoreLease : IDisposable
     {
         private readonly SafeFileHandle handle;
-        public readonly byte[] Descriptor;
+        private readonly string path;
+        private readonly FileInfo identity;
+        public StoreLease InstallerLock { get; private set; }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct FileTag { public uint Attributes, Tag; }
+        private struct FileInfo {
+            public uint Attributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME Created, Accessed, Written;
+            public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct UnicodeString {
+            public ushort Length, MaximumLength;
+            public IntPtr Buffer;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct ObjectAttributes {
+            public int Length;
+            public IntPtr RootDirectory, ObjectName;
+            public uint Attributes;
+            public IntPtr SecurityDescriptor, SecurityQualityOfService;
+        }
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatusBlock {
+            public IntPtr Status, Information;
+        }
+        [DllImport("ntdll.dll")]
+        private static extern int NtCreateFile(out SafeFileHandle file, int access, ref ObjectAttributes attributes,
+            out IoStatusBlock result, IntPtr allocation, int fileAttributes, int share, int disposition,
+            int options, IntPtr ea, int eaLength);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafeFileHandle CreateFile(string path, int access, int share,
             IntPtr security, int disposition, int flags, IntPtr template);
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileTag info, int size);
+        private static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInfo info);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int infoClass,
+            [Out] byte[] buffer, int size);
         [DllImport("advapi32.dll")]
         private static extern int GetSecurityInfo(SafeFileHandle handle, int objectType, int flags, IntPtr owner,
             IntPtr group, IntPtr dacl, IntPtr sacl, out IntPtr security);
         [DllImport("advapi32.dll")]
         private static extern int GetSecurityDescriptorLength(IntPtr security);
+        [DllImport("ntdll.dll")]
+        private static extern int NtSetSecurityObject(SafeFileHandle file, uint flags, byte[] descriptor);
+        [DllImport("ntdll.dll")]
+        private static extern int RtlNtStatusToDosError(int status);
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr pointer);
 
-        public StoreLease(string path)
+        private const int DirectoryFlags = 0x02200000; // BACKUP_SEMANTICS | OPEN_REPARSE_POINT
+        public StoreLease(string path) : this(path, true,
+            CreateFile(path, 0x20081, 3, IntPtr.Zero, 3, DirectoryFlags, IntPtr.Zero)) { }
+
+        private StoreLease(string path, bool directory, SafeFileHandle file)
         {
-            handle = CreateFile(path, 0x20081, 3, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
-            if (handle.IsInvalid) throw new Win32Exception();
+            this.path = path;
+            handle = file;
+            if (handle.IsInvalid) {
+                var error = new Win32Exception();
+                throw new IOException("无法锁定路径：" + path + " (" + error.Message + ")", error);
+            }
+            try { identity = VerifyType(directory); } catch { handle.Dispose(); throw; }
+        }
+
+        private FileInfo VerifyType(bool directory)
+        {
+            FileInfo info;
+            if (!GetFileInformationByHandle(handle, out info)) throw new Win32Exception();
+            if ((info.Attributes & 0x410) != (directory ? 0x10 : 0))
+                throw new IOException("路径类型不符或存在重解析点：" + path);
+            if (!directory && info.Links != 1) throw new IOException("文件含硬链接：" + path);
+            return info;
+        }
+
+        public StoreLease LockForMigration(string ownerSid)
+        {
+            // Keep the original directory pinned. FILE_ADD_FILE with share-read
+            // excludes another migrator and outstanding writers during inspection.
+            int access = 0x60083; // READ_CONTROL | WRITE_DAC | READ_ATTRIBUTES | LIST_DIRECTORY | ADD_FILE
+            if (new RawSecurityDescriptor(Descriptor, 0).Owner.Value != ownerSid) access |= 0x80000;
+            var writer = new StoreLease(path, true,
+                CreateFile(path, access, 1, IntPtr.Zero, 3, DirectoryFlags, IntPtr.Zero));
+            if (identity.Volume == writer.identity.Volume && identity.IndexHigh == writer.identity.IndexHigh &&
+                identity.IndexLow == writer.identity.IndexLow) return writer;
+            writer.Dispose();
+            throw new IOException("数据目录已被替换：" + path);
+        }
+
+        public IEnumerable<string> EntryNames()
+        {
+            var buffer = new byte[4096];
+            int infoClass = 15; // FileFullDirectoryRestartInfo, then FileFullDirectoryInfo
+            while (GetFileInformationByHandleEx(handle, infoClass, buffer, buffer.Length)) {
+                infoClass = 14;
+                int offset = 0;
+                while (true) {
+                    // FILE_FULL_DIR_INFO ends with EaSize followed by the counted UTF-16 name.
+                    int next = BitConverter.ToInt32(buffer, offset);
+                    int length = BitConverter.ToInt32(buffer, offset + 60);
+                    string name = Encoding.Unicode.GetString(buffer, offset + 68, length);
+                    if (name != "." && name != "..") yield return name;
+                    if (next == 0) break;
+                    offset = checked(offset + next);
+                }
+            }
+            int error = Marshal.GetLastWin32Error();
+            if (error != 18) throw new Win32Exception(error); // ERROR_NO_MORE_FILES
+        }
+
+        // Only fixed, single-component names reach NtCreateFile. The directory handle
+        // anchors lookup, OBJ_DONT_REPARSE rejects redirection and OPEN_REPARSE_POINT
+        // lets VerifyType inspect the opened leaf itself.
+        private StoreLease OpenChild(string name, int access, int share, int disposition, byte[] security)
+        {
+            string childPath = Path.Combine(path, name);
+            byte[] nameBytes = Encoding.Unicode.GetBytes(name);
+            int header = Marshal.SizeOf(typeof(UnicodeString));
+            IntPtr storage = Marshal.AllocHGlobal(header + security.Length + nameBytes.Length);
+            bool held = false;
             try {
-                FileTag tag;
-                if (!GetFileInformationByHandleEx(handle, 9, out tag, Marshal.SizeOf(typeof(FileTag)))) throw new Win32Exception();
-                if ((tag.Attributes & 0x410) != 0x10) throw new IOException("Invalid installer store");
+                handle.DangerousAddRef(ref held);
+                IntPtr descriptor = IntPtr.Add(storage, header);
+                var unicode = new UnicodeString {
+                    Length = (ushort)nameBytes.Length, MaximumLength = (ushort)nameBytes.Length,
+                    Buffer = IntPtr.Add(descriptor, security.Length)
+                };
+                Marshal.StructureToPtr(unicode, storage, false);
+                Marshal.Copy(nameBytes, 0, unicode.Buffer, nameBytes.Length);
+                if (security.Length != 0) Marshal.Copy(security, 0, descriptor, security.Length);
+                var attributes = new ObjectAttributes {
+                    Length = Marshal.SizeOf(typeof(ObjectAttributes)), RootDirectory = handle.DangerousGetHandle(),
+                    ObjectName = storage, Attributes = 0x1040, // OBJ_DONT_REPARSE | OBJ_CASE_INSENSITIVE
+                    SecurityDescriptor = security.Length == 0 ? IntPtr.Zero : descriptor
+                };
+                SafeFileHandle child;
+                IoStatusBlock result;
+                int status = NtCreateFile(out child, access, ref attributes, out result, IntPtr.Zero, 0,
+                    share, disposition, 0x00200000, IntPtr.Zero, 0);
+                if (status != 0) {
+                    var error = new Win32Exception(RtlNtStatusToDosError(status));
+                    throw new IOException("无法锁定文件：" + childPath + " (" + error.Message + ")", error);
+                }
+                return new StoreLease(childPath, false, child);
+            } finally {
+                if (held) handle.DangerousRelease();
+                Marshal.FreeHGlobal(storage);
+            }
+        }
+
+        public StoreLease OpenBackup()
+        {
+            return OpenChild("daily-smooth-backup.json", 0x02000000, 1, 1, new byte[0]); // MAXIMUM_ALLOWED, FILE_OPEN
+        }
+
+        public void AcquireInstallerLock(string sddl, bool allowExisting)
+        {
+            if (InstallerLock != null) throw new InvalidOperationException("已持有安装锁。");
+            var descriptor = new RawSecurityDescriptor(sddl);
+            byte[] bytes = new byte[descriptor.BinaryLength];
+            descriptor.GetBinaryForm(bytes, 0);
+            var locked = OpenChild("installer.lock", 0x20083, 0, allowExisting ? 3 : 2, bytes); // FILE_OPEN_IF / FILE_CREATE
+            try {
+                // A surviving WRITE_ATTRIBUTES handle could have changed the empty
+                // directory since the first check. The exclusive child now pins it nonempty.
+                VerifyType(true);
+                InstallerLock = locked;
+            } catch { locked.Dispose(); throw; }
+        }
+
+        public byte[] Descriptor {
+            get {
                 IntPtr descriptor;
                 int error = GetSecurityInfo(handle, 1, 5, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, out descriptor);
                 if (error != 0) throw new Win32Exception(error);
                 try {
-                    Descriptor = new byte[GetSecurityDescriptorLength(descriptor)];
-                    Marshal.Copy(descriptor, Descriptor, 0, Descriptor.Length);
+                    byte[] bytes = new byte[GetSecurityDescriptorLength(descriptor)];
+                    Marshal.Copy(descriptor, bytes, 0, bytes.Length);
+                    return bytes;
                 } finally { LocalFree(descriptor); }
-            } catch { handle.Dispose(); throw; }
+            }
         }
 
-        public void Dispose() { handle.Dispose(); }
+        public void Protect(string sddl)
+        {
+            var security = new RawSecurityDescriptor(sddl);
+            byte[] bytes = new byte[security.BinaryLength];
+            security.GetBinaryForm(bytes, 0);
+            bool sameOwner = security.Owner.Equals(new RawSecurityDescriptor(Descriptor, 0).Owner);
+            // Set only this pinned object's descriptor. Recursive ACE propagation
+            // could touch an unvalidated entry added during the initial inventory.
+            int status = NtSetSecurityObject(handle, sameOwner ? 4u : 5u, bytes);
+            if (status < 0) {
+                var cause = new Win32Exception(RtlNtStatusToDosError(status));
+                throw new IOException("无法保护路径：" + path + " (" + cause.Message + ")", cause);
+            }
+        }
+
+        public void Dispose()
+        {
+            if (InstallerLock != null) InstallerLock.Dispose();
+            handle.Dispose();
+        }
     }
 
     public static class Paths
@@ -126,38 +295,87 @@ namespace Mechrevo.Installer
         public static string Request(string name, bool disable, int timeout)
         {
             var clock = Stopwatch.StartNew();
-            using (var pipe = new NamedPipeClientStream(".", name,
-                PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
-                TokenImpersonationLevel.Identification, HandleInheritability.None))
+            while (true)
             {
-                pipe.Connect(timeout);
-                var id = Guid.NewGuid().ToString("N");
-                var json = new JavaScriptSerializer();
-                var args = new Dictionary<string, object> {
-                    { "v", 1 }, { "requestId", id }, { "method", disable ? "setDailySmooth" : "getSnapshot" }
-                };
-                if (disable) args["enabled"] = false;
-                var utf8 = new UTF8Encoding(false, true);
-                byte[] request = utf8.GetBytes(json.Serialize(args) + "\n");
-                Wait(pipe.WriteAsync(request, 0, request.Length), clock, timeout);
-                var bytes = new List<byte>();
-                var buffer = new byte[2048];
-                while (bytes.Count < 65536)
+                using (var pipe = new NamedPipeClientStream(".", name,
+                    PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
+                    TokenImpersonationLevel.Identification, HandleInheritability.None))
                 {
-                    var read = pipe.ReadAsync(buffer, 0, buffer.Length);
-                    Wait(read, clock, timeout);
-                    int count = read.GetAwaiter().GetResult();
-                    if (count == 0) throw new EndOfStreamException();
-                    for (int i = 0; i < count; i++)
-                    {
-                        if (buffer[i] != 10) { bytes.Add(buffer[i]); continue; }
-                        var reply = json.Deserialize<Dictionary<string, object>>(utf8.GetString(bytes.ToArray()));
-                        if (!object.Equals(reply["v"], 1) || !object.Equals(reply["requestId"], id)
-                            || !reply.ContainsKey("result")) throw new IOException("Invalid IPC response");
-                        return json.Serialize(reply["result"]);
-                    }
+                    Connect(pipe.Connect, clock, timeout);
+                    string result = Exchange(pipe, disable, clock, timeout);
+                    if (result != null) return result;
                 }
-                throw new IOException("IPC response too large");
+                Thread.Sleep(Math.Min(200, RemainingBudget(clock, timeout)));
+            }
+        }
+
+        internal static string Exchange(Stream pipe, bool disable, Stopwatch clock, int timeout)
+        {
+            var id = Guid.NewGuid().ToString("N");
+            var json = new JavaScriptSerializer();
+            var args = new Dictionary<string, object> {
+                { "v", 1 }, { "requestId", id }, { "method", disable ? "setDailySmooth" : "getSnapshot" }
+            };
+            if (disable) args["enabled"] = false;
+            var utf8 = new UTF8Encoding(false, true);
+            byte[] request = utf8.GetBytes(json.Serialize(args) + "\n");
+            RemainingBudget(clock, timeout);
+            Wait(pipe.WriteAsync(request, 0, request.Length), clock, timeout);
+            var bytes = new List<byte>();
+            var buffer = new byte[2048];
+            while (bytes.Count < 65536)
+            {
+                RemainingBudget(clock, timeout);
+                var read = pipe.ReadAsync(buffer, 0, buffer.Length);
+                Wait(read, clock, timeout);
+                int count = read.GetAwaiter().GetResult();
+                if (count == 0) throw new EndOfStreamException();
+                for (int i = 0; i < count; i++)
+                {
+                    if (buffer[i] != 10) { bytes.Add(buffer[i]); continue; }
+                    var reply = json.Deserialize<Dictionary<string, object>>(utf8.GetString(bytes.ToArray()));
+                    object version, replyId, error, result;
+                    if (reply == null || !reply.TryGetValue("v", out version) || !object.Equals(version, 1)
+                        || !reply.TryGetValue("requestId", out replyId) || !object.Equals(replyId, id))
+                        throw new IOException("Invalid IPC response");
+                    if (reply.TryGetValue("error", out error)) {
+                        var fields = error as Dictionary<string, object>;
+                        object code, message;
+                        if (fields == null || !fields.TryGetValue("code", out code) || !(code is string)
+                            || !fields.TryGetValue("message", out message) || !(message is string))
+                            throw new IOException("Invalid IPC error response");
+                        // Only a read-only Busy reply requests a new connection. A JSON null result serializes to "null".
+                        if (!disable && (string)code == "Busy") return null;
+                        throw new IOException("IPC " + code + ": " + message);
+                    }
+                    if (!reply.TryGetValue("result", out result)) throw new IOException("Invalid IPC response");
+                    return json.Serialize(result);
+                }
+            }
+            throw new IOException("IPC response too large");
+        }
+
+        private static int RemainingBudget(Stopwatch clock, int timeout)
+        {
+            long remaining = timeout - clock.ElapsedMilliseconds;
+            if (remaining <= 0) throw new TimeoutException("IPC timeout");
+            return (int)remaining;
+        }
+
+        internal static void Connect(Action<int> connect, Stopwatch clock, int timeout)
+        {
+            while (true) {
+                int remaining = (int)Math.Max(0L, timeout - clock.ElapsedMilliseconds);
+                if (remaining == 0) throw new TimeoutException("IPC connect timeout");
+                try {
+                    connect(remaining);
+                    return;
+                } catch (IOException ex) {
+                    int code = ex.HResult & 0xffff;
+                    // Missing endpoint, closing instance, or all instances busy.
+                    if (code != 2 && code != 3 && code != 231 && code != 232 && code != 233) throw;
+                    Thread.Sleep((int)Math.Min(150L, Math.Max(0L, timeout - clock.ElapsedMilliseconds)));
+                }
             }
         }
 
