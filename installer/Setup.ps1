@@ -45,9 +45,9 @@ try {
         exit 0
     }
     if (!$Unattended) {
-        Write-Host "机械革命控制台 1.0.0 将安装或就地升级到 $dir"
+        Write-Host "机械革命控制台 $InstallerVersion 将安装或就地升级到 $dir"
         if ($admin) {
-            Write-Host '当前为管理员窗口。将按选项创建公共快捷方式，用户自启可在前端设置中开启。'
+            Write-Host '当前为管理员窗口。将按选项创建公共快捷方式，不会以管理员身份启动托盘或主窗口。用户自启可在前端设置中开启。'
         } else {
             Write-Host "开始菜单：$(!$NoShortcuts)   桌面：$(!$NoShortcuts -and !$NoDesktopShortcut)   托盘自启：$(!$NoStartup)   安装后启动：$(!$NoLaunch)"
         }
@@ -66,8 +66,9 @@ try {
         Invoke-SetupStages $PSScriptRoot $dir $ops -NoShortcuts:$NoShortcuts -NoDesktopShortcut:$NoDesktopShortcut -NoStartup:$NoStartup -NoLaunch:$NoLaunch
     }
     if ($admin) {
-        Write-Host '安装已完成，请直接普通双击桌面或开始菜单中的「机械革命控制台」启动。'
-        Write-Host "程序位置：$dir\MechrevoControl.exe"
+        Write-Host '安装已完成。请用普通用户权限启动托盘和主窗口。'
+        if (!$NoShortcuts) { Write-Host '请普通双击开始菜单或桌面上的「机械革命控制台」快捷方式。' }
+        Write-Host ('启动命令："{0}\MechrevoTray.exe" --open' -f $dir)
         if (!$Unattended) { [void](Read-Host '按回车关闭') }
     } else {
         Write-Host '机械革命控制台安装完成。'

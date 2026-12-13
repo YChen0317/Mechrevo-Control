@@ -265,21 +265,47 @@ namespace Mechrevo.Installer
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr pointer);
 
-        public static string InstanceSuffix(string line)
+        // Mirrors tray::Config and SessionOptions, including the pre-1.1 WPF
+        // event that preserved case and replaced dots with underscores.
+        public static string[] ExitEvents(bool tray, string line, Version version)
         {
-            if (string.IsNullOrEmpty(line)) return null;
+            const string defaultPipe = "Mechrevo.Control.v1";
+            const string frontend = @"Local\MechrevoControl.Frontend.Exit.";
+            string pipe = defaultPipe;
+            bool demo = false, diagnostic = false;
+            if (string.IsNullOrWhiteSpace(line)) return null;
             int count;
             IntPtr argv = CommandLineToArgvW(line, out count);
             if (argv == IntPtr.Zero) throw new Win32Exception();
             try {
-                string pipe = "Mechrevo.Control.v1";
                 for (int i = 1; i < count; i++) {
                     string arg = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
-                    if (string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase)) return "Demo";
+                    if (string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase)) demo = true;
+                    if (string.Equals(arg, "--allow-elevated", StringComparison.OrdinalIgnoreCase)) diagnostic = true;
                     if (arg.StartsWith("--pipe=", StringComparison.OrdinalIgnoreCase)) pipe = arg.Substring(7);
                 }
-                return "Live_" + pipe.Replace('.', '_');
             } finally { LocalFree(argv); }
+            if (!System.Text.RegularExpressions.Regex.IsMatch(pipe, @"\A(?!\.)[a-zA-Z0-9_.-]{1,200}(?<!\.)\z"))
+                return new string[0];
+            string key = pipe.ToLowerInvariant();
+            if (tray) return demo ? new string[0] : new[] { @"Local\MechrevoControl.Tray.Exit." + key };
+            if (diagnostic && version == null) return null;
+            if (diagnostic && version < new Version(1, 1, 0)) diagnostic = false;
+            if (diagnostic) return new[] { frontend + (demo ? "DemoDiagnostic_" : "Diagnostic_") + key };
+            if (demo) return new[] { frontend + "Demo" };
+            const string production = frontend + "Live_Mechrevo_Control_v1";
+            string legacy = frontend + "Live_" + pipe.Replace('.', '_');
+            bool standard = string.Equals(pipe, defaultPipe, StringComparison.OrdinalIgnoreCase);
+            string current = standard ? production : frontend + "LivePipe_" + key;
+            // A custom name such as Mechrevo_Control_v1 must not alias production.
+            if (legacy == current || (!standard && string.Equals(legacy, production, StringComparison.OrdinalIgnoreCase)))
+                return new[] { current };
+            return new[] { current, legacy };
+        }
+
+        public static string[] ExitEvents(bool tray, string line)
+        {
+            return ExitEvents(tray, line, null);
         }
 
         public static uint ShellPid()
@@ -301,9 +327,10 @@ namespace Mechrevo.Installer
                     PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize, PipeOptions.Asynchronous,
                     TokenImpersonationLevel.Identification, HandleInheritability.None))
                 {
-                    Connect(pipe.Connect, clock, timeout);
+                    if (disable) pipe.Connect(RemainingBudget(clock, timeout));
+                    else Connect(pipe.Connect, clock, timeout);
                     string result = Exchange(pipe, disable, clock, timeout);
-                    if (result != null) return result;
+                    if (disable || result != null) return result;
                 }
                 Thread.Sleep(Math.Min(200, RemainingBudget(clock, timeout)));
             }

@@ -1,10 +1,30 @@
-# 项目协作分工与后续规划（2026-12-02）
+﻿# 项目协作分工与后续规划（2026-12-13）
 
 本文记录 Dove4 Rev05 的发布基线、无原厂组件独立运行实机验收结果、Gemini 与 Codex 的分工，以及阶段四固件审计结论。
 
 ---
 
-## v1.0.0 统一发布（2026-12-03 安装器修订）
+## v1.1.0 混合架构发布（2026-12-13）
+
+**Dove4 Rev05（无原厂 App 组件）已完成 `1.0.0 -> 1.1.0` 实机原地升级与关窗后双进程常驻验收。** 本次发布以 `main` 的 `0d1233b` 为基线，在 `release/v1.1.0` 分支构建，保留 1.0.0 三份历史归档。后端只更新版本常量，IPC v1、硬件读写逻辑及阶段四 `KEEP_READ_ONLY` 结论保持不变。
+
+- **安装和升级**　普通双击 `Setup.cmd`，向导在受保护的暂存目录校验 15 项载荷，包含服务工具、Rust 托盘和 WPF 主程序。机器阶段复用旧服务，启动服务并更新卸载项。普通用户阶段用 `getSnapshot` 确认 `serviceVersion="1.1.0"` 后才配置用户入口与启动应用。首帧 `Busy` 可在读取预算内重试。
+- **托盘和窗口**　桌面及开始菜单快捷方式使用 `MechrevoTray.exe --open` 和 `MechrevoControl.exe,0` 图标，登录自启只运行原生托盘。向导排查同会话目录外竞争宿主，连续核对安装路径、PID、创建时间和 `HostReady`。新宿主须为本次启动的进程。若转发进程以 `0` 退出，仍须确认启动前的原宿主持续运行。同名外部入口保留，公用和个人旧入口按权限迁移并提示。
+- **失败恢复**　取消 UAC 或机器阶段失败时，向导核对原文件及事务状态，按白名单保留原演示、只读、诊断和私有管道参数。命令行无法确认时提示手动启动。管理员通过桌面用户令牌恢复应用。
+- **退出和卸载**　管理员先在当前会话发退出事件，再持有进程句柄核验路径。新装失败回滚和旧版卸载事务重放都先关闭安装目录内的应用，停服后复查电源备份，实际删服前再次检查。发现备份时保留服务注册和事务。在线关闭日用流畅只写一次并读回。受保护的 `tx.json` 记录 `powerConfirmed`。已停服且无备份时，重试卸载跳过离线 IPC。计划任务清理失败不改变原始退出码 `23` 或 `24`。
+- **实机验收结果（2026-12-13）**　普通用户双击桌面 `Setup.cmd` 一次通过 `1.0.0 -> 1.1.0` 原地升级：复用原服务并落位 `Service=1.1.0`、ARP `DisplayVersion=1.1.0`、`HKCU\Run\MechrevoControl` 迁移为 `"C:\Program Files\MechrevoControl\MechrevoTray.exe"`、桌面及开始菜单快捷方式均迁移为 `MechrevoTray.exe --open`（沿用 `MechrevoControl.exe,0` 图标）。用户实测托盘菜单、OSD、重复打开主窗及关窗退出全部正常；关闭主窗后 `MechrevoControl.exe` 完全退出（`0 MB`），仅剩 `MechrevoTray.exe`（`1.66 MB` 专用工作集、`211` 句柄、`5` 线程、34 个已加载模块中 0 个 D3D/DXGI/D2D/WPF/CLR/WMI/PDH/WebView2）与 `MechrevoCheck.exe`（活跃探针后 `17.97–18.49 MB` / `1,031–1,044` 句柄）；`frontend/Test.ps1 -LiveVerify` 在 `1.1.0` 服务上通过（`Gen=0`、`Rev=72 -> 76`、`performance -> balanced -> performance`、`hotkeyStream=True`、`Live frontend integration passed=True`）。重新登录静默自启与实机卸载留待后续按需复核。
+
+完整发布构建通过四套回归测试，后端 **127/127**、前端 **410/410**、Rust 托盘 **73/73**、安装器 **381/381**，合计 **991/991**，0 失败、0 警告。其中安装器有 364 项独立检查和 17 项随发布包执行的检查。隔离测试用原 1.0.0 归档重建旧目录，模拟新版发布后托盘和主窗口重新启动、写入卸载项失败，逐文件比对回滚结果，确认托盘文件已移除、服务和卸载项已恢复、旧快捷方式和自启命令保持原样。篡改托盘的测试覆盖普通用户预检和受保护暂存区复验。预检失败时不会发送退出请求或申请提权。其他回归覆盖双进程退出、便携版路径保护和日用流畅恢复。
+
+`Build-Release.ps1` 依次构建后端、前端和原生托盘。托盘没有外部 crate，开启 `-D warnings`，通过 Clippy、rustfmt、x64 GUI 子系统和禁用 DLL 静态导入检查。Windows PowerShell 5.1 对构建、安装和包内脚本执行 AST 检查，覆盖 `tray/Build.ps1`、`tray/Test.ps1`、`tray/Cargo.ps1` 和 `tray/Measure-Idle.ps1`。测量脚本实际运行仍需 PowerShell 7。三份 ZIP 通过逐文件 SHA-256、CRC 和全部回归后，在同一笔 NTFS TxF 事务内移动并复核 SHA-256。提交后另行复核落盘文件，区分提交前回滚与提交后复核失败。
+
+| 发布包 | SHA-256 |
+|---|---|
+| [dist/MechrevoControl-1.1.0.zip](../dist/MechrevoControl-1.1.0.zip) | `5EAD39CAF2D990C3BCA6637A948FD3AB587AC10CD0A0C56F3EACEFC5164BC0BC` |
+| [backend/dist/Mechrevo-1.1.0.zip](../backend/dist/Mechrevo-1.1.0.zip) | `D4D632633C8AB4C0BEB550175AD3A7A046F5F9041F9C2D8B3AF8C6940916DABB` |
+| [frontend/dist/MechrevoControl-Frontend-1.1.0.zip](../frontend/dist/MechrevoControl-Frontend-1.1.0.zip) | `37DC077C272B5619D6DAB207F97B84DA7384ADB1C30CF17408228AA1CB2D8C75` |
+
+## v1.0.0 历史统一发布（2026-12-03 安装器修订）
 
 前后端版本统一为 `1.0.0`，沿用 IPC v1 与阶段四的 `KEEP_READ_ONLY` 决策。完整解压统一包后，普通双击 `Setup.cmd` 安装或原位升级。卸载入口位于 Windows「应用和功能」和安装目录的 `Uninstall.cmd`，可保留或清理个人设置。两阶段向导将系统服务和当前用户的桌面配置分别交给提权进程和普通用户进程处理。
 
@@ -36,7 +56,7 @@
 |---|---|
 | `Desktop\Mechrevo-Control\app\` | 开箱即用的桌面程序（`MechrevoControl.exe`、`Start-Demo.cmd`、`README-运行说明.txt`） |
 | `Desktop\Mechrevo-Control\app\backend-tools\` | 后端服务安装、检测与实验脚本（`MechrevoCheck.exe`、`Install.cmd`、`ServiceSwitchTest.cmd`、`OemPowerTest.cmd` 等） |
-| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库（干净跟踪 `main` 分支） |
+| `Desktop\Mechrevo-Control\repo\` | Git 源码仓库，本次发布分支为 `release/v1.1.0` |
 | `Desktop\Mechrevo-Control\Driver\` | 原厂 25 个驱动/控制中心软件包（仅作只读参考；原 `Mechrevo-0.3.0-Integration` 历史临时目录已移除） |
 
 ---

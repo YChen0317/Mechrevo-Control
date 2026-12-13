@@ -13,6 +13,34 @@ using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 using MechrevoControl.Frontend;
 
+#if ISOLATED_TESTS
+// Bind SessionHardware's Registry.CurrentUser to an empty profile in this
+// assembly only, including background reads from hosted WPF windows.
+namespace MechrevoControl.Frontend
+{
+    internal static class Registry
+    {
+        internal static class CurrentUser
+        {
+            internal static int Reads, Writes;
+
+            internal static Microsoft.Win32.RegistryKey OpenSubKey(string name, bool writable)
+            {
+                if (writable) return CreateSubKey(name);
+                Interlocked.Increment(ref Reads);
+                return null;
+            }
+
+            internal static Microsoft.Win32.RegistryKey CreateSubKey(string name)
+            {
+                Interlocked.Increment(ref Writes);
+                throw new InvalidOperationException("Registry writes are disabled in isolated tests");
+            }
+        }
+    }
+}
+#endif
+
 internal static class ClientTests
 {
     private static int _passed;
@@ -101,6 +129,10 @@ internal static class ClientTests
         RunMockPipeIntegrationTests();
         RunStatusStandbyTests();
         RunHostedLifecycleTest();
+#if ISOLATED_TESTS
+        AssertTrue(SessionHardware.ReadStartupEnabled() == false && Registry.CurrentUser.Reads > 0 &&
+            Registry.CurrentUser.Writes == 0, "Session startup probes use only the isolated registry");
+#endif
 
         Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
         return _failed == 0 ? 0 : 1;

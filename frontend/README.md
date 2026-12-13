@@ -1,6 +1,6 @@
-# 机械革命控制台 Windows 前端（WPF / IPC v1）
+﻿# 机械革命控制台 Windows 前端（WPF / IPC v1）
 
-简体中文 Windows 桌面前端 `1.1.0`，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 1.0.0 和兼容的 0.3.1–0.6.0 后端。
+简体中文 Windows 桌面前端 `1.1.0`，以普通交互用户权限运行，通过命名管道 `\\.\pipe\Mechrevo.Control.v1` 接入 1.1.0、1.0.0 和兼容的 0.3.1–0.6.0 后端。
 
 ## 技术栈与目录
 
@@ -22,7 +22,13 @@
 
 ### 按需主窗口
 
-从独立包解压前端，将同版 [MechrevoTray.exe](../tray/README.md) 放入同一目录。运行 `MechrevoTray.exe --open` 会常驻托盘并打开主窗口。重复运行可恢复最小化的窗口。普通用户登录自启使用 `MechrevoTray.exe`，不附加 `--open`。本轮不修改 1.0.0 统一包或现有快捷方式。
+完整解压 [v1.1.0 统一包](../dist/MechrevoControl-1.1.0.zip)，普通双击 `Setup.cmd`。向导把 [MechrevoTray.exe](../tray/README.md) 和 `MechrevoControl.exe` 放在同一目录。安装完成后，向导以普通权限核对服务版本，默认启动 `MechrevoTray.exe --open`，并确认当前会话的常驻托盘已就绪。
+
+从 1.0.0 升级时，向导将安装目录所属的开始菜单和桌面快捷方式改为 `MechrevoTray.exe --open`，保留 `MechrevoControl.exe,0` 图标。登录自启只运行 `MechrevoTray.exe`。其他目录的同名快捷方式和自启项会保留。直接管理员安装处理公用快捷方式，旧个人入口请用原用户普通双击 `Setup.cmd` 迁移。
+
+向导在启动前和验收期间检查默认生产管道。若同一会话出现目录外竞争实例，请先退出它。验收要求安装目录内有稳定的托盘进程且 `HostReady` 已置位。若本次启动的进程负责转发 `--open`，它须以 `0` 退出，接收转发的原宿主须保持相同的 PID 和进程创建时间。启动前没有宿主、同目录进程接管、PID 复用或转发超时都会报告失败。窗口是否显示仍需实机验收。
+
+取消提权或安装失败时，向导先核对原程序哈希和事务状态，再以普通用户权限尝试恢复。托盘保留 `--no-writes`，省略一次性的 `--open`。WPF 保留 `--demo` 并带上 `--minimized`。两者都会保留 `--allow-elevated` 和合法的私有管道名。向导将 `--pipe 名称` 规范为程序接受的 `--pipe=名称`。遇到未知参数、命令行不可读或同一程序有多个实例时，向导会跳过自动恢复并提示手动启动。
 
 - 传入 `--window-only` 或检测到同会话、同管道的 `HostReady` 事件已置位时，WPF 只负责主窗口。关闭窗口会结束 WPF 进程，最小化时保留任务栏入口。独立模式下的 `closeToTray` 设置会保留。
 - 托管时原生托盘负责图标、OSD、按电源切换刷新率和 Win 键锁。窗口保留最近热键记录，通过命名事件通知托盘重载设置、请求锁定或解锁 Win 键，并在 1.8 秒内异步等待确认、复核真实状态。超时不重发，状态未知时禁用该控件。托盘退出或崩溃时，标题和诊断页会提示离线。
@@ -76,14 +82,14 @@ powershell -ExecutionPolicy Bypass -File .\frontend\Build.ps1
 powershell -ExecutionPolicy Bypass -File .\frontend\Test.ps1
 ```
 
-测试版本只允许随机私有测试管道，已移除旧的实机切档入口。托管生命周期测试使用模拟托盘对象和临时设置文件，验证重复激活、最小化、关闭、设置回传和 Win 键锁状态。自启命令使用注入的文件存在性检查，不写注册表。
+默认 `Test.ps1` 仅编译隔离测试（只允许随机私有测试管道，不触碰实机生产管道）；传入 `-LiveVerify` 可选针对本机运行中的生产服务执行只读连接、双向切档回滚与热键流验收。托管生命周期测试使用模拟托盘对象和临时设置文件，验证重复激活、最小化、关闭、设置回传和 Win 键锁状态。自启命令使用注入的文件存在性检查。隔离测试程序集用空配置替身接管注册表访问，包括 WPF 后台会话快照读取，避免访问真实 `HKCU\Run`。
 
-## 1.0.0 历史发布校验
+## v1.1.0 发布校验
 
-后端 **127/127**、前端 **294/294**、安装器 **221/221** 项通过。
+完整发布构建通过四套回归测试，后端 **127/127**、前端 **410/410**、Rust 托盘 **73/73**、安装器 **381/381**，合计 **991/991**，0 失败、0 警告。Dove4 Rev05 已完成 `1.0.0 -> 1.1.0` 原地升级、关窗后 WPF 彻底退出（仅留服务与 `1.66 MB` Rust 托盘常驻）及 `frontend/Test.ps1 -LiveVerify`（`Service=1.1.0`）实机验收。独立前端包只含窗口程序、演示入口和运行说明，完整混合架构请使用统一包。
 
 | 发布包 | SHA-256 |
 |---|---|
-| [统一包](../dist/MechrevoControl-1.0.0.zip) | `55D7F2F7F8D52E596ACE46B9A837139AFA9EE9879FA10F062376FFA24339996E` |
-| [独立后端包](../backend/dist/Mechrevo-1.0.0.zip) | `0984E2C25F8B93C93794EF6BE14E6D678164A0E8835B459C445A0A2CF04E6F9E` |
-| [独立前端包](../frontend/dist/MechrevoControl-Frontend-1.0.0.zip) | `85937E0F4794276FDE389553B7B8C1B8C4E37E3209A10813E879198D6FB9BB3E` |
+| [dist/MechrevoControl-1.1.0.zip](../dist/MechrevoControl-1.1.0.zip) | `5EAD39CAF2D990C3BCA6637A948FD3AB587AC10CD0A0C56F3EACEFC5164BC0BC` |
+| [backend/dist/Mechrevo-1.1.0.zip](../backend/dist/Mechrevo-1.1.0.zip) | `D4D632633C8AB4C0BEB550175AD3A7A046F5F9041F9C2D8B3AF8C6940916DABB` |
+| [frontend/dist/MechrevoControl-Frontend-1.1.0.zip](../frontend/dist/MechrevoControl-Frontend-1.1.0.zip) | `37DC077C272B5619D6DAB207F97B84DA7384ADB1C30CF17408228AA1CB2D8C75` |
