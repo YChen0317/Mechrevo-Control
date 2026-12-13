@@ -1,13 +1,22 @@
+param([string]$OutputExe = (Join-Path $PSScriptRoot 'build\MechrevoTray.exe'))
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'Cargo.ps1')
-$dir = Join-Path $PSScriptRoot 'build'
+$exe = [IO.Path]::GetFullPath($OutputExe)
+$dir = [IO.Path]::GetDirectoryName($exe)
 New-Item -Path $dir -ItemType Directory -Force | Out-Null
-$exe = Join-Path $dir 'MechrevoTray.exe'
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'target\release\MechrevoTray.exe') -Destination $exe -Force
 
 # Native RT_VERSION without a resource compiler or a runtime dependency.
 if (-not ('TrayVersionResource' -as [type])) {
-    Add-Type -TypeDefinition @'
+    $options = @{}
+    if ($PSVersionTable.PSVersion.Major -eq 5) {
+        $compiler = [CodeDom.Compiler.CompilerParameters]::new()
+        $compiler.GenerateInMemory = $true
+        $compiler.CompilerOptions = '/langversion:5 /utf8output /codepage:65001 /warnaserror+'
+        [void]$compiler.ReferencedAssemblies.Add('System.dll')
+        $options.CompilerParameters = $compiler
+    }
+    Add-Type @options -TypeDefinition @'
 using System;
 using System.IO;
 using System.Text;

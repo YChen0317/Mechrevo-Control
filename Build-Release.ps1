@@ -32,13 +32,20 @@ $dist = Join-Path $root 'dist'
 [void][IO.Directory]::CreateDirectory($dist)
 $lock = [IO.FileStream]::new((Join-Path $dist '.release.lock'),'OpenOrCreate','ReadWrite','None',4096,'DeleteOnClose')
 $work = Join-Path $dist ('release-' + [guid]::NewGuid().ToString('N'))
-$back = Join-Path $work 'backend.zip'
-$front = Join-Path $work 'frontend.zip'
-$package = Join-Path $work 'unified.zip'
+$back = Join-Path $work "Mechrevo-$InstallerVersion.zip"
+$front = Join-Path $work "MechrevoControl-Frontend-$InstallerVersion.zip"
+$tray = Join-Path $work 'MechrevoTray.exe'
+$package = Join-Path $work "MechrevoControl-$InstallerVersion.zip"
 try {
     [void][IO.Directory]::CreateDirectory($work)
     & (Join-Path $root 'backend\Build.ps1') -OutputZip $back
     & (Join-Path $root 'frontend\Build.ps1') -OutputZip $front
+    & (Join-Path $root 'tray\Build.ps1') -OutputExe $tray
+    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($tray).FileVersion -cne $InstallerVersion -or
+        [Reflection.AssemblyName]::GetAssemblyName("$root\frontend\build\MechrevoControl.exe").Version.ToString(3) -cne $InstallerVersion -or
+        ![IO.File]::ReadAllText("$root\backend\ControlService.cs").Contains(('const string Version = "{0}";' -f $InstallerVersion))) {
+        throw 'Component versions disagree with the installer'
+    }
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     foreach ($class in 'InstallerNative','ReleaseFiles') {
         & $csc /nologo /langversion:5 /utf8output /codepage:65001 /warnaserror+ /target:library /r:System.Web.Extensions.dll "/out:$work\$class.dll" "$root\installer\$class.cs"
@@ -49,10 +56,11 @@ try {
     $packageMap = @{}
     foreach ($file in $BackendFiles) { $backMap[$file] = Join-Path $root "backend\$file" }
     foreach ($file in $UnifiedTools) { $packageMap["backend-tools/$file"] = $backMap[$file] }
-    foreach ($file in $FrontendFiles) {
+    foreach ($file in $StandaloneFrontendFiles) {
         $frontMap[$file] = Join-Path $root "frontend\build\$file"
         $packageMap[$file] = $frontMap[$file]
     }
+    $packageMap['MechrevoTray.exe'] = $tray
     foreach ($file in $InstalledScripts + @('Setup.cmd')) {
         $packageMap[$file] = Join-Path $root "installer\$file"
     }
@@ -79,23 +87,36 @@ try {
             [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$packageMap[$name],$name)
         }
     } finally { $archive.Dispose() }
+    $candidates = @($package,$back,$front)
+    $digests = @{}
+    foreach ($zip in $candidates) { $digests[$zip] = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash }
     Test-ReleaseZip $package $packageMap
     Test-ReleaseZip $back $backMap
     Test-ReleaseZip $front $frontMap
-    foreach ($zip in $package,$back,$front) {
+    foreach ($zip in $candidates) {
         $out = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($zip))
         [void][IO.Directory]::CreateDirectory($out)
         & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $out
         if ($LASTEXITCODE) { throw "ZIP CRC verification failed: $zip" }
+        if ((Get-FileHash -LiteralPath $zip).Hash -ne $digests[$zip]) { throw "Candidate changed during verification: $zip" }
+        Write-Host "Verified file SHA-256 and CRC: $zip"
     }
     & (Join-Path $root 'backend\Test.ps1')
     & (Join-Path $root 'frontend\Test.ps1')
-    & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work 'unified')
+    & (Join-Path $root 'tray\Test.ps1')
+    & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work "MechrevoControl-$InstallerVersion")
     if ($LASTEXITCODE) { throw 'Installer tests failed' }
     [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$work\ReleaseFiles.dll"))
     $final = @("$dist\MechrevoControl-$InstallerVersion.zip","$root\backend\dist\Mechrevo-$InstallerVersion.zip","$root\frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip")
-    [ReleaseFiles]::Publish(@($package,$back,$front),$final)
-    foreach ($zip in $final) { Write-Host ("{0}  {1}" -f (Get-FileHash -LiteralPath $zip).Hash,$zip) }
+    $expected = @(foreach ($zip in $candidates) { $digests[$zip] })
+    [ReleaseFiles]::Publish($candidates,$final,$expected)
+    try {
+        for ($i=0; $i -lt $final.Count; $i++) {
+            $hash = (Get-FileHash -LiteralPath $final[$i]).Hash
+            if ($hash -ne $expected[$i]) { throw "Published ZIP mismatch: $($final[$i])" }
+            Write-Host ("{0}  {1}" -f $hash,$final[$i])
+        }
+    } catch { throw "Post-commit verification failed. New packages may already be on disk. No rollback was performed. $_" }
 } finally {
     try {
         if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($work)) -eq $dist -and [IO.Path]::GetFileName($work) -match '^release-[a-f0-9]{32}$') {

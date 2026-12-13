@@ -5,44 +5,10 @@
 $ErrorActionPreference = 'Stop'
 $env:PSModulePath = Join-Path $PSHOME 'Modules'
 
-# Apps & Features can start its uninstaller already elevated. Run profile cleanup
-# with the interactive shell user's limited token, even for over-the-shoulder UAC.
 function Invoke-DesktopCleanup($ScriptPath, $Dir, [bool]$RemoveData) {
-    $session = (Get-Process -Id $PID).SessionId
-    $shellPid = [Mechrevo.Installer.Desktop]::ShellPid()
-    if (!$shellPid) {
-        if ($session -eq 0) { throw '此会话无交互用户令牌。' }
-        throw '请在需要卸载的用户桌面会话中运行 Uninstall.cmd。'
-    }
-    $explorer = Get-CimInstance Win32_Process -Filter "ProcessId=$shellPid AND SessionId=$session"
-    $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid
-    if ($owner.ReturnValue -ne 0 -or !$owner.Sid) { throw '无法确定当前桌面用户。' }
-    $scheduler = New-Object -ComObject Schedule.Service
-    $scheduler.Connect()
-    $folder = $scheduler.GetFolder('\')
-    $name = 'MechrevoControl-Uninstall-' + [Guid]::NewGuid().ToString('N')
-    $definition = $scheduler.NewTask(0)
-    $definition.Principal.UserId = $owner.Sid
-    $definition.Principal.LogonType = 3 # TASK_LOGON_INTERACTIVE_TOKEN
-    $definition.Principal.RunLevel = 0 # TASK_RUNLEVEL_LUA
-    $definition.Settings.DisallowStartIfOnBatteries = $false
-    $definition.Settings.StopIfGoingOnBatteries = $false
-    $action = $definition.Actions.Create(0)
-    $action.Path = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $action.WorkingDirectory = $env:windir
-    $action.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "{0}" -UserCleanupStage -Unattended -InstallDir "{1}"' -f $ScriptPath, $Dir
-    if ($RemoveData) { $action.Arguments += ' -RemoveUserData' }
-    $task = $folder.RegisterTaskDefinition($name, $definition, 2, $owner.Sid, $null, 3)
-    try {
-        [void]$task.RunEx($null, 4, $session, $null)
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        while ($task.State -in @(2,4)) {
-            if ($timer.Elapsed.TotalSeconds -gt 70) { $task.Stop(0); throw [IO.InvalidDataException]::new('用户清理超时，无法确认电源恢复结果。') }
-            Start-Sleep -Milliseconds 100
-        }
-        if ($task.LastTaskResult -eq 23) { throw [IO.InvalidDataException]::new('日用流畅恢复未确认。') }
-        if ($task.LastTaskResult -ne 0) { throw "用户清理失败（$($task.LastTaskResult)）。" }
-    } finally { $folder.DeleteTask($name, 0) }
+    $command = '-File "{0}" -UserCleanupStage -Unattended -InstallDir "{1}"' -f $ScriptPath, $Dir
+    if ($RemoveData) { $command += ' -RemoveUserData' }
+    Invoke-DesktopCommand $command
 }
 
 function Read-PinnedCore($Path,$Pin,[switch]$Library) {
@@ -76,6 +42,7 @@ try {
     if (!$InstallDir) { $InstallDir = Get-DefaultInstallDir }
     $dir = Get-InstallPath $InstallDir
     $ops = New-WindowsOperations
+    $ops.Interactive = !$Unattended
     $ops.Elevate = {
         param($entry,$target)
         Invoke-ElevatedStage '& $a[0] -ElevatedStage -InstallDir $a[1] -Unattended:$quiet' @($entry,$target) $Unattended
@@ -86,7 +53,8 @@ try {
     Import-InstallerNative $PSScriptRoot
     if ($UserCleanupStage) {
         if ($admin) { throw '需要普通用户令牌。' }
-        try { Restore-DailySmooth $ops } catch { [Console]::Error.WriteLine($_); exit 23 }
+        try { & $ops.ExitSession $dir $false $true } catch { [Console]::Error.WriteLine($_); exit 24 }
+        try { Confirm-UninstallPower $ops } catch { [Console]::Error.WriteLine($_); exit 23 }
         Uninstall-User $dir $ops -RemoveUserData:$RemoveUserData
         exit 0
     }
@@ -107,7 +75,10 @@ try {
     exit 0
 } catch {
     if ($ElevatedStage -or $RunnerTransaction) { throw }
+    $code = if ($_.Exception -is [IO.InvalidDataException]) { 23 }
+            elseif ($_.Exception -is [OperationCanceledException]) { 24 }
+            else { 1 }
     [Console]::Error.WriteLine($_.Exception.Message)
     if (!$Unattended -and !$ElevatedStage -and !$UserCleanupStage -and !$RunnerTransaction) { [void](Read-Host '按回车关闭') }
-    exit 1
+    exit $code
 }

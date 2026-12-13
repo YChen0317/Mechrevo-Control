@@ -1,4 +1,4 @@
-﻿param([string]$OutputZip = (Join-Path $PSScriptRoot 'dist\Mechrevo-1.0.0.zip'))
+﻿param([string]$OutputZip = (Join-Path $PSScriptRoot 'dist\Mechrevo-1.1.0.zip'))
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {

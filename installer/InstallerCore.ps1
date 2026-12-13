@@ -1,9 +1,10 @@
 ﻿# Shared by the extracted package, installed uninstaller and offline tests.
-$InstallerVersion = '1.0.0'
+$InstallerVersion = '1.1.0'
 $ProductName = '机械革命控制台'
 $ArpSubKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
-$FrontendFiles = @('MechrevoControl.exe', 'Start-Demo.cmd', 'README-运行说明.txt')
+$StandaloneFrontendFiles = @('MechrevoControl.exe', 'Start-Demo.cmd', 'README-运行说明.txt')
+$FrontendFiles = $StandaloneFrontendFiles + @('MechrevoTray.exe')
 $InstalledScripts = @('Uninstall.cmd', 'Uninstall.ps1', 'InstallerCore.ps1','InstallerNative.dll')
 $BackendFiles = @('MechrevoCheck.exe', 'Install.cmd', 'Update.cmd', 'Update.ps1', 'Uninstall.cmd',
     'Probe.cmd', 'ServiceSwitchTest.cmd', 'OemPowerTest.cmd', 'OemPowerTest.ps1', 'SwitchTest.cmd', 'SwitchTest.ps1')
@@ -11,6 +12,8 @@ $UnifiedTools = @($BackendFiles | Where-Object { $_ -notin @('Install.cmd','Upda
 $PayloadFiles = $FrontendFiles + $InstalledScripts + @($UnifiedTools | ForEach-Object { "backend-tools\$_" })
 $InstallerAdmins = 'S-1-5-32-544'
 $InstallerWriteMask = 0x500d0156
+$TrayExitEvent = 'Local\MechrevoControl.Tray.Exit.mechrevo.control.v1'
+$WindowExitEvent = 'Local\MechrevoControl.Frontend.Exit.Live_Mechrevo_Control_v1'
 
 function Get-InstallPath([string]$Path) {
     if ($Path -notmatch '^[a-z]:\\' -or $Path.Substring(2) -match '[<>:"|?*/\x00-\x1f]' -or
@@ -48,13 +51,31 @@ function Assert-NoLinks([string]$Path) {
     }
 }
 
-function Assert-Payload([string]$Source) {
+function Read-PayloadManifest($Path,$ExpectedHash) {
+    Assert-NoLinks $Path
+    if ((Get-FileHash -LiteralPath $Path).Hash -ne $ExpectedHash) { throw '载荷清单 SHA-256 不匹配。' }
+    $hashes = Import-PowerShellDataFile -LiteralPath $Path
+    if ($hashes.Count -ne $PayloadFiles.Count) { throw '载荷清单项目数不匹配。' }
+    return $hashes
+}
+
+function Assert-PayloadDigest($Path,$Name,$Hashes) {
+    if ($Hashes[$Name] -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $Path).Hash -ne $Hashes[$Name]) {
+        throw "载荷 SHA-256 不匹配：$Name"
+    }
+}
+
+function Assert-Payload([string]$Source,$ManifestHash) {
+    # Reject damaged media before asking running applications to exit.
+    # The privileged stage independently verifies its own protected copies.
+    $hashes = Read-PayloadManifest (Join-Path $Source 'PayloadManifest.psd1') $ManifestHash
     foreach ($file in $PayloadFiles + @('Setup.cmd', 'Setup.ps1')) {
         $path = Join-Path $Source $file
         Assert-NoLinks $path
         if (![IO.File]::Exists($path) -or (Get-Item -LiteralPath $path).Length -eq 0) {
             throw "发布包缺少文件或文件为空：$file。请完整解压统一发布包。"
         }
+        if ($file -in $PayloadFiles) { Assert-PayloadDigest $path $file $hashes }
     }
 }
 
@@ -80,6 +101,7 @@ function Assert-Installation($Dir, $Ops) {
     if ($exists) {
         if (![IO.Directory]::Exists($Dir)) { throw "目标不是目录：$Dir" }
         # Only descend into the known tools directory after rejecting links.
+        # Inventory what actually exists. Service-only and 1.0.0 trees have no tray.
         $allowed = $PayloadFiles + @('MechrevoCheck.exe')
         $items = @(Get-ChildItem -LiteralPath $Dir -Force)
         if (!$service -and !$arp) { throw "目标为未注册的目录，请选择专用子目录：$Dir" }
@@ -155,18 +177,14 @@ function New-VerifiedStage($Source, $Stage, $Ops) {
     $manifest = Join-Path $Stage 'PayloadManifest.psd1'
     Assert-NoLinks (Join-Path $Source 'PayloadManifest.psd1')
     Copy-InstallerFile (Join-Path $Source 'PayloadManifest.psd1') $manifest $Ops
-    if ((Get-FileHash -LiteralPath $manifest).Hash -ne $Ops.ManifestHash) { throw '载荷清单 SHA-256 不匹配。' }
-    $hashes = Import-PowerShellDataFile -LiteralPath $manifest
-    if ($hashes.Count -ne $PayloadFiles.Count) { throw '载荷清单项目数不匹配。' }
+    $hashes = Read-PayloadManifest $manifest $Ops.ManifestHash
     & $Ops.CreateDirectory (Join-Path $Stage 'backend-tools')
     foreach ($file in $PayloadFiles) {
         $src = Join-Path $Source $file
         Assert-NoLinks $src
         $dest = Join-Path $Stage $file
         Copy-InstallerFile $src $dest $Ops
-        if ($hashes[$file] -notmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $dest).Hash -ne $hashes[$file]) {
-            throw "载荷 SHA-256 不匹配：$file"
-        }
+        Assert-PayloadDigest $dest $file $hashes
     }
 }
 
@@ -240,6 +258,33 @@ function New-Transaction($Kind,$Dir,$Id,$Old,$Ops) {
         restartOld=$false; parents=$parents; existed=$Old.Exists; files=$Old.Files; service=$Old.Service; oldService=$Old.ServiceState; arp=$Old.Arp }
 }
 
+function Assert-RestoredTree($Tx,$Ops) {
+    $dir = $Tx.targetDir
+    if ([IO.Directory]::Exists($dir) -ne $Tx.existed) { throw "回滚目录状态不符：$dir" }
+    if (!$Tx.existed) { return }
+    $expected = @{}
+    foreach ($file in $Tx.files) { $expected[(Join-Path $dir $file.name)] = $file.hash }
+    # Do not descend into unexpected directories or reparse points.
+    $items = @(Get-ChildItem -LiteralPath $dir -Force)
+    foreach ($item in $items) {
+        if ($item.PSIsContainer -and $item.Name -eq 'backend-tools') {
+            Assert-NoLinks $item.FullName
+            & $Ops.CheckPermissions $item.FullName
+            $items += @(Get-ChildItem -LiteralPath $item.FullName -Force)
+        }
+    }
+    foreach ($item in $items) {
+        $path = $item.FullName
+        if ($item.PSIsContainer -and $path -eq "$dir\backend-tools") { continue }
+        Assert-NoLinks $path
+        & $Ops.CheckPermissions $path
+        if ($item.PSIsContainer -or !$expected.ContainsKey($path)) { throw "回滚目录残留非原版文件：$path" }
+        if ((Get-FileHash -LiteralPath $path).Hash -ne $expected[$path]) { throw "回滚文件校验失败：$path" }
+        $expected.Remove($path)
+    }
+    if ($expected.Count) { throw "回滚缺少原版文件：$($expected.Keys -join ', ')" }
+}
+
 function Undo-Install($Tx, $Ops) {
     Assert-TxPaths $Tx $Ops
     $dir = $Tx.targetDir
@@ -253,20 +298,26 @@ function Undo-Install($Tx, $Ops) {
                 & $Ops.CheckDependents
                 & $Ops.ClearRecovery
                 & $Ops.RollbackStop $dir
-                if (!$Tx.service) { & $Ops.DeleteService }
+                if (!$Tx.service) {
+                    # The new service may have accepted a power change before ARP failed.
+                    Close-InstalledApps $dir $Ops
+                    Assert-NoDailySmoothBackup $Ops
+                    & $Ops.DeleteService
+                }
             }
-            Remove-CheckedTree $dir $Ops
+            # A shortcut or another session may have reopened the published tree.
+            # Keep restoringFiles and the untouched backup until removal succeeds.
+            try {
+                Close-InstalledApps $dir $Ops
+                Remove-CheckedTree $dir $Ops
+                if (Test-Path -LiteralPath $dir) { throw "新目录仍存在：$dir" }
+            } catch { throw "回滚未能关闭应用或移除新版目录，事务保留，请重试：$_" }
         }
     }
     if ([IO.Directory]::Exists($Tx.backupDir)) {
         Invoke-FileRetry { [IO.Directory]::Move($Tx.backupDir,$dir) }
     }
-    foreach ($file in $Tx.files) {
-        $path = Join-Path $dir $file.name
-        Assert-NoLinks $path
-        & $Ops.CheckPermissions $path
-        if ((Get-FileHash -LiteralPath $path).Hash -ne $file.hash) { throw "回滚文件校验失败：$path" }
-    }
+    Assert-RestoredTree $Tx $Ops
     if ($Tx.service -and $Tx.phase -ne 'prepared') {
         if (!([IO.File]::Exists("$dir\MechrevoCheck.exe")) -or (& $Ops.ReadService) -ne $Tx.service) {
             throw '原服务程序或注册路径尚未恢复。'
@@ -288,17 +339,33 @@ function Undo-Install($Tx, $Ops) {
     Clear-Journal $Ops
 }
 
+function Stop-ServiceForRemoval($Tx,$Ops) {
+    Assert-NoDailySmoothBackup $Ops
+    if (!(& $Ops.ReadService)) { return $false }
+    & $Ops.CheckDependents
+    if ((& $Ops.ServiceStatus) -ne 'Stopped') {
+        Assert-NoDailySmoothBackup $Ops
+        & $Ops.StopService
+    }
+    Assert-NoDailySmoothBackup $Ops
+    # Old journals and unattended removals without a desktop token can only
+    # record confirmation once the service is offline and the backup is absent.
+    if (!$Tx.PSObject.Properties['powerConfirmed'] -or $Tx.powerConfirmed -ne $true) {
+        $Tx | Add-Member -NotePropertyName powerConfirmed -NotePropertyValue $true -Force
+        Save-Journal $Tx $Ops 'removing'
+    }
+    return $true
+}
+
 function Complete-Uninstall($Tx, $Ops) {
     Assert-TxPaths $Tx $Ops
     $dir = $Tx.targetDir
+    Close-InstalledApps $dir $Ops
+    Assert-NoDailySmoothBackup $Ops
     # Preserve a callable external ARP entry throughout removal of the installed scripts.
     $retry = Get-ArpValues $dir 0 $Tx.runnerDir
     & $Ops.WriteArp $retry
-    if (& $Ops.ReadService) {
-        & $Ops.CheckDependents
-        & $Ops.StopService
-        & $Ops.DeleteService
-    }
+    if (Stop-ServiceForRemoval $Tx $Ops) { & $Ops.DeleteService }
     & $Ops.WaitAbsent
     if (& $Ops.ReadService) { throw '服务仍待删除，请重启后重试卸载。' }
     Remove-CheckedTree $dir $Ops
@@ -329,7 +396,12 @@ function Recover-Transaction($Ops,$Target,[scriptblock]$BeforeRemoval) {
     Assert-TxPaths $tx $Ops
     if ($tx.kind -eq 'install') { Undo-Install $tx $Ops }
     else {
-        if ($BeforeRemoval -and $tx.targetDir -eq $Target) { & $BeforeRemoval (Join-Path $nativeDir 'Uninstall.ps1') }
+        # A 1.0.0 runner stops and deletes in succession with no backup check.
+        # Finish the guarded stop here, after any interactive power restoration.
+        Close-InstalledApps $tx.targetDir $Ops
+        if ($BeforeRemoval -and $tx.targetDir -eq $Target) { $null = & $BeforeRemoval (Join-Path $nativeDir 'Uninstall.ps1') }
+        [void](Stop-ServiceForRemoval $tx $Ops)
+        Assert-NoDailySmoothBackup $Ops
         & $Ops.RunUninstaller $tx
     }
 }
@@ -379,7 +451,7 @@ function Install-Machine($Source, $InstallDir, $Ops) {
             & $Ops.CheckPermissions ([IO.Path]::GetDirectoryName($dir))
             & $Ops.CheckPermissions $tx.publishDir
             $size = Copy-Payload $stage $tx.publishDir $Ops
-            & $Ops.CloseFrontend "$dir\MechrevoControl.exe"
+            Close-InstalledApps $dir $Ops
             if ($old.Service -and $old.ServiceState.State -eq 'Running') {
                 & $Ops.CheckDependents
                 $current = & $Ops.ServiceState
@@ -421,18 +493,36 @@ function Uninstall-Machine($InstallDir,$Ops,[scriptblock]$BeforeRemoval) {
     foreach ($name in @('Uninstall.ps1','InstallerCore.ps1','InstallerNative.dll')) {
         Copy-InstallerFile (Join-Path $dir $name) (Join-Path $tx.runnerDir $name) $Ops $true
     }
-    & $Ops.CloseFrontend "$dir\MechrevoControl.exe"
-    if ($BeforeRemoval) { & $BeforeRemoval (Join-Path $tx.runnerDir 'Uninstall.ps1') }
+    try {
+        # The ordinary caller already passed Confirm-UninstallPower before UAC.
+        # A direct administrator invocation obtains that result from the desktop.
+        $confirmed = $true
+        if ($BeforeRemoval) {
+            Close-InstalledApps $dir $Ops
+            $confirmed = & $BeforeRemoval (Join-Path $tx.runnerDir 'Uninstall.ps1')
+        }
+        Assert-NoDailySmoothBackup $Ops
+    } catch {
+        # No journal or ARP change yet. The original entry remains callable.
+        Remove-CheckedTree $tx.runnerDir $Ops
+        throw
+    }
+    # This checkpoint never substitutes for the live backup checks on replay.
+    $tx | Add-Member -NotePropertyName powerConfirmed -NotePropertyValue ($confirmed -is [bool] -and $confirmed)
     Save-Journal $tx $Ops 'removing'
     & $Ops.RunUninstaller $tx
 }
 
 function Install-User($Dir, $Ops, [switch]$NoShortcuts, [switch]$NoDesktopShortcut, [switch]$NoStartup, [switch]$NoLaunch) {
     if (& $Ops.IsAdmin) { throw '用户配置和前端启动需要普通用户权限。' }
+    try { & $Ops.MigrateCommon $Dir }
+    catch { Write-Warning "旧公用快捷方式迁移失败，请以管理员身份运行 Setup.cmd 更新公用入口。$_" }
     & $Ops.UserLinks $Dir (!$NoShortcuts) (!$NoShortcuts -and !$NoDesktopShortcut)
-    $command = if (!$NoStartup) { '"{0}\MechrevoControl.exe" --minimized' -f $Dir }
+    $command = if (!$NoStartup) { '"{0}\MechrevoTray.exe"' -f $Dir }
     & $Ops.Startup $command $Dir
-    if (!$NoLaunch) { & $Ops.Launch "$Dir\MechrevoControl.exe" }
+    if (!$NoLaunch) {
+        Start-InstalledTray "$Dir\MechrevoTray.exe" '--open' $Ops.SessionApps $Ops.Launch $Ops.TrayReady
+    }
 }
 
 function Uninstall-User($Dir, $Ops, [switch]$RemoveUserData) {
@@ -442,16 +532,137 @@ function Uninstall-User($Dir, $Ops, [switch]$RemoveUserData) {
     if ($RemoveUserData) { & $Ops.RemoveSettings }
 }
 
+# Use the interactive desktop token, including over-the-shoulder UAC.
+function Invoke-DesktopCommand($Arguments) {
+    $session = (Get-Process -Id $PID).SessionId
+    $shellPid = [Mechrevo.Installer.Desktop]::ShellPid()
+    if (!$shellPid) {
+        if ($session -eq 0) { throw '此会话无交互用户令牌。' }
+        throw '无法定位当前会话的桌面用户。'
+    }
+    $explorer = Get-CimInstance Win32_Process -Filter "ProcessId=$shellPid AND SessionId=$session"
+    $owner = Invoke-CimMethod -InputObject $explorer -MethodName GetOwnerSid
+    if ($owner.ReturnValue -ne 0 -or !$owner.Sid) { throw '无法确定当前桌面用户。' }
+    $scheduler = New-Object -ComObject Schedule.Service
+    $scheduler.Connect()
+    $folder = $scheduler.GetFolder('\')
+    $name = 'MechrevoControl-Installer-' + [Guid]::NewGuid().ToString('N')
+    $definition = $scheduler.NewTask(0)
+    $definition.Principal.UserId = $owner.Sid
+    $definition.Principal.LogonType = 3 # TASK_LOGON_INTERACTIVE_TOKEN
+    $definition.Principal.RunLevel = 0 # TASK_RUNLEVEL_LUA
+    $definition.Settings.DisallowStartIfOnBatteries = $false
+    $definition.Settings.StopIfGoingOnBatteries = $false
+    $action = $definition.Actions.Create(0)
+    $action.Path = Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $action.WorkingDirectory = $env:windir
+    $action.Arguments = '-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass ' + $Arguments
+    $task = $folder.RegisterTaskDefinition($name, $definition, 2, $owner.Sid, $null, 3)
+    Invoke-DesktopTask $task $folder $name $session
+}
+
+function Invoke-DesktopTask($Task,$Folder,$Name,$Session) {
+    try {
+        [void]$task.RunEx($null, 4, $session, $null)
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($task.State -in @(2,4)) {
+            if ($timer.Elapsed.TotalSeconds -gt 70) { $task.Stop(0); throw [IO.InvalidDataException]::new('桌面用户阶段超时，操作结果未确认。') }
+            Start-Sleep -Milliseconds 100
+        }
+        if ($task.LastTaskResult -eq 23) { throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认，请先恢复服务并关闭日用流畅。') }
+        if ($task.LastTaskResult -eq 24) { throw [OperationCanceledException]::new('请从托盘退出旧版控制台后重试卸载。') }
+        if ($task.LastTaskResult -ne 0) { throw "桌面用户阶段失败（$($task.LastTaskResult)）。" }
+    } finally {
+        try { $folder.DeleteTask($name, 0) }
+        catch { Write-Warning "未能删除临时计划任务 $name，请手动清理。$_" -WarningAction Continue }
+    }
+}
+
+function Get-ResumeArguments($Exe,[string]$CommandLine) {
+    # Accept only complete, unambiguous tokens. Never replay the original text.
+    # A null result means unknown, an empty string means a silent default tray.
+    if ($CommandLine -cnotmatch '\A(?:"(?<exe>[^"\r\n]+)"|(?<exe>[^\s"]+))(?<tail>(?:[ \t]+(?:"[^"\s]+"|--pipe="[^"\s]+"|[^\s"]+))*)[ \t]*\z') { return }
+    $name = [IO.Path]::GetFileName($Exe)
+    if ($Matches.exe -ne $Exe -and $Matches.exe -ne $name) { return }
+    $tray = $name -eq 'MechrevoTray.exe'
+    $allowed = if ($tray) { '--open','--no-writes','--allow-elevated' } else { '--demo','--minimized','--allow-elevated' }
+    $tokens = @($Matches.tail.Replace('"','') -split '[ \t]+' | Where-Object { $_ })
+    $seen = @{}
+    $result = @()
+    for ($i=0; $i -lt $tokens.Count; $i++) {
+        $token = $tokens[$i]
+        if ($token -ceq '--pipe') {
+            $i++
+            if ($i -ge $tokens.Count -or $tokens[$i].StartsWith('--')) { return }
+            $token = '--pipe=' + $tokens[$i]
+        }
+        if ($token -cmatch '\A--pipe=(?!\.)[A-Za-z0-9_.-]{1,200}(?<!\.)\z') { $key = '--pipe' }
+        elseif ($token -cmatch '\A--[a-z-]+\z' -and $allowed -ccontains $token) { $key = $token }
+        else { return }
+        if ($seen[$key]) { return }
+        $seen[$key] = $true
+        if ($key -cne '--open') { $result += $token }
+    }
+    if (!$tray -and !$seen['--minimized']) { $result += '--minimized' }
+    return ($result -join ' ')
+}
+
+function Get-RunningEntries($Dir,$Ops) {
+    $apps = @(& $Ops.SessionApps)
+    foreach ($name in 'MechrevoTray.exe','MechrevoControl.exe') {
+        $exe = Join-Path $Dir $name
+        $running = @($apps | Where-Object { $_.Path -eq $exe })
+        if ($running.Count -and [IO.File]::Exists($exe)) {
+            $arguments = if ($running.Count -eq 1) { Get-ResumeArguments $exe $running[0].CommandLine }
+            [pscustomobject]@{ Path=$exe; Hash=(Get-FileHash -LiteralPath $exe).Hash; Arguments=$arguments }
+        }
+    }
+}
+
+function Resume-InstalledEntries($Entries,$Dir,$Ops) {
+    if (!$Entries.Count -or (Test-Path -LiteralPath (Join-Path $Ops.Store 'tx.json'))) { return }
+    $admin = & $Ops.IsAdmin
+    if ($admin) {
+        & $Ops.CheckBoundary $Dir
+        & $Ops.CheckPermissions $Dir
+        if ((& $Ops.ReadArp).InstallLocation -ne $Dir) { return }
+    }
+    foreach ($entry in $Entries) {
+        Assert-NoLinks $entry.Path
+        if ($admin) { & $Ops.CheckPermissions $entry.Path }
+        if (![IO.File]::Exists($entry.Path) -or (Get-FileHash -LiteralPath $entry.Path).Hash -ne $entry.Hash) { return }
+    }
+    foreach ($entry in $Entries) {
+        if (@(& $Ops.SessionApps | Where-Object { $_.Path -eq $entry.Path }).Count) { continue }
+        if ($null -eq $entry.Arguments) {
+            Write-Warning "无法确认原启动模式或管道，已跳过自动恢复：$($entry.Path)。请按原参数手动启动。"
+            continue
+        }
+        try { & $Ops.ResumeApp $entry.Path $Dir $admin $entry.Arguments }
+        catch { Write-Warning "未能恢复原应用 $($entry.Path)，请手动启动。$_" }
+    }
+}
+
 function Invoke-SetupStages($Source, $Dir, $Ops, [switch]$NoShortcuts, [switch]$NoDesktopShortcut, [switch]$NoStartup, [switch]$NoLaunch) {
     $admin = & $Ops.IsAdmin
-    if (!$admin) { Assert-Payload $Source }
-    if ($admin -and [Environment]::Is64BitProcess) {
-        & $Ops.Transaction { Install-Machine $Source $Dir $Ops }
-    } else {
-        & $Ops.Elevate (Join-Path $Source 'Setup.ps1') $Dir
+    if (!$admin) { Assert-Payload $Source $Ops.ManifestHash }
+    $entries = @(Get-RunningEntries $Dir $Ops)
+    try {
+        if (!$admin) { & $Ops.ExitSession $Dir (!$NoLaunch) $false }
+        if ($admin -and [Environment]::Is64BitProcess) {
+            & $Ops.Transaction { Install-Machine $Source $Dir $Ops }
+        } else {
+            & $Ops.Elevate (Join-Path $Source 'Setup.ps1') $Dir
+        }
+    } catch {
+        $failure = $_
+        try { Resume-InstalledEntries $entries $Dir $Ops }
+        catch { Write-Warning "无法确认原安装完整，请检查后手动启动。$_" }
+        throw $failure
     }
     if ($admin) {
         & $Ops.CommonLinks $Dir (!$NoShortcuts) (!$NoShortcuts -and !$NoDesktopShortcut)
+        Write-Warning '管理员安装跳过桌面用户的个人快捷方式和 HKCU Run。若旧入口仍指向 MechrevoControl.exe，请用原用户普通双击 Setup.cmd 迁移。'
     } else {
         & $Ops.LoadNative $Dir
         try { $snapshot = & $Ops.Request $false }
@@ -470,15 +681,19 @@ function Invoke-UninstallStages($ScriptPath, $Dir, $Ops, [switch]$RemoveUserData
                 try {
                     & $Ops.DesktopCleanup $entry $Dir $RemoveUserData
                     Write-Host '当前桌面用户的卸载清理已完成。'
+                    return $true
                 }
                 catch [IO.InvalidDataException] { throw }
-                catch { Write-Warning "用户阶段未完成：$_。请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。" }
-                $backup = Join-Path $Ops.Store 'daily-smooth-backup.json'
-                if ([IO.File]::Exists($backup)) { Write-Warning "日用流畅电源备份仍在：$backup。请恢复服务后读回确认。" }
+                catch [OperationCanceledException] { throw }
+                catch {
+                    Write-Warning "用户阶段未完成：$_。请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。"
+                    return $false
+                }
             }
         }
     } else {
-        Restore-DailySmooth $Ops
+        & $Ops.ExitSession $Dir $false $true
+        Confirm-UninstallPower $Ops
         & $Ops.Elevate $ScriptPath $Dir
         try {
             Uninstall-User $Dir $Ops -RemoveUserData:$RemoveUserData
@@ -678,17 +893,36 @@ function New-ProtectedDirectory($Path,[bool]$Private=$false) {
     } else { $directory.Create($security) }
 }
 
-function Invoke-ServiceCommand([string[]]$Arguments) {
+function Invoke-ServiceCommand([string[]]$Arguments,[int[]]$SuccessCodes=@(0)) {
     & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') @Arguments | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "sc.exe $($Arguments[0]) 失败（$LASTEXITCODE）" }
+    if ($LASTEXITCODE -notin $SuccessCodes) { throw "sc.exe $($Arguments[0]) 失败（$LASTEXITCODE）" }
 }
 
-function Stop-InstalledFrontend([string]$Exe) {
-    foreach ($process in [Diagnostics.Process]::GetProcessesByName('MechrevoControl')) {
+function Close-InstalledApps($Dir,$Ops) {
+    # Named exits are local to the interactive session. Give both hosts a
+    # chance to release their handles before the path-checked SCM-stage fallback.
+    Stop-SessionFrontends $Dir $false $Ops.SessionApps $Ops.SignalExit 1000
+    foreach ($name in 'MechrevoTray.exe','MechrevoControl.exe') {
+        & $Ops.CloseFrontend (Join-Path $Dir $name)
+    }
+    foreach ($name in 'MechrevoTray.exe','MechrevoControl.exe') {
+        & $Ops.VerifyClosed (Join-Path $Dir $name)
+    }
+}
+
+function Stop-InstalledFrontend([string]$Exe, [scriptblock]$Find={ param($name) [Diagnostics.Process]::GetProcessesByName($name) },[switch]$VerifyOnly) {
+    $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    foreach ($process in (& $Find ([IO.Path]::GetFileNameWithoutExtension($Exe)))) {
         try {
-            if ($process.HasExited -or $process.MainModule.FileName -ne $Exe) { continue }
-            [void]$process.CloseMainWindow()
-            if (!$process.WaitForExit(4000)) {
+            # Retain the process handle across path verification and termination.
+            [void]$process.Handle
+            if ($process.HasExited -or ![string]::Equals($process.MainModule.FileName,$Exe,[StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($VerifyOnly) { throw "安装目录应用仍在运行：$Exe，PID $($process.Id)" }
+            if ($process.SessionId -ne $session) {
+                Write-Host "正在关闭其他会话 $($process.SessionId) 中已核验路径的应用：$Exe，PID $($process.Id)"
+            }
+            if (!$process.CloseMainWindow() -or !$process.WaitForExit(4000)) {
+                if ($process.HasExited) { continue }
                 $process.Kill()
                 if (!$process.WaitForExit(5000)) { throw "前端未退出：$Exe" }
             }
@@ -785,104 +1019,254 @@ function Write-UninstallEntry($Values,[switch]$Restore) {
 }
 
 function Test-OwnedStartup($Command,$Dir) {
-    if ($Command -notmatch '^\s*(?:"([^"]+)"|([^\s"]+))(?:\s|$)') { return $false }
-    return ($Matches[1] -eq "$Dir\MechrevoControl.exe" -or $Matches[2] -eq "$Dir\MechrevoControl.exe")
+    if ($Command -isnot [string] -or $Command -notmatch '^\s*(?:"([^"]+)"|([^\s"]+))(?:\s|$)') { return $false }
+    $exe = if ($Matches[1]) { $Matches[1] } else { $Matches[2] }
+    return (Test-OwnedShortcut $exe $Dir)
 }
 
-function Set-InstallerLinks($Dir,[bool]$Common,[bool]$StartMenu,[bool]$Desktop) {
+function Test-OwnedShortcut($Target,$Dir) {
+    return ([string]::Equals($Target,"$Dir\MechrevoTray.exe",[StringComparison]::OrdinalIgnoreCase) -or
+        [string]::Equals($Target,"$Dir\MechrevoControl.exe",[StringComparison]::OrdinalIgnoreCase))
+}
+
+function Set-ShortcutFields($Link,$Dir) {
+    $Link.TargetPath = "$Dir\MechrevoTray.exe"
+    $Link.Arguments = '--open'
+    $Link.IconLocation = "$Dir\MechrevoControl.exe,0"
+    $Link.WorkingDirectory = $Dir
+}
+
+function Test-LinkUpdate($Path,$Target,$Dir,[bool]$Exists,[bool]$Enabled,[bool]$MigrateOnly) {
+    if (!$Exists) { return ($Enabled -and !$MigrateOnly) }
+    if (!(Test-OwnedShortcut $Target $Dir)) {
+        if ($Enabled) { Write-Warning "保留非本安装目录的快捷方式：$Path，目标为 $Target" }
+        return $false
+    }
+    return (!$MigrateOnly -or $Target -eq "$Dir\MechrevoControl.exe")
+}
+
+function Test-StartupUpdate($Current,$Dir,$Command) {
+    if ($null -eq $Current) { return ($null -ne $Command) }
+    if (Test-OwnedStartup $Current $Dir) { return $true }
+    if ($Command) { Write-Warning '保留非本安装目录的 HKCU Run\MechrevoControl，未覆盖登录自启命令。' }
+    return $false
+}
+
+function Set-InstallerLinks($Dir,[bool]$Common,[bool]$StartMenu,[bool]$Desktop,[switch]$MigrateOnly) {
     $folders = if ($Common) { 'CommonPrograms','CommonDesktopDirectory' } else { 'Programs','DesktopDirectory' }
     $enabled = @($StartMenu,$Desktop)
     for ($i=0; $i -lt 2; $i++) {
         $folder = [Environment]::GetFolderPath($folders[$i])
         if (!$folder) { throw "无法定位快捷方式目录：$($folders[$i])" }
         $path = Join-Path $folder "$ProductName.lnk"
-        if (!$enabled[$i] -and ![IO.File]::Exists($path)) { continue }
+        $exists = Test-Path -LiteralPath $path -ErrorAction Stop
+        if ((!$enabled[$i] -or $MigrateOnly) -and !$exists) { continue }
         Assert-NoLinks $path
         $shell = New-Object -ComObject WScript.Shell
         try {
             $link = $shell.CreateShortcut($path)
             try {
+                if (!(Test-LinkUpdate $path $link.TargetPath $Dir $exists $enabled[$i] $MigrateOnly)) { continue }
                 if ($enabled[$i]) {
-                    $link.TargetPath = "$Dir\MechrevoControl.exe"
-                    $link.WorkingDirectory = $Dir
+                    Set-ShortcutFields $link $Dir
                     $link.Save()
-                } elseif (Test-OwnedShortcut $link.TargetPath $Dir) { Invoke-FileRetry { [IO.File]::Delete($path) } }
+                } else { Invoke-FileRetry { [IO.File]::Delete($path) } }
             } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
     }
 }
 
-function Test-OwnedShortcut($Target,$Dir) { return ($Target -eq "$Dir\MechrevoControl.exe") }
-
 function Get-SessionFrontends {
     $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
-    foreach ($p in [Diagnostics.Process]::GetProcessesByName('MechrevoControl')) {
-        try {
-            if ($p.SessionId -ne $session -or $p.HasExited) { continue }
-            $path = $p.MainModule.FileName
-            $row = Get-CimInstance Win32_Process -Filter "ProcessId=$($p.Id) AND SessionId=$session"
-            if ($row) {
-                [pscustomobject]@{ Path=$path; Suffix=[Mechrevo.Installer.Desktop]::InstanceSuffix($row.CommandLine) }
-            }
-        } catch { if (!$p.HasExited) { throw } } finally { $p.Dispose() }
+    $filter = "SessionId=$session AND (Name='MechrevoTray.exe' OR Name='MechrevoControl.exe')"
+    foreach ($p in Get-CimInstance Win32_Process -Filter $filter -Property Name,ExecutablePath,ProcessId,CreationDate,CommandLine) {
+        $tray = $p.Name -eq 'MechrevoTray.exe'
+        $version = $null
+        if (!$tray -and $p.ExecutablePath -and $p.CommandLine -match '--allow-elevated') {
+            try {
+                $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($p.ExecutablePath)
+                if ($info.FileVersion) { $version = [version]::new($info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart) }
+            } catch { $version = $null }
+        }
+        [pscustomobject]@{
+            Id=$p.ProcessId
+            Path=$p.ExecutablePath
+            CreationDate=$p.CreationDate
+            CommandLine=$p.CommandLine
+            Events=[Mechrevo.Installer.Desktop]::ExitEvents($tray,$p.CommandLine,$version)
+            DemoOsd=($tray -and $p.CommandLine -match '(?:^|\s)"?--demo-osd"?(?:\s|$)')
+        }
     }
 }
 
-function Send-FrontendExit($Suffix) {
-    if (!$Suffix) { return }
-    try { $signal = [Threading.EventWaitHandle]::OpenExisting("Local\MechrevoControl.Frontend.Exit.$Suffix") }
+function Send-SessionExit($Name) {
+    try { $signal = [Threading.EventWaitHandle]::OpenExisting($Name,[Security.AccessControl.EventWaitHandleRights]::Modify) }
     catch [Threading.WaitHandleCannotBeOpenedException] { return }
+    catch [UnauthorizedAccessException] { return }
     try { [void]$signal.Set() } finally { $signal.Dispose() }
 }
 
-function Start-InstalledFrontend($Exe,[scriptblock]$Read={ Get-SessionFrontends },
-    [scriptblock]$Signal={ param($suffix) Send-FrontendExit $suffix },
-    [scriptblock]$Launch={ param($path) Start-Process -FilePath $path -WorkingDirectory ([IO.Path]::GetDirectoryName($path)) },
-    [int]$Timeout=3000,[scriptblock]$WaitForUser) {
-    $other = @(& $Read | Where-Object { $_.Path -ne $Exe })
-    foreach ($old in $other) { & $Signal $old.Suffix }
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    while ($other.Count) {
-        if ($timer.ElapsedMilliseconds -ge $Timeout) {
-            if (!$WaitForUser -or !(& $WaitForUser)) { throw "请从托盘退出旧版控制台，然后普通双击 $Exe。" }
-            $other = @(& $Read | Where-Object { $_.Path -ne $Exe })
-            if ($other.Count) { throw "旧版仍在运行。请从托盘退出旧版控制台，然后普通双击 $Exe。" }
-            break
-        }
-        Start-Sleep -Milliseconds 100
-        $other = @(& $Read | Where-Object { $_.Path -ne $Exe })
+function Test-ProductionApp($App) {
+    return ($App.Events -ccontains $TrayExitEvent -or $App.Events -ccontains $WindowExitEvent)
+}
+
+function Stop-SessionFrontends($Dir,[bool]$IncludePortable,
+    [scriptblock]$Read={ Get-SessionFrontends },[scriptblock]$Signal={ param($name) Send-SessionExit $name },
+    [int]$Timeout=3000,[scriptblock]$WaitForUser,[switch]$RequireExit) {
+    $selected = {
+        (Test-OwnedShortcut $_.Path $Dir) -or ($IncludePortable -and (Test-ProductionApp $_) -and !$_.DemoOsd)
     }
-    & $Launch $Exe
-    $timer.Restart()
-    do {
-        if (@(& $Read | Where-Object { $_.Path -eq $Exe -and $_.Suffix -eq 'Live_Mechrevo_Control_v1' }).Count) {
-            Write-Host "前端已启动：$Exe"
-            return
+    $all = @(& $Read)
+    $old = @($all | Where-Object $selected)
+    # A session event is shared by path-independent instances. If ownership is
+    # ambiguous, leave it for the held-handle fallback, never signal by name.
+    $excluded = @($all | Where-Object { !(& $selected) })
+    # Signal both processes before waiting. Event names are case sensitive.
+    $sent = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($app in $old) {
+        foreach ($name in $app.Events) {
+            if (@($excluded | Where-Object { $null -eq $_.Events -or $_.Events -ccontains $name }).Count) { continue }
+            if ($sent.Add($name)) { & $Signal $name }
         }
-        Start-Sleep -Milliseconds 100
-    } while ($timer.ElapsedMilliseconds -lt $Timeout)
-    throw "未确认安装目录中的前端正在运行：$Exe"
+    }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($old.Count) {
+        $remaining = $Timeout - $timer.ElapsedMilliseconds
+        if ($remaining -le 0) { break }
+        Start-Sleep -Milliseconds ([Math]::Min(100L,$remaining))
+        $old = @(& $Read | Where-Object $selected)
+    }
+    if ($RequireExit -and $old.Count) { throw '安装目录中的应用仍在运行，请退出托盘和主窗口后重试卸载。' }
+    # Only installed paths are eligible for the subsequent administrator fallback.
+    if (@($old | Where-Object { !(Test-OwnedShortcut $_.Path $Dir) }).Count) {
+        if (!$WaitForUser -or !(& $WaitForUser) -or
+            @(& $Read | Where-Object $selected | Where-Object { !(Test-OwnedShortcut $_.Path $Dir) }).Count) {
+            throw '旧便携版仍在运行。请从托盘退出旧版控制台，然后重新运行向导。'
+        }
+    }
+}
+
+function Test-TrayReady {
+    try {
+        $ready = [Threading.EventWaitHandle]::OpenExisting('Local\MechrevoControl.Tray.HostReady.mechrevo.control.v1',
+            [Security.AccessControl.EventWaitHandleRights]::Synchronize)
+    } catch [Threading.WaitHandleCannotBeOpenedException] { return $false }
+    try { return $ready.WaitOne(0) } finally { $ready.Dispose() }
+}
+
+function Get-InstalledHosts($Exe,[scriptblock]$Read) {
+    $dir = [IO.Path]::GetDirectoryName($Exe)
+    foreach ($app in (& $Read)) {
+        if (!(Test-OwnedShortcut $app.Path $dir)) {
+            if ($null -eq $app.Events -or (Test-ProductionApp $app)) {
+                throw "目录外便携版或无法核验的实例可能占用默认管道，请退出后重试：PID $($app.Id)"
+            }
+        } elseif ($app.Path -eq $Exe -and $app.Events -ccontains $TrayExitEvent) {
+            if (!$app.Id -or $app.CreationDate -isnot [datetime]) { throw '无法确认安装目录中的托盘进程身份。' }
+            # Snapshot immutable values. A PID alone can be reused between polls.
+            [pscustomobject]@{ Id=$app.Id; Identity=('{0}/{1}' -f $app.Id,$app.CreationDate.ToUniversalTime().Ticks) }
+        }
+    }
+}
+
+function Start-InstalledTray($Exe,$Arguments,[scriptblock]$Read,[scriptblock]$Launch,
+    [scriptblock]$Ready,[int]$Timeout=3000) {
+    # Recheck after UAC and the service probe, immediately before --open.
+    $original = @(Get-InstalledHosts $Exe $Read)
+    $process = & $Launch $Exe $Arguments
+    if (!$process) { throw "未取得托盘启动进程：$Exe" }
+    try {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $previous = $null
+        do {
+            if ($process.HasExited -and $process.ExitCode -ne 0) { throw "托盘 --open 失败，退出码 $($process.ExitCode)。" }
+            $hosts = @(Get-InstalledHosts $Exe $Read)
+            $readyNow = $hosts.Count -eq 1 -and (& $Ready)
+            # A still-running forwarder cannot borrow another PID's HostReady.
+            $exited = $process.HasExited
+            if ($exited -and $process.ExitCode -ne 0) { throw "托盘 --open 失败，退出码 $($process.ExitCode)。" }
+            if ($exited -and ($original.Count -ne 1 -or
+                ($hosts.Count -eq 1 -and $hosts[0].Identity -cne $original[0].Identity))) {
+                throw "未确认安装目录中的原托盘宿主，无法确认 --open 转发：$Exe"
+            }
+            $isResident = $readyNow -and !$exited -and $hosts[0].Id -eq $process.Id
+            $isForwarded = $readyNow -and $exited -and $process.ExitCode -eq 0 -and
+                $hosts[0].Id -ne $process.Id -and $hosts[0].Identity -ceq $original[0].Identity
+            if ($isResident -or $isForwarded) {
+                if ($previous -ceq $hosts[0].Identity) {
+                    # The named event carries no PID. Recheck ownership after the ready probe.
+                    $current = @(Get-InstalledHosts $Exe $Read)
+                    if ($current.Count -ne 1 -or $current[0].Identity -cne $previous -or
+                        ($isResident -and $process.HasExited)) { throw "未确认安装目录中的托盘宿主持续运行：$Exe" }
+                    Write-Host "原生托盘已在当前会话运行：$Exe，PID $($hosts[0].Id)"
+                    return
+                }
+                $previous = $hosts[0].Identity
+            } else { $previous = $null }
+            Start-Sleep -Milliseconds 200
+        } while ($timer.ElapsedMilliseconds -lt $Timeout)
+        throw "未确认安装目录中的托盘已在当前会话稳定运行：$Exe"
+    } finally { $process.Dispose() }
+}
+
+function Test-DailySmoothBackupPresent($Ops) {
+    $path = Join-Path $Ops.Store 'daily-smooth-backup.json'
+    try {
+        $present = & $Ops.BackupPresent $path
+        if ($present -isnot [bool]) { throw '备份状态未知。' }
+        return $present
+    } catch { throw [IO.InvalidDataException]::new("DailySmooth 恢复未确认，无法核对 $path。$_") }
+}
+
+function Assert-NoDailySmoothBackup($Ops) {
+    if (Test-DailySmoothBackupPresent $Ops) {
+        throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认，daily-smooth-backup.json 仍在。请保留服务并关闭日用流畅后重试卸载。')
+    }
 }
 
 function Restore-DailySmooth($Ops) {
-    try { $snapshot = & $Ops.Request $false } catch {
-        if ([IO.File]::Exists((Join-Path $Ops.Store 'daily-smooth-backup.json'))) {
-            Write-Warning '服务离线且日用流畅备份仍在。请先恢复服务并关闭日用流畅以恢复电源设置。'
+    # IPC v1 reports boolean|null. Only the service removes the backup after
+    # verifying the original power settings. Missing values never mean false.
+    try {
+        $snapshot = & $Ops.Request $false
+        if ($snapshot.dailySmooth -isnot [bool]) { throw 'getSnapshot 未返回有效的 dailySmooth。' }
+        if ($snapshot.dailySmooth) {
+            [void](& $Ops.Request $true)
+            $after = & $Ops.Request $false
+            if ($after.dailySmooth -isnot [bool] -or $after.dailySmooth) { throw '关闭后读回未确认。' }
         }
-        return
+    } catch {
+        Assert-NoDailySmoothBackup $Ops
+        throw [IO.InvalidDataException]::new("DailySmooth 恢复未确认：$_")
     }
-    if ($snapshot.dailySmooth -is [bool] -and $snapshot.dailySmooth) {
-        [void](& $Ops.Request $true)
-        $after = & $Ops.Request $false
-        if ($after.dailySmooth -isnot [bool] -or $after.dailySmooth) { throw '日用流畅恢复尚未得到服务读回确认。' }
-        Write-Host '日用流畅已关闭，服务读回已确认。'
-    }
+    Assert-NoDailySmoothBackup $Ops
+    Write-Host '日用流畅已关闭，服务读回已确认。'
+}
+
+function Confirm-UninstallPower($Ops) {
+    # A limited desktop token cannot read the protected journal or SCM recovery
+    # policy. Check current state and backup even on a previously confirmed retry.
+    try {
+        if ($null -eq (& $Ops.ReadService) -or (& $Ops.ServiceStatus) -eq 'Stopped') {
+            Assert-NoDailySmoothBackup $Ops
+            return
+        }
+    } catch [IO.InvalidDataException] { throw }
+    catch { throw [IO.InvalidDataException]::new("DailySmooth 恢复未确认，无法核对服务状态。$_") }
+    Restore-DailySmooth $Ops
 }
 
 function New-WindowsOperations {
     $store = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'MechrevoControl'
     return @{
         Store=$store
+        BackupPresent={
+            param($path)
+            # File.Exists also returns false on access errors. Fail closed instead.
+            try { [void][IO.File]::GetAttributes($path); return $true }
+            catch [IO.FileNotFoundException] { return $false }
+            catch [IO.DirectoryNotFoundException] { return $false }
+        }
         ManifestHash=$null
         LoadNative={ param($dir) Import-InstallerNative $dir }
         PinStore={ param($path) Open-InstallerStore $path }
@@ -895,6 +1279,7 @@ function New-WindowsOperations {
         CreateDirectory={ param($path,[bool]$private) New-ProtectedDirectory $path $private }
         OpenFile={ param($path,[bool]$readable,$mode) New-InstallerFile $path $readable $mode }
         ReadService={ Get-RegisteredCommand }
+        ServiceStatus={ (Get-StableService).State }
         ServiceState={
             $svc = Get-StableService
             [pscustomobject]@{ State=$svc.State; StartMode=$svc.StartMode; Recovery=[Mechrevo.Installer.Recovery]::Capture() }
@@ -917,6 +1302,9 @@ function New-WindowsOperations {
             if ($svc.State -ne $old.State -or $svc.StartMode -ne $old.StartMode -or [Mechrevo.Installer.Recovery]::Capture() -cne $old.Recovery) { throw '原服务状态尚未恢复。' }
         }
         CloseFrontend={ param($exe) Stop-InstalledFrontend $exe }
+        VerifyClosed={ param($exe) Stop-InstalledFrontend $exe -VerifyOnly }
+        SessionApps={ Get-SessionFrontends }
+        SignalExit={ param($name) Send-SessionExit $name }
         StartService={ Set-ServiceRunning $true }
         StopService={ Set-ServiceRunning $false }
         RollbackStop={ param($dir) Stop-RollbackService $dir }
@@ -934,8 +1322,8 @@ function New-WindowsOperations {
             }
         }
         DeleteService={
-            & (Join-Path ([Environment]::SystemDirectory) 'sc.exe') delete MechrevoControl | Out-Host
-            if ($LASTEXITCODE -notin @(0,1060,1072)) { throw "服务删除失败：$LASTEXITCODE" }
+            Assert-NoDailySmoothBackup $ops
+            Invoke-ServiceCommand @('delete','MechrevoControl') @(0,1060,1072)
             & $ops.WaitAbsent
         }
         Publish={ param($from,$to) [IO.Directory]::Move($from,$to) }
@@ -949,29 +1337,51 @@ function New-WindowsOperations {
             if ($LASTEXITCODE -ne 0) { throw "卸载尚未完成，请从应用和功能重试。恢复入口：$($tx.runnerDir)\Uninstall.ps1" }
         }
         CommonLinks={ param($dir,$menu,$desktop) Set-InstallerLinks $dir $true $menu $desktop }
+        MigrateCommon={ param($dir) Set-InstallerLinks $dir $true $true $true -MigrateOnly }
         UserLinks={ param($dir,$menu,$desktop) Set-InstallerLinks $dir $false $menu $desktop }
         Startup={
             param($cmd,$dir)
-            if ($cmd) {
-                if (!(Test-Path $RunKey)) { New-Item $RunKey -Force | Out-Null }
-                New-ItemProperty $RunKey -Name MechrevoControl -Value $cmd -PropertyType String -Force | Out-Null
-            } elseif (Test-Path $RunKey) {
-                $key = Get-Item -LiteralPath $RunKey
-                try { if (Test-OwnedStartup ($key.GetValue('MechrevoControl')) $dir) { Remove-ItemProperty -LiteralPath $RunKey -Name MechrevoControl } }
-                finally { $key.Dispose() }
+            if (!(Test-Path -LiteralPath $RunKey -ErrorAction Stop)) {
+                if (!$cmd) { return }
+                New-Item $RunKey -Force | Out-Null
             }
+            $key = Get-Item -LiteralPath $RunKey
+            try {
+                $current = $key.GetValue('MechrevoControl',$null,[Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+                if (!(Test-StartupUpdate $current $dir $cmd)) { return }
+                if ($cmd) { New-ItemProperty -LiteralPath $RunKey -Name MechrevoControl -Value $cmd -PropertyType String -Force | Out-Null }
+                else { Remove-ItemProperty -LiteralPath $RunKey -Name MechrevoControl }
+            } finally { $key.Dispose() }
         }
         RemoveSettings={
             $path = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'MechrevoControl\settings.json'
             if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
         }
-        Launch={
-            param($exe)
+        ExitSession={
+            param($dir,$includePortable,$requireExit)
             $waitForUser=$null
             if ($ops.Interactive) {
-                $waitForUser={ (Read-Host '请从托盘退出旧版控制台，再按回车启动并核对新版。输入 N 跳过') -notmatch '^(n|否)' }
+                $waitForUser={ (Read-Host '请从托盘退出旧版控制台，再按回车继续。输入 N 取消') -notmatch '^(n|否)' }
             }
-            Start-InstalledFrontend $exe -WaitForUser $waitForUser
+            Stop-SessionFrontends $dir $includePortable $ops.SessionApps $ops.SignalExit -WaitForUser $waitForUser -RequireExit:$requireExit
+        }
+        Launch={
+            param($exe,$arguments)
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -WorkingDirectory ([IO.Path]::GetDirectoryName($exe)) -PassThru
+            [void]$process.Handle
+            return $process
+        }
+        TrayReady={ Test-TrayReady }
+        ResumeApp={
+            param($exe,$dir,$admin,$arguments)
+            $options = @{ FilePath=$exe; WorkingDirectory=$dir }
+            if ($arguments) { $options.ArgumentList=$arguments }
+            if (!$admin) { Start-Process @options; return }
+            # No elevated GUI, even if a direct administrator upgrade fails.
+            $data = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json $options -Compress)))
+            $command = '$ErrorActionPreference="Stop"; $o=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' +
+                $data + '"))); $p=@{FilePath=$o.FilePath;WorkingDirectory=$o.WorkingDirectory}; if($o.ArgumentList){$p.ArgumentList=$o.ArgumentList}; Start-Process @p'
+            Invoke-DesktopCommand ('-EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($command)))
         }
         Request={ param([bool]$disable) ConvertFrom-Json ([Mechrevo.Installer.Transport]::Request('Mechrevo.Control.v1',$disable,12000)) }
     }
@@ -1045,7 +1455,7 @@ function Invoke-ElevatedStage([string]$Command,[string[]]$StageArgs,[bool]$Quiet
         $bootstrap = '$ErrorActionPreference="Stop"; $env:PSModulePath=[IO.Path]::Combine($PSHOME,"Modules");' +
             'function Write-ElevationFailure {' + (Get-Command Write-ElevationFailure).Definition + '};' +
             '$quiet=$' + $Quiet.ToString() + '; try { $a=ConvertFrom-Json ([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String("' + $args64 + '")));' +
-            $Command + '; exit 0 } catch { Write-ElevationFailure $_.Exception.Message "' + $name + '" $quiet; exit 1 }'
+            $Command + '; exit 0 } catch { Write-ElevationFailure $_.Exception.Message "' + $name + '" $quiet; if ($_.Exception -is [IO.InvalidDataException]) { exit 23 }; exit 1 }'
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($bootstrap))
         $arguments = "-NoProfile -OutputFormat Text -ExecutionPolicy Bypass -EncodedCommand $encoded"
         if ($Quiet) { $arguments = '-NonInteractive ' + $arguments }
@@ -1057,9 +1467,11 @@ function Invoke-ElevatedStage([string]$Command,[string[]]$StageArgs,[bool]$Quiet
                 $length = $reader.ReadInt32()
                 if ($length -gt 0 -and $length -le 65532) {
                     $bytes = $reader.ReadBytes($length)
+                    if ($child.ExitCode -eq 23) { throw [IO.InvalidDataException]::new([Text.Encoding]::UTF8.GetString($bytes)) }
                     throw "管理员阶段失败（$($child.ExitCode)）：$([Text.Encoding]::UTF8.GetString($bytes))"
                 }
             } finally { $view.Dispose() }
+            if ($child.ExitCode -eq 23) { throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认。') }
             throw "管理员阶段失败（$($child.ExitCode)）。"
         }
     } finally { $map.Dispose() }
