@@ -24,7 +24,12 @@ namespace MechrevoControl.Frontend
         private readonly Queue<double> _powerHistory = new Queue<double>();
         private const int MaxPowerSamples = 60;
 
-        private readonly bool _isDemo;
+        private readonly bool _isDemo, _readOnly;
+        private bool LocalWrites { get { return !_isDemo && !_readOnly; } }
+        private readonly DispatcherTimer _hostWatch = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        private bool _hostOnline;
+        private CheckBox _frequency;
+        private Action _syncDuration;
         private bool _trayBusy;
         private bool _isSwitchingMode;
         internal Func<string, CancellationToken, Task<ModeSwitchResult>> SwitchModeAsync { private get; set; }
@@ -54,6 +59,14 @@ namespace MechrevoControl.Frontend
         private CheckBox _autoRefreshByPower;
         private SessionHardwareSnapshot _session;
         private WinKeyLocker _winKeyLocker;
+        private TraySession _host;
+        private CheckBox _closeToTray;
+        private TextBlock _hostStatus;
+        private bool _winKeyPending;
+        private bool? WinKeyState
+        {
+            get { return _host != null ? _host.WinKeyActive() : (_winKeyLocker == null ? (bool?)null : _winKeyLocker.IsHookActive); }
+        }
         private CheckBox _winKeyToggle, _startupToggle, _speakerMute;
         private Slider _brightness, _speakerVolume;
         private TextBlock _firmwareStatus, _versions, _diagStatus;
@@ -75,7 +88,80 @@ namespace MechrevoControl.Frontend
         }
         public event EventHandler WinKeyChanged;
         public event EventHandler AutoRefreshByPowerChanged;
-        public void SyncWinKey() { if (_winKeyToggle != null) _winKeyToggle.IsChecked = _winKeyLocker != null && _winKeyLocker.IsHookActive; }
+        public void SyncWinKey()
+        {
+            bool? active = WinKeyState;
+            _winKeyToggle.IsChecked = active;
+            _winKeyToggle.IsEnabled = LocalWrites && !_winKeyPending && active.HasValue;
+            _winKeyToggle.ToolTip = _host == null ? null :
+                (active.HasValue ? "由 MechrevoTray 管理" : "原生托盘状态不可用");
+        }
+
+        internal void AttachTray(TraySession host)
+        {
+            if (_readOnly) return;
+            _host = host;
+            _winKeyLocker = null;
+            _hostStatus.Visibility = Visibility.Visible;
+            _closeToTray.IsChecked = false;
+            _closeToTray.IsEnabled = false;
+            SetTrayBusy(false);
+            SyncFromTray();
+            _hostWatch.Start();
+        }
+
+        internal void SyncFromTray()
+        {
+            if (_host == null || _isClosing) return;
+            _hostOnline = _host.Running();
+            _hostStatus.Text = _hostOnline ? "当前由原生托盘 MechrevoTray 托管，关闭窗口后托盘继续常驻。"
+                : "原生托盘已离线。Win 键锁、自动刷新率和 OSD 暂不可用，请重新启动 MechrevoTray。";
+            _closeToTray.Content = _hostOnline ? "关闭窗口后托盘继续常驻" : "托盘已离线，关闭窗口将退出程序";
+            Title = _hostOnline ? "机械革命控制台" : "机械革命控制台（原生托盘已离线）";
+            SyncWinKey();
+            if (_prefs.Reload(_prefsPath)) SyncPreferences();
+        }
+
+        internal void SyncPreferences()
+        {
+            SyncOsdToggle(_prefs.OsdEnabled);
+            _autoRefreshByPower.IsChecked = _prefs.AutoRefreshByPower;
+            UpdateAutoRefreshToggle();
+            _frequency.IsChecked = _prefs.ShowCpuFrequency;
+            if (_host == null) _closeToTray.IsChecked = _prefs.CloseToTray;
+            if (_syncDuration != null) _syncDuration();
+        }
+
+        private async void SetWinKeyTarget(object sender, RoutedEventArgs args)
+        {
+            if (!LocalWrites || _winKeyPending) return;
+            bool requested = _winKeyToggle.IsChecked == true;
+            if (_host == null)
+            {
+                if (_winKeyLocker == null) return;
+                if (requested) _winKeyLocker.Enable(); else _winKeyLocker.Disable();
+                SyncWinKey();
+                if (_winKeyLocker.IsHookActive == requested) SessionOsd("winKeyLock", requested ? "on" : "off");
+                if (WinKeyChanged != null) WinKeyChanged(this, EventArgs.Empty);
+                return;
+            }
+
+            // Keep the last verified state visible until the tray acknowledges the target.
+            _winKeyPending = true;
+            SyncWinKey();
+            try
+            {
+                bool confirmed = await _host.RequestWinKeyAsync(requested, WindowToken);
+                if (CanUpdateWindow && !confirmed)
+                    _sessionStatus.Text = "Win 键锁切换未获托盘确认。";
+            }
+            catch (OperationCanceledException) { }
+            finally
+            {
+                _winKeyPending = false;
+                if (CanUpdateWindow) SyncWinKey();
+            }
+        }
 
         private bool _extensionBusy;
         private string _extensionFeedback;
@@ -153,12 +239,19 @@ namespace MechrevoControl.Frontend
         }
 
         public MainWindow(IDeviceClient client, UserPreferences prefs, string prefsPath, double[] initialPowerHistory, HotkeyEventData initialHotkey, WinKeyLocker winKeyLocker)
+            : this(client, prefs, prefsPath, initialPowerHistory, initialHotkey, winKeyLocker, null)
+        {
+        }
+
+        internal MainWindow(IDeviceClient client, UserPreferences prefs, string prefsPath, double[] initialPowerHistory,
+            HotkeyEventData initialHotkey, WinKeyLocker winKeyLocker, TraySession host, bool readOnly = false)
         {
             WindowToken = _windowLifetime.Token;
             _client = client;
             SwitchModeAsync = client.SetPerformanceModeAsync;
             _isDemo = client.GetState().IsDemo;
-            _winKeyLocker = winKeyLocker;
+            _readOnly = readOnly;
+            _winKeyLocker = readOnly ? null : winKeyLocker;
             _prefs = prefs;
             _prefsPath = prefsPath;
 
@@ -199,12 +292,25 @@ namespace MechrevoControl.Frontend
             }
 
             Content = BuildLayout(client.GetState().IsDemo);
+            if (_readOnly)
+            {
+                Title += "（只读诊断）";
+                _hostStatus.Visibility = Visibility.Visible;
+                _hostStatus.Text = "只读诊断模式，控制写入和本地键盘钩子已禁用。";
+                _closeToTray.IsEnabled = _frequency.IsEnabled = _osdToggle.IsEnabled = false;
+            }
+            _hostWatch.Tick += delegate
+            {
+                if (_host != null && _hostOnline != _host.Running()) SyncFromTray();
+            };
+            if (host != null && LocalWrites) AttachTray(host);
+            Activated += delegate { SyncFromTray(); };
             SourceInitialized += delegate { Theme.ApplyDarkWindowChrome(this); };
             Closing += OnWindowClosing;
             StateChanged += delegate
             {
                 if (WindowState != WindowState.Minimized) LastNormalState = WindowState;
-                else if (_prefs.CloseToTray && !_isClosing) Close();
+                else if (!_readOnly && _host == null && _prefs.CloseToTray && !_isClosing) Close();
             };
 
             if (initialHotkey != null)
@@ -345,7 +451,7 @@ namespace MechrevoControl.Frontend
 
         private async Task RunPolicyWriteAsync(Func<Task<string>> write)
         {
-            if (BackendBusy || _trayBusy || !CanUpdateWindow) return;
+            if (_readOnly || BackendBusy || _trayBusy || !CanUpdateWindow) return;
             _extensionBusy = true;
             _extensionFeedback = null;
             NotifyBackendBusy();
@@ -392,30 +498,62 @@ namespace MechrevoControl.Frontend
             Border card = CreateCard(); var panel = new StackPanel();
             _versions = new TextBlock { Foreground = Theme.TextSecondary, Margin = new Thickness(0, 0, 0, 12) };
             panel.Children.Add(_versions);
+            _hostStatus = new TextBlock {
+                Text = "当前由原生托盘 MechrevoTray 托管常驻（关闭主窗口自动释放全部窗口内存）",
+                Foreground = Theme.TextPrimary, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed
+            };
+            panel.Children.Add(_hostStatus);
             _startupToggle = new CheckBox { Content = "开机自动最小化启动（托盘静默）", IsChecked = null, IsEnabled = false, Foreground = Theme.TextPrimary }; panel.Children.Add(_startupToggle);
             _startupToggle.Click += delegate {
-                if (_syncSession) return;
+                if (_syncSession || !LocalWrites) return;
                 Interlocked.Increment(ref _sessionRefreshSeq);
                 bool ok = SessionHardware.SetStartupEnabled(_startupToggle.IsChecked == true, System.Reflection.Assembly.GetExecutingAssembly().Location);
                 bool? confirmed = SessionHardware.ReadStartupEnabled();
                 _syncSession = true;
-                try { _startupToggle.IsEnabled = confirmed.HasValue && !_isDemo; _startupToggle.IsChecked = confirmed; }
+                try { _startupToggle.IsEnabled = confirmed.HasValue && LocalWrites; _startupToggle.IsChecked = confirmed; }
                 finally { _syncSession = false; }
                 if (!ok) _diagStatus.Text = "开机启动设置失败";
             };
-            var closeToTray = new CheckBox { Content = "关闭或最小化主窗口时隐藏到托盘", IsChecked = _prefs.CloseToTray,
+            _closeToTray = new CheckBox { Content = "关闭或最小化主窗口时隐藏到托盘", IsChecked = _prefs.CloseToTray,
                 Foreground = Theme.TextPrimary, Margin = new Thickness(0, 8, 0, 8) };
-            closeToTray.Click += delegate { _prefs.CloseToTray = closeToTray.IsChecked == true; SavePreferences(); };
-            panel.Children.Add(closeToTray);
-            var frequency = new CheckBox { Content = "显示 CPU 频率", IsChecked = _prefs.ShowCpuFrequency,
+            _closeToTray.Click += delegate
+            {
+                bool old = _prefs.CloseToTray;
+                _prefs.CloseToTray = _closeToTray.IsChecked == true;
+                if (!SavePreferences(PreferenceField.CloseToTray)) _closeToTray.IsChecked = _prefs.CloseToTray = old;
+            };
+            panel.Children.Add(_closeToTray);
+            var frequency = _frequency = new CheckBox { Content = "显示 CPU 频率", IsChecked = _prefs.ShowCpuFrequency,
                 Foreground = Theme.TextPrimary, Margin = new Thickness(0, 0, 0, 12) };
-            frequency.Click += delegate { _prefs.ShowCpuFrequency = frequency.IsChecked == true; SavePreferences(); UpdateUi(_client.GetState()); };
+            frequency.Click += delegate
+            {
+                bool old = _prefs.ShowCpuFrequency;
+                _prefs.ShowCpuFrequency = frequency.IsChecked == true;
+                if (!SavePreferences(PreferenceField.ShowCpuFrequency)) frequency.IsChecked = _prefs.ShowCpuFrequency = old;
+                UpdateUi(_client.GetState());
+            };
             panel.Children.Add(frequency);
-            Button export = CreateSecondaryButton("一键导出诊断报告"); panel.Children.Add(export); _diagStatus = new TextBlock { Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap }; panel.Children.Add(_diagStatus);
-            export.Click += delegate { try { _diagStatus.Text = SessionHardware.ExportDiagnosticsReport(_client.GetState(), _session, _lastEvent, _winKeyLocker != null && _winKeyLocker.IsHookActive, AppInfo.Version); } catch (Exception ex) { _diagStatus.Text = "导出失败：" + ex.Message; } };
+            Button export = CreateSecondaryButton("一键导出诊断报告"); export.IsEnabled = !_readOnly; panel.Children.Add(export); _diagStatus = new TextBlock { Foreground = Theme.TextSecondary, TextWrapping = TextWrapping.Wrap }; panel.Children.Add(_diagStatus);
+            export.Click += delegate { if (_readOnly) return; try { _diagStatus.Text = SessionHardware.ExportDiagnosticsReport(_client.GetState(), _session, _lastEvent, WinKeyState, AppInfo.Version); } catch (Exception ex) { _diagStatus.Text = "导出失败：" + ex.Message; } };
             card.Child = panel; return card;
         }
-        private void SavePreferences() { if (!_isDemo) _prefs.Save(_prefsPath); }
+        private bool SavePreferences(PreferenceField changed)
+        {
+            if (_readOnly) return false;
+            if (_isDemo) return true;
+            if (!_prefs.Save(_prefsPath, changed))
+            {
+                _sessionStatus.Text = _diagStatus.Text = "无法保存设置，请检查文件或稍后重试。";
+                return false;
+            }
+            SyncPreferences();
+            if (_host != null)
+            {
+                if (!_host.Signal("ReloadSettings")) _diagStatus.Text = "设置已保存，原生托盘暂不可用。";
+            }
+            return true;
+        }
 
         private UIElement BuildSessionCard()
         {
@@ -428,15 +566,20 @@ namespace MechrevoControl.Frontend
                 ToolTip = "插电选最高刷新率，离电选支持的最低刷新率（至少 60 Hz）。",
                 Foreground = Theme.TextPrimary,
                 Margin = new Thickness(0, 6, 0, 6),
-                IsEnabled = !_isDemo && _prefs.AutoRefreshByPower,
+                IsEnabled = LocalWrites && _prefs.AutoRefreshByPower,
                 IsChecked = _prefs.AutoRefreshByPower
             };
             _autoRefreshByPower.Click += delegate
             {
+                bool old = _prefs.AutoRefreshByPower;
                 _prefs.AutoRefreshByPower = _autoRefreshByPower.IsChecked == true;
+                if (!SavePreferences(PreferenceField.AutoRefreshByPower))
+                {
+                    _autoRefreshByPower.IsChecked = _prefs.AutoRefreshByPower = old;
+                    return;
+                }
                 UpdateAutoRefreshToggle();
-                _prefs.Save(_prefsPath);
-                if (AutoRefreshByPowerChanged != null) AutoRefreshByPowerChanged(this, EventArgs.Empty);
+                if (_host == null && AutoRefreshByPowerChanged != null) AutoRefreshByPowerChanged(this, EventArgs.Empty);
             };
             panel.Children.Add(_autoRefreshByPower);
             panel.Children.Add(CreateStatRow("屏幕亮度", out _brightnessValue));
@@ -453,7 +596,7 @@ namespace MechrevoControl.Frontend
             _micButton.IsEnabled = false;
             _micButton.Click += async delegate
             {
-                if (_session == null || !_session.MicMuted.HasValue) return;
+                if (!LocalWrites || _session == null || !_session.MicMuted.HasValue) return;
                 bool targetMuted = !_session.MicMuted.Value;
                 _micButton.IsEnabled = false;
                 try
@@ -471,6 +614,7 @@ namespace MechrevoControl.Frontend
             audio.Children.Add(_speakerMute);
             _speakerMute.Click += async delegate
             {
+                if (!LocalWrites) return;
                 bool mute = _speakerMute.IsChecked == true;
                 long sequence = SessionHardware.MuteRequests.Reserve();
                 try
@@ -481,17 +625,10 @@ namespace MechrevoControl.Frontend
                 catch (OperationCanceledException) { }
             };
             _winKeyToggle = new CheckBox { Content = "Win 键锁", Foreground = Theme.TextPrimary,
-                VerticalAlignment = VerticalAlignment.Center, IsEnabled = !_isDemo && _winKeyLocker != null };
+                VerticalAlignment = VerticalAlignment.Center, IsEnabled = LocalWrites && _winKeyLocker != null };
             audio.Children.Add(_winKeyToggle);
             SyncWinKey();
-            _winKeyToggle.Click += delegate
-            {
-                bool requested = _winKeyToggle.IsChecked == true;
-                if (requested) _winKeyLocker.Enable(); else _winKeyLocker.Disable();
-                SyncWinKey();
-                if (_winKeyLocker.IsHookActive == requested) SessionOsd("winKeyLock", requested ? "on" : "off");
-                if (WinKeyChanged != null) WinKeyChanged(this, EventArgs.Empty);
-            };
+            _winKeyToggle.Click += SetWinKeyTarget;
             panel.Children.Add(audio);
             panel.Children.Add(BuildRadioRow(WirelessKind.Wifi, out _wifiSummary, out _wifiButton));
             panel.Children.Add(BuildRadioRow(WirelessKind.Bluetooth, out _bluetoothSummary, out _bluetoothButton));
@@ -522,7 +659,7 @@ namespace MechrevoControl.Frontend
 
         private async Task ToggleRadioAsync(WirelessKind kind)
         {
-            if (_radioBusy || _session == null || _isDemo) return;
+            if (_radioBusy || _session == null || !LocalWrites) return;
             bool wifi = kind == WirelessKind.Wifi;
             if (!(wifi ? _session.WifiCanToggle : _session.BluetoothCanToggle)) return;
             RadioPowerState? before = wifi ? _session.WifiRadioState : _session.BluetoothRadioState;
@@ -548,7 +685,7 @@ namespace MechrevoControl.Frontend
             _bluetoothSummary.Text = Formatting.FormatBluetoothSummary(_session);
             _wifiButton.Content = ToggleLabel(_session.WifiRadioState);
             _bluetoothButton.Content = ToggleLabel(_session.BluetoothRadioState);
-            bool writable = !_radioBusy && !_isDemo;
+            bool writable = !_radioBusy && LocalWrites;
             _wifiButton.IsEnabled = writable && _session.WifiCanToggle;
             _bluetoothButton.IsEnabled = writable && _session.BluetoothCanToggle;
         }
@@ -564,7 +701,7 @@ namespace MechrevoControl.Frontend
             state.Timer.Interval = TimeSpan.FromMilliseconds(120);
             state.Timer.Tick += async delegate { state.Timer.Stop(); await FlushSessionSliderAsync(state); };
             slider.ValueChanged += delegate {
-                if (_suppressSessionSliderEvents) return;
+                if (!LocalWrites || _suppressSessionSliderEvents) return;
                 state.Target = (int)slider.Value;
                 if (slider == _brightness) _brightnessValue.Text = Formatting.FormatPercent(state.Target);
                 else _volumeValue.Text = Formatting.FormatSpeaker(state.Target, _speakerMute.IsChecked);
@@ -617,16 +754,17 @@ namespace MechrevoControl.Frontend
             catch (OperationCanceledException) { return; }
             if (!CanUpdateWindow || sequence != Interlocked.Read(ref _sessionRefreshSeq)) return;
             _session = session;
+            SyncWinKey();
             UpdateAutoRefreshToggle();
             _syncSession = true; _suppressSessionSliderEvents = true;
             try {
-                _brightness.IsEnabled = session.BrightnessPercent.HasValue && !_isDemo; if (session.BrightnessPercent.HasValue && !_brightnessWrite.Pending && !_brightnessWrite.Busy) _brightness.Value = session.BrightnessPercent.Value;
-                _speakerVolume.IsEnabled = session.SpeakerVolumePercent.HasValue && !_isDemo; if (session.SpeakerVolumePercent.HasValue && !_volumeWrite.Pending && !_volumeWrite.Busy) _speakerVolume.Value = session.SpeakerVolumePercent.Value;
+                _brightness.IsEnabled = session.BrightnessPercent.HasValue && LocalWrites; if (session.BrightnessPercent.HasValue && !_brightnessWrite.Pending && !_brightnessWrite.Busy) _brightness.Value = session.BrightnessPercent.Value;
+                _speakerVolume.IsEnabled = session.SpeakerVolumePercent.HasValue && LocalWrites; if (session.SpeakerVolumePercent.HasValue && !_volumeWrite.Pending && !_volumeWrite.Busy) _speakerVolume.Value = session.SpeakerVolumePercent.Value;
             } finally { _suppressSessionSliderEvents = false; }
-            _speakerMute.IsEnabled = session.SpeakerMuted.HasValue && !_isDemo; _speakerMute.IsChecked = session.SpeakerMuted;
-            _startupToggle.IsEnabled = session.StartupEnabled.HasValue && !_isDemo; _startupToggle.IsChecked = session.StartupEnabled; _syncSession = false;
+            _speakerMute.IsEnabled = session.SpeakerMuted.HasValue && LocalWrites; _speakerMute.IsChecked = session.SpeakerMuted;
+            _startupToggle.IsEnabled = session.StartupEnabled.HasValue && LocalWrites; _startupToggle.IsChecked = session.StartupEnabled; _syncSession = false;
             _sessionStatus.Text = "屏幕刷新率：" + (session.RefreshHz.HasValue ? session.RefreshHz.Value + " Hz" : "不可用");
-            _micButton.IsEnabled = session.MicMuted.HasValue && !_isDemo;
+            _micButton.IsEnabled = session.MicMuted.HasValue && LocalWrites;
             _micButton.Content = "麦克风：" + (session.MicMuted.HasValue ? session.MicMuted.Value ? "已静音" : "已开启" : "未知");
             if (!_brightnessWrite.Pending && !_brightnessWrite.Busy) _brightnessValue.Text = Formatting.FormatPercent(session.BrightnessPercent);
             if (!_volumeWrite.Pending && !_volumeWrite.Busy) _volumeValue.Text = Formatting.FormatSpeaker(session.SpeakerVolumePercent, session.SpeakerMuted);
@@ -639,11 +777,12 @@ namespace MechrevoControl.Frontend
                 button.Margin = new Thickness(0, 0, 6, 0);
                 bool selected = hz == session.RefreshHz;
                 StyleSelectionButton(button, selected);
-                button.IsEnabled = !_isDemo && !selected;
+                button.IsEnabled = LocalWrites && !selected;
                 button.Click += async delegate
                 {
                     try
                     {
+                        if (!LocalWrites) return;
                         long sequenceId = SessionHardware.ReserveRefreshRate();
                         RefreshRateResult result = await _windowLifetime.Run(() => Task.Run(() => SessionHardware.SetRefreshRate(target, sequenceId, WindowToken), WindowToken));
                         if (!CanUpdateWindow) return;
@@ -660,7 +799,7 @@ namespace MechrevoControl.Frontend
         private void UpdateAutoRefreshToggle()
         {
             bool multipleRates = _session != null && SessionHardware.SelectAutoRefreshRate(true, null, _session.SupportedRefreshHz).HasValue;
-            _autoRefreshByPower.IsEnabled = !_isDemo && (_prefs.AutoRefreshByPower || multipleRates);
+            _autoRefreshByPower.IsEnabled = LocalWrites && (_prefs.AutoRefreshByPower || multipleRates);
         }
         private static string SessionBool(bool? value) { return value.HasValue ? (value.Value ? "是" : "否") : "未知"; }
 
@@ -1096,7 +1235,7 @@ namespace MechrevoControl.Frontend
             var durationLabel = new TextBlock { Foreground = Theme.TextSecondary, VerticalAlignment = VerticalAlignment.Center };
             durations.Children.Add(durationLabel);
             int[] presets = { 1200, 1800, 2500 };
-            Action updateDuration = delegate
+            Action updateDuration = _syncDuration = delegate
             {
                 durationLabel.Text = Array.IndexOf(presets, _prefs.OsdDurationMs) >= 0 ? "显示时长" :
                     string.Format(CultureInfo.InvariantCulture, "显示时长（当前 {0:0.###} 秒）", _prefs.OsdDurationMs / 1000.0);
@@ -1106,11 +1245,13 @@ namespace MechrevoControl.Frontend
             foreach (int ms in presets)
             {
                 Button preset = CreateSecondaryButton(string.Format(CultureInfo.InvariantCulture, "{0:0.0} 秒", ms / 1000.0));
+                preset.IsEnabled = !_readOnly;
                 preset.Margin = new Thickness(6, 0, 0, 0);
                 preset.Click += delegate
                 {
+                    int old = _prefs.OsdDurationMs;
                     _prefs.OsdDurationMs = ms;
-                    if (!_isDemo) _prefs.Save(_prefsPath);
+                    if (!SavePreferences(PreferenceField.OsdDurationMs)) _prefs.OsdDurationMs = old;
                     updateDuration();
                 };
                 durations.Children.Add(preset);
@@ -1276,7 +1417,7 @@ namespace MechrevoControl.Frontend
 
         private async Task RequestModeSwitchAsync(string targetMode)
         {
-            if (BackendBusy || _trayBusy || !CanUpdateWindow)
+            if (_readOnly || BackendBusy || _trayBusy || !CanUpdateWindow)
             {
                 return;
             }
@@ -1453,8 +1594,8 @@ namespace MechrevoControl.Frontend
             _statValues["IPC v1 实例"].Text = snap != null ? snap.InstanceId ?? "未知" : "未知";
             _versions.Text = "前端 " + AppInfo.Version + " · " + versionText;
             FeatureCapability policyCap = state.Capabilities != null ? state.Capabilities.Policy : null; FeatureCapability dailyCap = state.Capabilities != null ? state.Capabilities.DailySmooth : null;
-            _smartButton.IsEnabled = !BackendBusy && !_trayBusy && !state.IsSnapshotStale && state.Phase == ConnectionPhase.Connected && policyCap != null && policyCap.Writable && snap != null && (snap.Policy == "manual" || snap.Policy == "smart"); _batteryOption.IsEnabled = _smartButton.IsEnabled && snap != null && snap.Policy == "smart";
-            _dailyButton.IsEnabled = !BackendBusy && !_trayBusy && !state.IsSnapshotStale && state.Phase == ConnectionPhase.Connected && dailyCap != null && dailyCap.Writable && snap != null && snap.DailySmooth.HasValue;
+            _smartButton.IsEnabled = !_readOnly && !BackendBusy && !_trayBusy && !state.IsSnapshotStale && state.Phase == ConnectionPhase.Connected && policyCap != null && policyCap.Writable && snap != null && (snap.Policy == "manual" || snap.Policy == "smart"); _batteryOption.IsEnabled = _smartButton.IsEnabled && snap != null && snap.Policy == "smart";
+            _dailyButton.IsEnabled = !_readOnly && !BackendBusy && !_trayBusy && !state.IsSnapshotStale && state.Phase == ConnectionPhase.Connected && dailyCap != null && dailyCap.Writable && snap != null && snap.DailySmooth.HasValue;
             _policyStatus.Text = "当前策略：" + Formatting.FormatPolicy(extraSnap != null ? extraSnap.Policy : null) + " · 固件实态：" + Formatting.FormatMode(extraSnap != null ? extraSnap.Mode : null) + " · 日用流畅：" + SessionBool(extraSnap != null ? extraSnap.DailySmooth : null) + (policyCap == null || dailyCap == null ? "\n需 0.4.0 及以上后端服务" : "");
             _displayedPolicy = snap == null ? null : snap.Policy;
             _displayedDaily = snap == null ? null : snap.DailySmooth;
@@ -1478,7 +1619,7 @@ namespace MechrevoControl.Frontend
         {
             bool connected = state != null && state.Phase == ConnectionPhase.Connected;
             FeatureCapability modeCap = (state != null && state.Capabilities != null) ? state.Capabilities.Mode : null;
-            bool writable = connected && !state.IsSnapshotStale && !BackendBusy && !_trayBusy && modeCap != null && modeCap.Writable;
+            bool writable = !_readOnly && connected && !state.IsSnapshotStale && !BackendBusy && !_trayBusy && modeCap != null && modeCap.Writable;
             string currentMode = (state != null && state.Snapshot != null) ? state.Snapshot.Mode : null;
 
             _balancedBtn.IsEnabled = writable;
@@ -1534,11 +1675,11 @@ namespace MechrevoControl.Frontend
                 }
                 fpBuilder.Append('|');
             }
-            fpBuilder.Append("session:").Append(_session != null && _session.RefreshHz.HasValue).Append(_session != null && _session.MicMuted.HasValue).Append(_session != null && _session.BrightnessPercent.HasValue).Append(_session != null && _session.SpeakerVolumePercent.HasValue).Append(_session != null && _session.StartupEnabled.HasValue).Append(_session != null && _session.CameraConnected.HasValue).Append(_session != null && _session.WifiConnected.HasValue).Append(_session != null && _session.BluetoothPresent.HasValue).Append(_winKeyLocker != null);
+            fpBuilder.Append("session:").Append(_session != null && _session.RefreshHz.HasValue).Append(_session != null && _session.MicMuted.HasValue).Append(_session != null && _session.BrightnessPercent.HasValue).Append(_session != null && _session.SpeakerVolumePercent.HasValue).Append(_session != null && _session.StartupEnabled.HasValue).Append(_session != null && _session.CameraConnected.HasValue).Append(_session != null && _session.WifiConnected.HasValue).Append(_session != null && _session.BluetoothPresent.HasValue).Append(_winKeyToggle.IsChecked.HasValue);
             bool wifiRead = _session != null && (_session.WifiRadioState.HasValue || _session.WifiConnected.HasValue);
             bool bluetoothRead = _session != null && (_session.BluetoothRadioState.HasValue || _session.BluetoothPresent.HasValue);
-            bool wifiWrite = _session != null && _session.WifiCanToggle && !_isDemo;
-            bool bluetoothWrite = _session != null && _session.BluetoothCanToggle && !_isDemo;
+            bool wifiWrite = _session != null && _session.WifiCanToggle && LocalWrites;
+            bool bluetoothWrite = _session != null && _session.BluetoothCanToggle && LocalWrites;
             fpBuilder.Append(wifiRead).Append(wifiWrite).Append(bluetoothRead).Append(bluetoothWrite);
             string fingerprint = fpBuilder.ToString();
             if (string.Equals(fingerprint, _lastCapsFingerprint, StringComparison.Ordinal))
@@ -1549,7 +1690,7 @@ namespace MechrevoControl.Frontend
 
             _liveCapsPanel.Children.Clear();
             _futureCapsPanel.Children.Clear(); _sessionCapsPanel.Children.Clear();
-            AddSessionChip("刷新率", _session != null && _session.RefreshHz.HasValue); AddSessionChip("麦克风", _session != null && _session.MicMuted.HasValue); AddSessionChip("亮度", _session != null && _session.BrightnessPercent.HasValue); AddSessionChip("扬声器", _session != null && _session.SpeakerVolumePercent.HasValue); AddSessionChip("开机自启", _session != null && _session.StartupEnabled.HasValue); AddSessionChip("摄像头", _session != null && _session.CameraConnected.HasValue); AddSessionChip("Wi-Fi", wifiRead, wifiWrite); AddSessionChip("蓝牙", bluetoothRead, bluetoothWrite); AddSessionChip("Win 键锁", _winKeyLocker != null);
+            AddSessionChip("刷新率", _session != null && _session.RefreshHz.HasValue); AddSessionChip("麦克风", _session != null && _session.MicMuted.HasValue); AddSessionChip("亮度", _session != null && _session.BrightnessPercent.HasValue); AddSessionChip("扬声器", _session != null && _session.SpeakerVolumePercent.HasValue); AddSessionChip("开机自启", _session != null && _session.StartupEnabled.HasValue); AddSessionChip("摄像头", _session != null && _session.CameraConnected.HasValue); AddSessionChip("Wi-Fi", wifiRead, wifiWrite); AddSessionChip("蓝牙", bluetoothRead, bluetoothWrite); AddSessionChip("Win 键锁", _winKeyToggle.IsChecked.HasValue);
 
             var coreLabels = new Dictionary<string, string>
             {
@@ -1767,10 +1908,13 @@ namespace MechrevoControl.Frontend
             {
                 return;
             }
+            bool old = _prefs.OsdEnabled;
             _prefs.OsdEnabled = enabled;
-            if (!_isDemo)
+            if (!SavePreferences(PreferenceField.OsdEnabled))
             {
-                _prefs.Save(_prefsPath);
+                _prefs.OsdEnabled = old;
+                SyncOsdToggle(old);
+                return;
             }
             EventHandler<bool> handler = OsdEnabledChanged;
             if (handler != null)
@@ -1782,12 +1926,11 @@ namespace MechrevoControl.Frontend
         private void OnWindowClosing(object sender, CancelEventArgs e)
         {
             _isClosing = true;
+            _hostWatch.Stop();
             _brightnessWrite.Timer.Stop();
             _volumeWrite.Timer.Stop();
             _sessionReads.Close();
             _windowLifetime.Close();
-            // MainWindow genuinely closes so its WPF visual tree and memory can be reclaimed
-            // while App.cs keeps TrayManager, IDeviceClient, and OsdWindow alive.
         }
 
         private Border CreateCard()

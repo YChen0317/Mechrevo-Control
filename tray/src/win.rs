@@ -37,6 +37,30 @@ pub struct Rect {
 }
 layout!(Rect, 16, 4, left = 0, top = 4, right = 8, bottom = 12);
 
+#[repr(C)]
+#[derive(Default)]
+pub struct Msg {
+    hwnd: Hwnd,
+    pub id: u32,
+    w: usize,
+    l: isize,
+    time: u32,
+    pt: Point,
+    private: u32,
+}
+layout!(
+    Msg,
+    48,
+    8,
+    hwnd = 0,
+    id = 8,
+    w = 16,
+    l = 24,
+    time = 32,
+    pt = 36,
+    private = 44
+);
+
 pub fn wide(s: impl AsRef<OsStr>) -> Vec<u16> {
     s.as_ref().encode_wide().chain([0]).collect()
 }
@@ -47,9 +71,12 @@ unsafe extern "system" {
     pub fn GetLastError() -> u32;
     pub fn CreateMutexW(sa: Handle, owner: i32, name: *const u16) -> Handle;
     fn CreateEventW(sa: Handle, manual: i32, on: i32, name: *const u16) -> Handle;
+    fn OpenEventW(access: u32, inherit: i32, name: *const u16) -> Handle;
     fn SetEvent(event: Handle) -> i32;
-    fn WaitForSingleObject(event: Handle, ms: u32) -> u32;
+    fn ResetEvent(event: Handle) -> i32;
+    pub fn WaitForSingleObject(event: Handle, ms: u32) -> u32;
     fn WaitForMultipleObjects(n: u32, events: *const Handle, all: i32, ms: u32) -> u32;
+    pub fn ReleaseMutex(mutex: Handle) -> i32;
     fn GetCurrentProcess() -> Handle;
 }
 #[link(name = "advapi32")]
@@ -65,6 +92,7 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    pub fn PeekMessageW(msg: *mut Msg, hwnd: Hwnd, first: u32, last: u32, remove: u32) -> i32;
     pub fn CreateWindowExW(
         ex: u32,
         class: *const u16,
@@ -139,10 +167,33 @@ impl Event {
     pub fn raw(&self) -> Handle {
         self.0.as_raw_handle()
     }
-    pub fn set(&self) {
-        unsafe {
-            SetEvent(self.raw());
+    pub fn is_set(name: &str) -> bool {
+        let Ok(event) = (unsafe { owned(OpenEventW(0x0010_0000, 0, wide(name).as_ptr())) }) else {
+            return false;
+        };
+        unsafe { WaitForSingleObject(event.as_raw_handle(), 0) == 0 }
+    }
+    pub fn signal_existing(name: &str) -> io::Result<()> {
+        // EVENT_MODIFY_STATE only. Never create a peer's endpoint.
+        let event = Self(unsafe { owned(OpenEventW(2, 0, wide(name).as_ptr()))? });
+        event.publish(true)
+    }
+    pub fn publish(&self, active: bool) -> io::Result<()> {
+        let ok = unsafe {
+            if active {
+                SetEvent(self.raw())
+            } else {
+                ResetEvent(self.raw())
+            }
+        };
+        if ok == 0 {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(())
         }
+    }
+    pub fn set(&self) {
+        let _ = self.publish(true);
     }
     pub fn wait(&self, ms: u32) -> bool {
         unsafe { WaitForSingleObject(self.raw(), ms) != 258 }

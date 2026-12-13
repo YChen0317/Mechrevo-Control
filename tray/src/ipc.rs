@@ -5,14 +5,42 @@ use crate::pipe::{Pipe, Wake};
 use crate::protocol::{
     self, Call, Caps, Control, Cursor, Device, Frame, Hotkey, Intent, Sample, invalid,
 };
-use crate::win::Event;
+use crate::win::{self, Event};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind};
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+// Owned and released synchronously by the IPC worker, including all error exits.
+pub(crate) struct ControlWrite(OwnedHandle);
+impl ControlWrite {
+    pub(crate) fn acquire(pipe: &str) -> io::Result<Option<Self>> {
+        let name = win::wide(format!(
+            r"Local\MechrevoControl.ControlWrite.{}",
+            pipe.to_ascii_lowercase()
+        ));
+        unsafe {
+            let mutex = win::owned(win::CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr()))?;
+            match win::WaitForSingleObject(mutex.as_raw_handle(), 0) {
+                0 | 0x80 => Ok(Some(Self(mutex))), // Includes an abandoned owner.
+                258 => Ok(None),
+                _ => Err(io::Error::last_os_error()),
+            }
+        }
+    }
+}
+impl Drop for ControlWrite {
+    fn drop(&mut self) {
+        unsafe {
+            win::ReleaseMutex(self.0.as_raw_handle());
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum Notice {
+    Busy,
     Key(Hotkey),
     Write(Control, bool),
 }
@@ -26,6 +54,7 @@ enum StreamExit {
 struct State {
     device: Device,
     refresh: bool,
+    busy_notice: bool,
     write: Option<Intent>,
     result: Option<(u64, Control, bool)>,
     key_number: u64,
@@ -96,6 +125,9 @@ impl Client {
             )
         });
         let mut out: VecDeque<_> = s.keys.drain(..).map(|(_, k)| Notice::Key(k)).collect();
+        if std::mem::take(&mut s.busy_notice) {
+            out.push_back(Notice::Busy);
+        }
         if let Some((index, notice)) = result {
             out.insert(index, notice);
         }
@@ -115,6 +147,12 @@ impl Client {
     pub fn submit(&self, intent: Intent) -> bool {
         let mut s = self.state.lock().unwrap();
         if self.read_only || s.write.is_some() || !intent.matches(&s.device) || self.stop.wait(0) {
+            return false;
+        }
+        // The worker may still be blocked on a menu refresh. Reject contention
+        // now, then acquire again on the worker for the actual transaction.
+        if !matches!(ControlWrite::acquire(&self.name), Ok(Some(_))) {
+            s.busy_notice = true;
             return false;
         }
         s.write = Some(intent);
@@ -196,7 +234,17 @@ impl Client {
         let pending = self.state.lock().unwrap().write.clone();
         if let Some(intent) = pending {
             let before = d.clone();
+            let Some(guard) = ControlWrite::acquire(&self.name)? else {
+                {
+                    let mut s = self.state.lock().unwrap();
+                    s.write = None;
+                    s.busy_notice = true;
+                }
+                notify();
+                return Ok(());
+            };
             let ok = self.write_once(d, &intent)?;
+            drop(guard);
             {
                 let mut s = self.state.lock().unwrap();
                 s.publish(d);

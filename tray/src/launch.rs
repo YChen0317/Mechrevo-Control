@@ -1,7 +1,10 @@
 use crate::win::{self, Handle, layout, wide};
 use std::env;
+use std::os::windows::io::{AsRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::ptr::null_mut;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[repr(C)]
 #[derive(Default)]
@@ -77,28 +80,22 @@ fn resolve(explicit: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = explicit {
         return std::path::absolute(p).ok();
     }
-    let installed = PathBuf::from(r"C:\Program Files\MechrevoControl").join(EXE);
-    if installed.is_file() {
-        return Some(installed);
-    }
-    let local = env::current_exe().ok()?.with_file_name(EXE);
-    if local.is_file() {
-        return Some(local);
-    }
-    let desk = PathBuf::from(env::var_os("USERPROFILE")?).join("Desktop");
-    [desk.join(r"Mechrevo-Control\app"), desk.join("app")]
-        .into_iter()
-        .map(|d| d.join(EXE))
-        .find(|p| p.is_file())
+    // Never pick an older standalone frontend from an unrelated installation.
+    Some(env::current_exe().ok()?.with_file_name(EXE))
 }
 
-fn command_line(path: &Path, pipe: &str) -> Vec<u16> {
+fn command_line(path: &Path, pipe: &str, token: &str) -> Vec<u16> {
     // The pipe name is a validated flat identifier. Preserve the frontend's
     // per-pipe mutex/activation context even with spaces in the executable path.
     let mut cmd = std::ffi::OsString::from("\"");
     cmd.push(path);
-    cmd.push("\" --pipe=");
-    cmd.push(pipe);
+    cmd.push("\" --window-only");
+    if !pipe.eq_ignore_ascii_case(crate::DEFAULT_PIPE) {
+        cmd.push(" --pipe=");
+        cmd.push(pipe);
+    }
+    cmd.push(" --open-token=");
+    cmd.push(token);
     wide(cmd)
 }
 
@@ -106,29 +103,55 @@ fn permitted(read_only: bool, token: impl FnOnce() -> std::io::Result<bool>) -> 
     !read_only && matches!(token(), Ok(false))
 }
 
-pub fn open(explicit: Option<&Path>, pipe: &str, read_only: bool) -> bool {
-    if !permitted(read_only, win::elevated) {
-        return false;
+pub struct Pending {
+    ack: win::Event,
+    child: OwnedHandle,
+    started: Instant,
+}
+impl Pending {
+    pub fn result(&self) -> Option<bool> {
+        let exited = unsafe { win::WaitForSingleObject(self.child.as_raw_handle(), 0) } != 258;
+        if self.ack.wait(0) {
+            Some(true)
+        } else if exited || self.started.elapsed() >= Duration::from_secs(10) {
+            Some(false)
+        } else {
+            None
+        }
     }
-    let Some(path) = resolve(explicit) else {
-        return false;
-    };
+}
+
+pub fn open(explicit: Option<&Path>, pipe: &str, read_only: bool) -> Option<Pending> {
+    if !permitted(read_only, win::elevated) {
+        return None;
+    }
+    let path = resolve(explicit)?;
     if !path.is_file()
         || !path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("exe"))
     {
-        return false;
+        return None;
     }
-    let Some(parent) = path.parent() else {
-        return false;
-    };
+    let parent = path.parent()?;
+    // A separate acknowledgement for each CreateProcess avoids stale or concurrent opens.
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let token = format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let ack = win::Event::new(
+        false,
+        Some(&format!(r"Local\MechrevoControl.Frontend.Opened.{token}")),
+    )
+    .ok()?;
     let start = StartupInfo {
         size: size_of::<StartupInfo>() as u32,
         ..Default::default()
     };
     let mut info = ProcessInfo::default();
-    let mut cmd = command_line(&path, pipe);
+    let mut cmd = command_line(&path, pipe, &token);
     // Explicit image and working directory, no shell or inherited handles.
     let ok = unsafe {
         CreateProcessW(
@@ -145,13 +168,16 @@ pub fn open(explicit: Option<&Path>, pipe: &str, read_only: bool) -> bool {
         )
     };
     if ok == 0 {
-        return false;
+        return None;
     }
     unsafe {
         drop(win::owned(info.thread));
-        drop(win::owned(info.process));
+        Some(Pending {
+            ack,
+            child: win::owned(info.process).ok()?,
+            started: Instant::now(),
+        })
     }
-    true
 }
 
 #[cfg(test)]
@@ -167,12 +193,37 @@ mod tests {
         assert!(permitted(false, || Ok(false)));
     }
     #[test]
+    fn launch_success_requires_window_confirmation_even_if_child_exits_cleanly() {
+        use std::os::windows::io::BorrowedHandle;
+        let child = win::Event::new(true, None).unwrap();
+        let mut pending = Pending {
+            ack: win::Event::new(false, None).unwrap(),
+            child: unsafe { BorrowedHandle::borrow_raw(child.raw()) }
+                .try_clone_to_owned()
+                .unwrap(),
+            started: Instant::now(),
+        };
+        assert_eq!(pending.result(), None);
+        pending.started -= Duration::from_secs(11);
+        assert_eq!(pending.result(), Some(false));
+        pending.started = Instant::now();
+        child.set();
+        assert_eq!(pending.result(), Some(false));
+        pending.ack.set();
+        assert_eq!(pending.result(), Some(true));
+    }
+
+    #[test]
     fn explicit_path_is_one_image_name() {
         let path = Path::new(r"C:\A & B\主窗口.exe");
         assert_eq!(resolve(Some(path)).as_deref(), Some(path));
         assert_eq!(
-            command_line(path, "Test.mock"),
-            wide(r#""C:\A & B\主窗口.exe" --pipe=Test.mock"#)
+            command_line(path, "Test.mock", "1-2"),
+            wide(r#""C:\A & B\主窗口.exe" --window-only --pipe=Test.mock --open-token=1-2"#)
+        );
+        assert_eq!(
+            command_line(path, crate::DEFAULT_PIPE, "1-2"),
+            wide(r#""C:\A & B\主窗口.exe" --window-only --open-token=1-2"#)
         );
     }
 }

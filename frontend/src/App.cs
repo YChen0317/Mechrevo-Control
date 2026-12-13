@@ -26,7 +26,7 @@ namespace MechrevoControl.Frontend
                     return 1;
                 }
             }
-            catch (System.ComponentModel.Win32Exception ex)
+            catch (Exception ex)
             {
                 MessageBox.Show("无法确认当前权限：" + ex.Message);
                 return 1;
@@ -34,75 +34,54 @@ namespace MechrevoControl.Frontend
             // Avoid loading Intel/GPU D3D9 shader compiler DLLs (~80-120 MB private WS) for a lightweight utility UI.
             RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;
 
-            bool isDemo = false;
-            bool startMinimized = false;
-            string pipeName = IpcProtocol.DefaultPipeName;
-
-            if (args != null)
+            SessionOptions options = SessionOptions.Parse(args);
+            if (options == null) return 2;
+            try { return Run(options, UserPreferences.GetDefaultPath()); }
+            catch (TimeoutException ex)
             {
-                for (int i = 0; i < args.Length; i++)
-                {
-                    string arg = args[i];
-                    if (string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase))
-                    {
-                        isDemo = true;
-                    }
-                    else if (string.Equals(arg, "--minimized", StringComparison.OrdinalIgnoreCase))
-                    {
-                        startMinimized = true;
-                    }
-                    else if (arg != null && arg.StartsWith("--pipe=", StringComparison.OrdinalIgnoreCase))
-                    {
-                        pipeName = arg.Substring("--pipe=".Length);
-                    }
-                }
+                MessageBox.Show(ex.Message, "机械革命控制台", MessageBoxButton.OK, MessageBoxImage.Warning);
+                return 4;
             }
+        }
 
-            string instanceSuffix = isDemo ? "Demo" : ("Live_" + pipeName.Replace('.', '_'));
-            string mutexName = @"Local\MechrevoControl.Frontend." + instanceSuffix;
-            string activateEventName = @"Local\MechrevoControl.Frontend.Activate." + instanceSuffix;
-
-            bool createdNew;
-            using (var mutex = new Mutex(true, mutexName, out createdNew))
+        internal static int Run(SessionOptions options, string prefsPath)
+        {
+            bool isDemo = options.Demo;
+            string pipeName = options.Pipe;
+            var native = new TraySession(pipeName);
+            string instanceSuffix = options.InstanceSuffix;
+            bool managed = options.HostedByTray(native.Running);
+            bool hostedByTray = managed || options.ReadOnly; // Diagnostics also run window-only, without a host.
+            Action confirmOpen = delegate
             {
-                if (!createdNew)
+                if (options.OpenToken != null)
+                    SessionEntry.Signal(@"Local\MechrevoControl.Frontend.Opened." + options.OpenToken);
+            };
+            using (var instance = FrontendInstance.Claim(instanceSuffix, managed, legacySuffix: options.LegacySuffix))
+            using (var changed = instance == null || isDemo || options.ReadOnly ? null :
+                new EventWaitHandle(false, EventResetMode.AutoReset, native.ChangedName))
+            {
+                if (instance == null)
                 {
-                    try
-                    {
-                        using (EventWaitHandle ev = EventWaitHandle.OpenExisting(activateEventName))
-                        {
-                            ev.Set();
-                        }
-                    }
-                    catch
-                    {
-                    }
+                    confirmOpen();
                     return 0;
                 }
-
-                EventWaitHandle activateEvent = null;
-                try
-                {
-                    activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, activateEventName);
-                }
-                catch
-                {
-                }
-
+                if (managed && options.Minimized && !options.WindowOnly) return 0;
+                // Close the gap between the first probe and publication of TrayChanged.
+                if (changed != null && native.Running()) hostedByTray = true;
                 var app = new Application();
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
 
-                string prefsPath = UserPreferences.GetDefaultPath();
                 UserPreferences prefs = isDemo
                     ? new UserPreferences { OsdEnabled = true, CloseToTray = true, ShowCpuFrequency = true }
                     : UserPreferences.Load(prefsPath);
 
                 IDeviceClient client = isDemo
                     ? (IDeviceClient)new DemoDeviceClient()
-                    : (IDeviceClient)new NamedPipeDeviceClient(pipeName);
+                    : (IDeviceClient)new NamedPipeDeviceClient(pipeName, options.ReadOnly);
 
-                var tray = new TrayManager(isDemo, prefs.OsdEnabled);
-                var winKeyLocker = new WinKeyLocker();
+                var tray = hostedByTray ? null : new TrayManager(isDemo, prefs.OsdEnabled);
+                var winKeyLocker = hostedByTray ? null : new WinKeyLocker();
                 MainWindow mainWindow = null;
                 OsdWindow osdWindow = null;
                 Rect savedBounds = Rect.Empty;
@@ -124,6 +103,7 @@ namespace MechrevoControl.Frontend
 
                 Action refreshTray = delegate
                 {
+                    if (hostedByTray) return;
                     DeviceClientState state = client.GetState();
                     trayModeOverride.Apply(state);
                     if (mainWindow != null) mainWindow.SetTrayBusy(trayBusy);
@@ -132,7 +112,7 @@ namespace MechrevoControl.Frontend
 
                 Action<HotkeyEventData> showOsd = delegate(HotkeyEventData evt)
                 {
-                    if (shutdownToken.IsCancellationRequested || !prefs.OsdEnabled) return;
+                    if (hostedByTray || shutdownToken.IsCancellationRequested || !prefs.OsdEnabled) return;
                     if (osdWindow == null) osdWindow = new OsdWindow();
                     osdWindow.ShowHotkey(evt, isDemo, prefs.OsdDurationMs);
                 };
@@ -144,7 +124,7 @@ namespace MechrevoControl.Frontend
                 Forms.PowerLineStatus? lastPowerLine = null;
                 Action requestPowerRefresh = async delegate
                 {
-                    powerPending = !isShuttingDown && !isDemo && prefs.AutoRefreshByPower && lastPowerLine.HasValue;
+                    powerPending = !isShuttingDown && !isDemo && !hostedByTray && prefs.AutoRefreshByPower && lastPowerLine.HasValue;
                     if (powerPending) powerSequence = SessionHardware.ReserveRefreshRate();
                     if (powerWork != null)
                     {
@@ -176,7 +156,7 @@ namespace MechrevoControl.Frontend
                 };
                 Action<bool> observePower = delegate(bool force)
                 {
-                    if (isShuttingDown || isDemo) return;
+                    if (hostedByTray || isShuttingDown || isDemo || native.Running()) return;
                     Forms.PowerLineStatus line = Forms.SystemInformation.PowerStatus.PowerLineStatus;
                     if (line == Forms.PowerLineStatus.Unknown)
                     {
@@ -193,23 +173,27 @@ namespace MechrevoControl.Frontend
                         app.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => observePower(false)));
                 };
 
-                RegisteredWaitHandle waitHandle = null;
+                RegisteredWaitHandle waitHandle = null, trayChanged = null;
                 SessionExit exitEvent = null;
                 int cleanupDone = 0;
                 Action cleanup = delegate
                 {
                     if (Interlocked.Exchange(ref cleanupDone, 1) != 0) return;
+                    instance.BeginClose();
                     isShuttingDown = true;
-                    if (!isDemo) SystemEvents.PowerModeChanged -= powerModeChanged;
+                    if (!isDemo && !hostedByTray) SystemEvents.PowerModeChanged -= powerModeChanged;
                     powerPending = false;
                     shutdownCts.Cancel();
                     shutdownCts.Dispose();
                     client.Dispose();
                     if (exitEvent != null) exitEvent.Dispose();
                     if (waitHandle != null) waitHandle.Unregister(null);
-                    if (activateEvent != null) activateEvent.Dispose();
-                    winKeyLocker.Dispose();
-                    tray.Dispose();
+                    if (trayChanged != null) trayChanged.Unregister(null);
+                    if (!hostedByTray)
+                    {
+                        winKeyLocker.Dispose();
+                        tray.Dispose();
+                    }
                 };
                 Action shutdownAll = delegate
                 {
@@ -256,7 +240,12 @@ namespace MechrevoControl.Frontend
                     if (mainWindow == null)
                     {
                         client.SetStatusSubscriptionActive(true);
-                        mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey, winKeyLocker);
+                        mainWindow = new MainWindow(client, prefs, prefsPath, powerHistory.ToArray(), lastHotkey, winKeyLocker, hostedByTray && !options.ReadOnly ? native : null, options.ReadOnly);
+#if ISOLATED_TESTS
+                        mainWindow.ShowActivated = false;
+                        mainWindow.ShowInTaskbar = false;
+                        mainWindow.Opacity = 0;
+#endif
                         mainWindow.SwitchModeAsync = switchMode;
                         mainWindow.RestorePage(savedPage);
                         var desktop = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
@@ -273,6 +262,7 @@ namespace MechrevoControl.Frontend
                         mainWindow.Closing += delegate(object sender, System.ComponentModel.CancelEventArgs e)
                         {
                             var window = (MainWindow)sender;
+                            if (!e.Cancel && (hostedByTray || !prefs.CloseToTray)) instance.BeginClose();
                             savedBounds = window.RestoreBounds;
                             savedMaximized = window.LastNormalState == WindowState.Maximized;
                             savedPage = window.SelectedPage;
@@ -287,14 +277,10 @@ namespace MechrevoControl.Frontend
                         };
                         mainWindow.SessionOsdRequested += delegate(object sender, HotkeyEventData evt) { showOsd(evt); };
                         mainWindow.AutoRefreshByPowerChanged += delegate { observePower(true); };
-                        mainWindow.WinKeyChanged += delegate { tray.SetWinKeyLocked(winKeyLocker.IsHookActive); };
+                        if (!hostedByTray) mainWindow.WinKeyChanged += delegate { tray.SetWinKeyLocked(winKeyLocker.IsHookActive); };
                         mainWindow.OsdEnabledChanged += delegate(object sender, bool enabled)
                         {
                             prefs.OsdEnabled = enabled;
-                            if (!isDemo)
-                            {
-                                prefs.Save(prefsPath);
-                            }
                             if (!enabled && osdWindow != null)
                             {
                                 osdWindow.HideImmediately();
@@ -308,7 +294,7 @@ namespace MechrevoControl.Frontend
                             {
                                 return;
                             }
-                            if (!prefs.CloseToTray)
+                            if (hostedByTray || !prefs.CloseToTray)
                             {
                                 shutdownAll();
                                 return;
@@ -387,7 +373,7 @@ namespace MechrevoControl.Frontend
                             showOsd(evt);
                         }));
                     };
-                    if (!isDemo && evt.State == null && (evt.Action == "microphoneMute" || evt.Action == "refreshRate"))
+                    if (!hostedByTray && !isDemo && evt.State == null && (evt.Action == "microphoneMute" || evt.Action == "refreshRate"))
                     {
                         Task.Run(async delegate
                         {
@@ -405,177 +391,218 @@ namespace MechrevoControl.Frontend
                     else post();
                 };
 
-                // WinForms menu events first return to the WPF dispatcher. It owns the single busy flag.
-                Action<Func<Task>> runTrayAction = delegate(Func<Task> action)
+                if (!hostedByTray)
                 {
-                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async delegate
+                    // WinForms menu events first return to the WPF dispatcher. It owns the single busy flag.
+                    Action<Func<Task>> runTrayAction = delegate(Func<Task> action)
                     {
-                        if (trayBusy || shutdownToken.IsCancellationRequested || (mainWindow != null && mainWindow.BackendBusy)) return;
-                        trayBusy = true;
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(async delegate
+                        {
+                            if (hostedByTray || trayBusy || shutdownToken.IsCancellationRequested || (mainWindow != null && mainWindow.BackendBusy)) return;
+                            trayBusy = true;
+                            refreshTray();
+                            try { await action(); }
+                            catch (OperationCanceledException) { }
+                            catch (Exception ex)
+                            {
+                                if (!isShuttingDown) tray.ShowTrayBalloon("操作未获确认", ex.Message);
+                            }
+                            finally
+                            {
+                                trayBusy = false;
+                                if (!isShuttingDown) { refreshTray(); if (probePending) requestTrayProbe(); }
+                            }
+                        }));
+                    };
+
+                    requestTrayProbe = async delegate
+                    {
+                        if (hostedByTray || isShuttingDown || probing) return;
+                        if (trayBusy || (mainWindow != null && mainWindow.BackendBusy)) { probePending = true; return; }
+                        probePending = false;
+                        if (!client.GetState().NeedsTrayProbe(mainWindow != null)) return;
+                        probing = trayBusy = true;
                         refreshTray();
+                        try { await client.RefreshNowAsync(shutdownToken); }
+                        catch (OperationCanceledException) { }
+                        finally { probing = trayBusy = false; if (!isShuttingDown) refreshTray(); }
+                    };
+                    tray.MenuOpening += delegate { app.Dispatcher.BeginInvoke(requestTrayProbe); };
+
+                    Action<Func<Task>> runLocalAction = async delegate(Func<Task> action)
+                    {
+                        if (hostedByTray || isShuttingDown || isDemo) return;
                         try { await action(); }
                         catch (OperationCanceledException) { }
-                        catch (Exception ex)
+                        catch (Exception ex) { if (!isShuttingDown) tray.ShowTrayBalloon("会话操作未获确认", ex.Message); }
+                    };
+
+                    tray.WinKeyToggleRequested += delegate
+                    {
+                        runLocalAction(delegate
                         {
-                            if (!isShuttingDown) tray.ShowTrayBalloon("操作未获确认", ex.Message);
-                        }
-                        finally
+                            bool target = !winKeyLocker.IsHookActive;
+                            if (target) winKeyLocker.Enable(); else winKeyLocker.Disable();
+                            bool locked = winKeyLocker.IsHookActive;
+                            tray.SetWinKeyLocked(locked);
+                            if (mainWindow != null) mainWindow.SyncWinKey();
+                            if (locked == target) showOsd(new HotkeyEventData { Action = "winKeyLock", State = locked ? "on" : "off" });
+                            else tray.ShowTrayBalloon("Win 键锁", "无法更改会话键盘钩子。");
+                            return Task.FromResult(0);
+                        });
+                    };
+
+                    tray.RefreshRateRequested += delegate(object sender, int hz)
+                    {
+                        runLocalAction(async delegate
                         {
-                            trayBusy = false;
-                            if (!isShuttingDown) { refreshTray(); if (probePending) requestTrayProbe(); }
-                        }
-                    }));
-                };
+                            long sequence = SessionHardware.ReserveRefreshRate();
+                            RefreshRateResult result = await Task.Run(() => SessionHardware.SetRefreshRate(hz, sequence, shutdownToken), shutdownToken);
+                            shutdownToken.ThrowIfCancellationRequested();
+                            if (result.Ok) showOsd(new HotkeyEventData { Action = "refreshRate", State = result.ConfirmedHz + " Hz", SessionMeasured = true });
+                            else tray.ShowTrayBalloon("刷新率设置失败", result.Error);
+                            if (mainWindow != null) await mainWindow.RefreshSessionAsync();
+                        });
+                    };
 
-                requestTrayProbe = async delegate
-                {
-                    if (isShuttingDown || probing) return;
-                    if (trayBusy || (mainWindow != null && mainWindow.BackendBusy)) { probePending = true; return; }
-                    probePending = false;
-                    if (!client.GetState().NeedsTrayProbe(mainWindow != null)) return;
-                    probing = trayBusy = true;
-                    refreshTray();
-                    try { await client.RefreshNowAsync(shutdownToken); }
-                    catch (OperationCanceledException) { }
-                    finally { probing = trayBusy = false; if (!isShuttingDown) refreshTray(); }
-                };
-                tray.MenuOpening += delegate { app.Dispatcher.BeginInvoke(requestTrayProbe); };
-
-                Action<Func<Task>> runLocalAction = async delegate(Func<Task> action)
-                {
-                    if (isShuttingDown || isDemo) return;
-                    try { await action(); }
-                    catch (OperationCanceledException) { }
-                    catch (Exception ex) { if (!isShuttingDown) tray.ShowTrayBalloon("会话操作未获确认", ex.Message); }
-                };
-
-                tray.WinKeyToggleRequested += delegate
-                {
-                    runLocalAction(delegate
+                    tray.MicToggleRequested += delegate(object sender, bool targetMuted)
                     {
-                        bool target = !winKeyLocker.IsHookActive;
-                        if (target) winKeyLocker.Enable(); else winKeyLocker.Disable();
-                        bool locked = winKeyLocker.IsHookActive;
-                        tray.SetWinKeyLocked(locked);
-                        if (mainWindow != null) mainWindow.SyncWinKey();
-                        if (locked == target) showOsd(new HotkeyEventData { Action = "winKeyLock", State = locked ? "on" : "off" });
-                        else tray.ShowTrayBalloon("Win 键锁", "无法更改会话键盘钩子。");
-                        return Task.FromResult(0);
-                    });
-                };
-
-                tray.RefreshRateRequested += delegate(object sender, int hz)
-                {
-                    runLocalAction(async delegate
-                    {
-                        long sequence = SessionHardware.ReserveRefreshRate();
-                        RefreshRateResult result = await Task.Run(() => SessionHardware.SetRefreshRate(hz, sequence, shutdownToken), shutdownToken);
-                        shutdownToken.ThrowIfCancellationRequested();
-                        if (result.Ok) showOsd(new HotkeyEventData { Action = "refreshRate", State = result.ConfirmedHz + " Hz", SessionMeasured = true });
-                        else tray.ShowTrayBalloon("刷新率设置失败", result.Error);
-                        if (mainWindow != null) await mainWindow.RefreshSessionAsync();
-                    });
-                };
-
-                tray.MicToggleRequested += delegate(object sender, bool targetMuted)
-                {
-                    runLocalAction(async delegate
-                    {
-                        bool? muted = await Task.Run(() => SessionHardware.SetMicMuted(targetMuted, shutdownToken), shutdownToken);
-                        shutdownToken.ThrowIfCancellationRequested();
-                        if (muted.HasValue) showOsd(new HotkeyEventData { Action = "microphoneMute", State = muted.Value ? "muted" : "unmuted", SessionMeasured = true });
-                        else tray.ShowTrayBalloon("麦克风", "静音切换未获确认。");
-                        if (mainWindow != null) await mainWindow.RefreshSessionAsync();
-                    });
-                };
-
-                tray.SmartRequested += delegate(object sender, bool enabled)
-                {
-                    runTrayAction(async delegate
-                    {
-                        DeviceClientState state = client.GetState();
-                        bool? battery = state.PolicyBatteryTarget(null);
-                        if (!battery.HasValue || state.Snapshot.Policy != (enabled ? "manual" : "smart"))
+                        runLocalAction(async delegate
                         {
-                            tray.ShowTrayBalloon("智能选档", "策略或离电设置未知或已变化，请刷新后重试。");
-                            return;
-                        }
-                        PolicySwitchResult result = await client.SetPerformancePolicyAsync(enabled ? "smart" : "manual",
-                            battery.Value, shutdownToken);
-                        shutdownToken.ThrowIfCancellationRequested();
-                        if (!result.Success) tray.ShowTrayBalloon("智能选档", Formatting.WriteError(result.ErrorCode, result.ErrorMessage));
-                        else if (client.GetState().WriteConfirmedSnapshotPending) tray.ShowTrayBalloon("智能选档", "写入已确认，快照待核对。");
-                    });
-                };
+                            bool? muted = await Task.Run(() => SessionHardware.SetMicMuted(targetMuted, shutdownToken), shutdownToken);
+                            shutdownToken.ThrowIfCancellationRequested();
+                            if (muted.HasValue) showOsd(new HotkeyEventData { Action = "microphoneMute", State = muted.Value ? "muted" : "unmuted", SessionMeasured = true });
+                            else tray.ShowTrayBalloon("麦克风", "静音切换未获确认。");
+                            if (mainWindow != null) await mainWindow.RefreshSessionAsync();
+                        });
+                    };
 
-                tray.DailyRequested += delegate(object sender, bool enabled)
-                {
-                    runTrayAction(async delegate
+                    tray.SmartRequested += delegate(object sender, bool enabled)
                     {
-                        var state = client.GetState();
-                        if (!state.CanWrite("dailySmooth") || state.Snapshot.DailySmooth != !enabled) return;
-                        DailySmoothResult result = await client.SetDailySmoothAsync(enabled, shutdownToken);
-                        shutdownToken.ThrowIfCancellationRequested();
-                        if (!result.Success) tray.ShowTrayBalloon("日用流畅", Formatting.WriteError(result.ErrorCode, result.ErrorMessage));
-                        else if (client.GetState().WriteConfirmedSnapshotPending) tray.ShowTrayBalloon("日用流畅", "写入已确认，快照待核对。");
-                    });
-                };
+                        runTrayAction(async delegate
+                        {
+                            DeviceClientState state = client.GetState();
+                            bool? battery = state.PolicyBatteryTarget(null);
+                            if (!battery.HasValue || state.Snapshot.Policy != (enabled ? "manual" : "smart"))
+                            {
+                                tray.ShowTrayBalloon("智能选档", "策略或离电设置未知或已变化，请刷新后重试。");
+                                return;
+                            }
+                            PolicySwitchResult result = await client.SetPerformancePolicyAsync(enabled ? "smart" : "manual",
+                                battery.Value, shutdownToken);
+                            shutdownToken.ThrowIfCancellationRequested();
+                            if (!result.Success) tray.ShowTrayBalloon("智能选档", Formatting.WriteError(result.ErrorCode, result.ErrorMessage));
+                            else if (client.GetState().WriteConfirmedSnapshotPending) tray.ShowTrayBalloon("智能选档", "写入已确认，快照待核对。");
+                        });
+                    };
 
-                tray.OpenRequested += delegate
-                {
-                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, showMainWindow);
-                };
-
-                tray.OsdToggleRequested += delegate(object sender, bool nextEnabled)
-                {
-                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
+                    tray.DailyRequested += delegate(object sender, bool enabled)
                     {
-                        prefs.OsdEnabled = nextEnabled;
-                        if (!isDemo)
+                        runTrayAction(async delegate
                         {
-                            prefs.Save(prefsPath);
-                        }
-                        if (mainWindow != null)
-                        {
-                            mainWindow.SyncOsdToggle(nextEnabled);
-                        }
-                        if (!nextEnabled && osdWindow != null)
-                        {
-                            osdWindow.HideImmediately();
-                        }
-                        refreshTray();
-                    }));
-                };
+                            var state = client.GetState();
+                            if (!state.CanWrite("dailySmooth") || state.Snapshot.DailySmooth != !enabled) return;
+                            DailySmoothResult result = await client.SetDailySmoothAsync(enabled, shutdownToken);
+                            shutdownToken.ThrowIfCancellationRequested();
+                            if (!result.Success) tray.ShowTrayBalloon("日用流畅", Formatting.WriteError(result.ErrorCode, result.ErrorMessage));
+                            else if (client.GetState().WriteConfirmedSnapshotPending) tray.ShowTrayBalloon("日用流畅", "写入已确认，快照待核对。");
+                        });
+                    };
 
-                tray.SwitchModeRequested += delegate(object sender, string targetMode)
-                {
-                    runTrayAction(async delegate
+                    tray.OpenRequested += delegate
                     {
-                        if (!client.GetState().CanWrite("mode")) return;
-                        ModeSwitchResult result = await switchMode(targetMode, shutdownToken);
-                        shutdownToken.ThrowIfCancellationRequested();
-                        if (!result.Success) tray.ShowTrayBalloon("切档未获确认", result.ErrorMessage ?? Formatting.FormatIpcError(result.ErrorCode, null));
-                    });
-                };
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, showMainWindow);
+                    };
 
-                tray.ExitRequested += delegate
-                {
-                    app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, shutdownAll);
-                };
+                    tray.OsdToggleRequested += delegate(object sender, bool nextEnabled)
+                    {
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
+                        {
+                            if (hostedByTray || isShuttingDown) return;
+                            bool old = prefs.OsdEnabled;
+                            prefs.OsdEnabled = nextEnabled;
+                            if (!isDemo && !prefs.Save(prefsPath, PreferenceField.OsdEnabled))
+                            {
+                                prefs.OsdEnabled = old;
+                                tray.ShowTrayBalloon("OSD 提示", "无法保存设置。");
+                                refreshTray();
+                                return;
+                            }
+                            if (mainWindow != null)
+                            {
+                                mainWindow.SyncPreferences();
+                            }
+                            if (!nextEnabled && osdWindow != null)
+                            {
+                                osdWindow.HideImmediately();
+                            }
+                            refreshTray();
+                        }));
+                    };
 
-                if (activateEvent != null)
+                    tray.SwitchModeRequested += delegate(object sender, string targetMode)
+                    {
+                        runTrayAction(async delegate
+                        {
+                            if (!client.GetState().CanWrite("mode")) return;
+                            ModeSwitchResult result = await switchMode(targetMode, shutdownToken);
+                            shutdownToken.ThrowIfCancellationRequested();
+                            if (!result.Success) tray.ShowTrayBalloon("切档未获确认", result.ErrorMessage ?? Formatting.FormatIpcError(result.ErrorCode, null));
+                        });
+                    };
+
+                    tray.ExitRequested += delegate
+                    {
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, shutdownAll);
+                    };
+                }
+
+                waitHandle = ThreadPool.RegisterWaitForSingleObject(instance.Activate,
+                    delegate
+                    {
+                        app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(delegate
+                        {
+                            if (isShuttingDown) return;
+                            showMainWindow();
+                            if (!isShuttingDown && mainWindow != null && mainWindow.IsVisible)
+                                instance.Confirm();
+                        }));
+                    },
+                    null, Timeout.Infinite, false);
+
+                if (changed != null)
                 {
-                    waitHandle = ThreadPool.RegisterWaitForSingleObject(
-                        activateEvent,
-                        delegate { app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, showMainWindow); },
-                        null,
-                        -1,
-                        false);
+                    Action syncHost = delegate
+                    {
+                        if (isShuttingDown) return;
+                        if (!hostedByTray)
+                        {
+                            // The user started the native tray after opening the standalone UI.
+                            if (!native.Running()) return;
+                            if (mainWindow == null) { shutdownAll(); return; }
+                            hostedByTray = true;
+                            SystemEvents.PowerModeChanged -= powerModeChanged;
+                            requestPowerRefresh();
+                            winKeyLocker.Dispose();
+                            tray.Dispose();
+                            if (osdWindow != null)
+                            {
+                                osdWindow.HideImmediately();
+                                osdWindow.Close();
+                                osdWindow = null;
+                            }
+                            mainWindow.AttachTray(native);
+                        }
+                        if (mainWindow != null) mainWindow.SyncFromTray();
+                    };
+                    trayChanged = ThreadPool.RegisterWaitForSingleObject(changed,
+                        delegate { app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, syncHost); },
+                        null, Timeout.Infinite, false);
                 }
 
                 app.Exit += delegate { cleanup(); };
 
-                if (!isDemo)
+                if (!isDemo && !hostedByTray)
                 {
                     SystemEvents.PowerModeChanged += powerModeChanged;
                     app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() => observePower(true)));
@@ -583,12 +610,14 @@ namespace MechrevoControl.Frontend
                 client.Start();
                 refreshTray();
 
-                if (!startMinimized)
+                if (hostedByTray || !options.Minimized)
                 {
                     showMainWindow();
+                    if (mainWindow != null && mainWindow.IsVisible) confirmOpen();
                 }
 
-                app.Run();
+                try { app.Run(); }
+                finally { cleanup(); }
                 return 0;
             }
         }

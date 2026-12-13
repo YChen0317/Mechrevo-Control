@@ -17,7 +17,7 @@ namespace MechrevoControl.Frontend
 
         private readonly string _pipeName;
         private readonly RevisionTracker _tracker = new RevisionTracker();
-        private readonly SemaphoreSlim _writeGate = new SemaphoreSlim(1, 1);
+        private readonly bool _readOnly;
         private readonly CancellationTokenSource _disposeCts = new CancellationTokenSource();
         private readonly object _stateGate = new object();
         private readonly object _loopGate = new object();
@@ -40,8 +40,9 @@ namespace MechrevoControl.Frontend
         {
         }
 
-        public NamedPipeDeviceClient(string pipeName)
+        public NamedPipeDeviceClient(string pipeName, bool readOnly = false)
         {
+            _readOnly = readOnly;
             _pipeName = string.IsNullOrEmpty(pipeName) ? IpcProtocol.DefaultPipeName : pipeName;
             _state = new DeviceClientState
             {
@@ -235,11 +236,12 @@ namespace MechrevoControl.Frontend
                 };
             }
 
+            DeviceSnapshot before = GetState().Snapshot;
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
             {
                 CancellationToken ct = linked.Token;
-                await _writeGate.WaitAsync(ct).ConfigureAwait(false);
-                try
+                if (_readOnly) return new ModeSwitchResult { ErrorCode = "AccessDenied", ErrorMessage = "诊断模式只读。" };
+                return await SessionEntry.ControlWrite(_pipeName, async delegate
                 {
                     ParsedIpcResponse response = null;
                     IpcError caughtErr = null;
@@ -248,7 +250,7 @@ namespace MechrevoControl.Frontend
                     try
                     {
                         // Single attempt only: never auto-retry a write whose outcome is unknown.
-                        response = await SendRequestAsync("setPerformanceMode", targetMode, WriteTimeoutMs, ct).ConfigureAwait(false);
+                        response = await SendRequestWithParamsAsync("setPerformanceMode", new Dictionary<string, object> { { "mode", targetMode } }, WriteTimeoutMs, ct, before).ConfigureAwait(false);
                     }
                     catch (TimeoutException ex)
                     {
@@ -346,32 +348,23 @@ namespace MechrevoControl.Frontend
                             Formatting.FormatMode(targetMode),
                             Formatting.FormatMode(effectiveMode))
                     };
-                }
-                finally
-                {
-                    try
-                    {
-                        _writeGate.Release();
-                    }
-                    catch (ObjectDisposedException)
-                    {
-                    }
-                }
+                }, new ModeSwitchResult { ErrorCode = "Busy", ErrorMessage = SessionEntry.BusyMessage }, ct).ConfigureAwait(false);
             }
         }
 
         private async Task<ParsedIpcResponse> WriteExtensionAsync(string method, System.Collections.Generic.Dictionary<string, object> args, CancellationToken cancellationToken, Func<bool> canSubmit = null)
         {
+            DeviceSnapshot before = GetState().Snapshot;
             using (var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _disposeCts.Token))
             {
                 CancellationToken ct = linked.Token;
-                await _writeGate.WaitAsync(ct).ConfigureAwait(false);
-                try
+                if (_readOnly) return new ParsedIpcResponse { Error = new IpcError { Code = "AccessDenied", Message = "诊断模式只读。" } };
+                return await SessionEntry.ControlWrite(_pipeName, async delegate
                 {
                     if (canSubmit != null && !canSubmit())
                         return new ParsedIpcResponse { Error = new IpcError { Code = "CapabilityUnavailable", Message = "策略状态或写入能力已变化，请刷新后重试。" } };
                     ParsedIpcResponse response = null; IpcError caught = null;
-                    try { response = await SendRequestWithParamsAsync(method, args, WriteTimeoutMs, ct).ConfigureAwait(false); }
+                    try { response = await SendRequestWithParamsAsync(method, args, WriteTimeoutMs, ct, before).ConfigureAwait(false); }
                     catch (OperationCanceledException) { throw; }
                     catch (Exception ex) { caught = ToIpcError(ex); if (ex is TimeoutException) caught.Code = "Timeout"; }
                     if (caught != null) { await TryQuietRefreshAfterErrorAsync(caught, ct).ConfigureAwait(false); return new ParsedIpcResponse { Error = caught }; }
@@ -397,8 +390,7 @@ namespace MechrevoControl.Frontend
                         });
                     }
                     return response;
-                }
-                finally { try { _writeGate.Release(); } catch (ObjectDisposedException) { } }
+                }, new ParsedIpcResponse { Error = new IpcError { Code = "Busy", Message = SessionEntry.BusyMessage } }, ct).ConfigureAwait(false);
             }
         }
         public async Task<PolicySwitchResult> SetPerformancePolicyAsync(string policy, bool smartOnBattery, CancellationToken ct)
@@ -764,7 +756,7 @@ namespace MechrevoControl.Frontend
 
         private async Task<DeviceCapabilities> FetchCapabilitiesAsync(CancellationToken ct)
         {
-            ParsedIpcResponse response = await SendRequestAsync("getCapabilities", null, RpcTimeoutMs, ct).ConfigureAwait(false);
+            ParsedIpcResponse response = await SendRequestWithParamsAsync("getCapabilities", null, RpcTimeoutMs, ct).ConfigureAwait(false);
             if (response.Error != null)
             {
                 throw new PipeIpcException(response.Error.Code, response.Error.Message);
@@ -774,7 +766,7 @@ namespace MechrevoControl.Frontend
 
         private async Task<DeviceSnapshot> FetchSnapshotAsync(CancellationToken ct)
         {
-            ParsedIpcResponse response = await SendRequestAsync("getSnapshot", null, RpcTimeoutMs, ct).ConfigureAwait(false);
+            ParsedIpcResponse response = await SendRequestWithParamsAsync("getSnapshot", null, RpcTimeoutMs, ct).ConfigureAwait(false);
             if (response.Error != null)
             {
                 throw new PipeIpcException(response.Error.Code, response.Error.Message);
@@ -782,13 +774,30 @@ namespace MechrevoControl.Frontend
             return IpcProtocol.ParseSnapshot(response.Result);
         }
 
-        private Task<ParsedIpcResponse> SendRequestAsync(string method, string mode, int readTimeoutMs, CancellationToken ct)
+        private static bool SameControls(DeviceSnapshot expected, DeviceSnapshot current)
         {
-            var args = new System.Collections.Generic.Dictionary<string, object>();
-            if (mode != null) args["mode"] = mode;
-            return SendRequestWithParamsAsync(method, args, readTimeoutMs, ct);
+            return expected != null && current != null && !String.IsNullOrEmpty(expected.InstanceId) &&
+                current.InstanceId == expected.InstanceId && current.DeviceGeneration == expected.DeviceGeneration &&
+                current.Revision >= expected.Revision && current.Mode == expected.Mode &&
+                current.Policy == expected.Policy && current.SmartOnBattery == expected.SmartOnBattery &&
+                current.DailySmooth == expected.DailySmooth;
         }
-        private async Task<ParsedIpcResponse> SendRequestWithParamsAsync(string method, System.Collections.Generic.Dictionary<string, object> args, int readTimeoutMs, CancellationToken ct)
+
+        private static async Task<ParsedIpcResponse> ExchangeAsync(StreamReader reader, StreamWriter writer,
+            string method, Dictionary<string, object> args, int timeout, CancellationToken ct)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string req = IpcProtocol.SerializeRequestWithParams(id, method, args);
+            ct.ThrowIfCancellationRequested();
+            await writer.WriteAsync(req).ConfigureAwait(false);
+            await writer.FlushAsync().ConfigureAwait(false);
+            string line = await ReadLineWithTimeoutAsync(reader, timeout, ct).ConfigureAwait(false);
+            if (line == null) throw new IOException("Pipe closed before response arrived.");
+            return IpcProtocol.ParseResponse(line, id);
+        }
+
+        private async Task<ParsedIpcResponse> SendRequestWithParamsAsync(string method,
+            Dictionary<string, object> args, int readTimeoutMs, CancellationToken ct, DeviceSnapshot before = null)
         {
             NamedPipeClientStream pipe = null;
             CancellationTokenRegistration reg = default(CancellationTokenRegistration);
@@ -804,17 +813,24 @@ namespace MechrevoControl.Frontend
                     writer.AutoFlush = true;
                     writer.NewLine = "\n";
 
-                    string requestId = Guid.NewGuid().ToString("N");
-                    string req = IpcProtocol.SerializeRequestWithParams(requestId, method, args);
-                    await writer.WriteAsync(req).ConfigureAwait(false);
-                    await writer.FlushAsync().ConfigureAwait(false);
-
-                    string line = await ReadLineWithTimeoutAsync(reader, readTimeoutMs, ct).ConfigureAwait(false);
-                    if (line == null)
+                    if (method != "getSnapshot" && method != "getCapabilities")
                     {
-                        throw new IOException("Pipe closed before response arrived.");
+                        // Check the original user intent on this connection immediately before its one write.
+                        string key = method == "setPerformanceMode" ? "mode" : method == "setPerformancePolicy" ? "policy" :
+                            method == "setDailySmooth" ? "dailySmooth" : null;
+                        var rejected = new ParsedIpcResponse { Error = new IpcError { Code = "CapabilityUnavailable",
+                            Message = "控制状态或写入能力已变化，请刷新后重试。" } };
+                        if (key == null || before == null || !GetState().CanWrite(key)) return rejected;
+                        var check = await ExchangeAsync(reader, writer, "getSnapshot", null, RpcTimeoutMs, ct).ConfigureAwait(false);
+                        if (check.Error != null) return rejected;
+                        DeviceSnapshot fresh = IpcProtocol.ParseSnapshot(check.Result);
+                        DeviceClientState latest = GetState();
+                        if (!latest.CanWrite(key) || !SameControls(before, latest.Snapshot) ||
+                            !SameControls(latest.Snapshot, fresh) || !fresh.TimestampUtc.HasValue ||
+                            (key == "mode" && fresh.Mode != "balanced" && fresh.Mode != "performance") ||
+                            (key == "dailySmooth" && !fresh.DailySmooth.HasValue)) return rejected;
                     }
-                    return IpcProtocol.ParseResponse(line, requestId);
+                    return await ExchangeAsync(reader, writer, method, args, readTimeoutMs, ct).ConfigureAwait(false);
                 }
             }
             finally
@@ -826,6 +842,11 @@ namespace MechrevoControl.Frontend
 
         private NamedPipeClientStream CreatePipeClient()
         {
+#if ISOLATED_TESTS
+            if (!System.Text.RegularExpressions.Regex.IsMatch(_pipeName,
+                @"\AMechrevo\.Control\.(?:v1\.)?(?:Standby|Test)\.[0-9a-f]{32}\z"))
+                throw new InvalidOperationException("The test client requires a private mock pipe.");
+#endif
             return new NamedPipeClientStream(
                 ".",
                 _pipeName,

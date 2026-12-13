@@ -317,20 +317,33 @@ namespace MechrevoControl.Frontend
             var result = new RefreshRateResult();
             try
             {
-                DEVMODE mode = NewMode();
-                if (!EnumDisplaySettingsW(null, -1, ref mode))
-                    return new RefreshRateResult { Error = "无法读取显示模式" };
-                mode.fields = 0x400000;
-                mode.displayFrequency = targetHz;
-                int code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 2, IntPtr.Zero);
-                ct.ThrowIfCancellationRequested();
-                if (code == 0) code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 0, IntPtr.Zero);
-                result.ConfirmedHz = ReadDisplayRefreshInfo().CurrentHz;
-                result.Ok = code == 0 && result.ConfirmedHz == targetHz;
-                if (!result.Ok) result.Error = "刷新率设置或读回失败 (" + code + ")";
+                bool created;
+                using (var guard = new Mutex(false, @"Local\MechrevoControl.DisplayChange", out created))
+                {
+                    if (!created) return new RefreshRateResult { Error = "已有刷新率切换正在进行。" };
+                    ct.ThrowIfCancellationRequested();
+                    return CommitDisplayRate(targetHz, ct);
+                }
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex) { result.Error = ex.Message; }
+            return result;
+        }
+
+        private static RefreshRateResult CommitDisplayRate(int targetHz, CancellationToken ct)
+        {
+            var result = new RefreshRateResult();
+            DEVMODE mode = NewMode();
+            if (!EnumDisplaySettingsW(null, -1, ref mode))
+                return new RefreshRateResult { Error = "无法读取显示模式" };
+            mode.fields = 0x400000;
+            mode.displayFrequency = targetHz;
+            int code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 2, IntPtr.Zero);
+            ct.ThrowIfCancellationRequested();
+            if (code == 0) code = ChangeDisplaySettingsExW(null, ref mode, IntPtr.Zero, 0, IntPtr.Zero);
+            result.ConfirmedHz = ReadDisplayRefreshInfo().CurrentHz;
+            result.Ok = code == 0 && result.ConfirmedHz == targetHz;
+            if (!result.Ok) result.Error = "刷新率设置或读回失败 (" + code + ")";
             return result;
         }
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] private class MMDeviceEnumerator { }
@@ -452,14 +465,36 @@ namespace MechrevoControl.Frontend
         }
         private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         public static bool? ReadStartupEnabled() { try { using (RegistryKey key = Registry.CurrentUser.OpenSubKey(RunKey, false)) return key != null && key.GetValue("MechrevoControl") != null; } catch { return null; } }
-        public static bool SetStartupEnabled(bool enabled, string exePath) { try { using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey)) { if (key == null) return false; if (enabled) { if (String.IsNullOrEmpty(exePath) || exePath.IndexOf('"') >= 0) return false; key.SetValue("MechrevoControl", "\"" + exePath + "\" --minimized", RegistryValueKind.String); } else key.DeleteValue("MechrevoControl", false); return true; } } catch { return false; } }
-        public static string ExportDiagnosticsReport(DeviceClientState state, SessionHardwareSnapshot session, HotkeyEventData lastHotkey, bool winKeyLocked, string appVersion) {
+        internal static string StartupCommand(string exePath, Func<string, bool> exists)
+        {
+            if (String.IsNullOrEmpty(exePath) || exePath.IndexOf('"') >= 0 || !Path.IsPathRooted(exePath)) return null;
+            string tray = Path.Combine(Path.GetDirectoryName(exePath), "MechrevoTray.exe");
+            return exists(tray) ? "\"" + tray + "\"" : "\"" + exePath + "\" --minimized";
+        }
+
+        public static bool SetStartupEnabled(bool enabled, string exePath)
+        {
+            try
+            {
+                string command = enabled ? StartupCommand(exePath, File.Exists) : null;
+                if (enabled && command == null) return false;
+                using (RegistryKey key = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (key == null) return false;
+                    if (enabled) key.SetValue("MechrevoControl", command, RegistryValueKind.String);
+                    else key.DeleteValue("MechrevoControl", false);
+                    return true;
+                }
+            }
+            catch { return false; }
+        }
+        public static string ExportDiagnosticsReport(DeviceClientState state, SessionHardwareSnapshot session, HotkeyEventData lastHotkey, bool? winKeyLocked, string appVersion) {
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "MechrevoControl-Diag-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".txt");
             File.WriteAllText(path, BuildDiagnosticsReport(state, session, lastHotkey, winKeyLocked, appVersion), new UTF8Encoding(false));
             return path;
         }
 
-        internal static string BuildDiagnosticsReport(DeviceClientState state, SessionHardwareSnapshot session, HotkeyEventData lastHotkey, bool winKeyLocked, string appVersion)
+        internal static string BuildDiagnosticsReport(DeviceClientState state, SessionHardwareSnapshot session, HotkeyEventData lastHotkey, bool? winKeyLocked, string appVersion)
         {
             var report = new StringBuilder(); report.AppendLine("机械革命控制台诊断报告"); report.AppendLine("前端版本: " + appVersion); report.AppendLine("时间: " + DateTime.Now.ToString("o"));
             report.AppendLine("连接: " + (state != null ? state.Phase.ToString() : "未知")); DeviceSnapshot snap = state != null ? state.Snapshot : null;
@@ -471,7 +506,7 @@ namespace MechrevoControl.Frontend
             report.AppendLine("Wi-Fi 连接: " + Formatting.FormatWifiSummary(session));
             report.AppendLine("SSID: " + (WindowsWlan.DisplaySsid(session == null ? null : session.WifiSsid) ?? "不可用"));
             report.AppendLine("蓝牙无线电: " + Formatting.FormatBluetoothSummary(session));
-            report.AppendLine("Win 键锁: " + (winKeyLocked ? "开启" : "关闭")); report.AppendLine("最近热键: " + (lastHotkey != null ? lastHotkey.Action : "未知"));
+            report.AppendLine("Win 键锁: " + (winKeyLocked.HasValue ? (winKeyLocked.Value ? "开启" : "关闭") : "未知")); report.AppendLine("最近热键: " + (lastHotkey != null ? lastHotkey.Action : "未知"));
             return report.ToString();
         }
         public static bool? ReadCameraConnected()

@@ -126,6 +126,7 @@ namespace MechrevoControl.Frontend
             }
             else if (string.Equals(code, "Busy", StringComparison.Ordinal))
             {
+                if (message == SessionEntry.BusyMessage) return message;
                 summary = "服务正忙或正在处理睡眠恢复";
             }
             else if (string.Equals(code, "Timeout", StringComparison.Ordinal))

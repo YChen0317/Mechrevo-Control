@@ -76,7 +76,7 @@ impl Pipe {
     pub fn connect(name: &str) -> io::Result<Self> {
         #[cfg(test)]
         assert!(
-            name.starts_with("RustTray.Test."),
+            name.starts_with("MechrevoTray.Test."),
             "test transport requires a private endpoint"
         );
         let path = wide(format!(r"\\.\pipe\{name}"));

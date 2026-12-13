@@ -27,12 +27,12 @@ fn name() -> String {
     let mut g = [0u32; 4];
     assert_eq!(unsafe { CoCreateGuid(&mut g) }, 0);
     format!(
-        "RustTray.Test.{:08x}{:08x}{:08x}{:08x}",
+        "MechrevoTray.Test.{:08x}{:08x}{:08x}{:08x}",
         g[0], g[1], g[2], g[3]
     )
 }
 fn server(name: &str, first: bool) -> Pipe {
-    assert!(name.starts_with("RustTray.Test."));
+    assert!(name.starts_with("MechrevoTray.Test."));
     let path = wide(format!(r"\\.\pipe\{name}"));
     let flags = 0x40000003 | if first { 0x80000 } else { 0 };
     let h = unsafe { CreateNamedPipeW(path.as_ptr(), flags, 8, 12, 8192, 8192, 1000, null_mut()) };
@@ -152,7 +152,7 @@ impl Drop for Fixture {
 #[test]
 fn private_single_instance_and_named_shutdown() {
     let cfg = crate::Config::parse([format!("--pipe={}", name())]).unwrap();
-    let (mutex, exit) = cfg.names();
+    let (mutex, exit) = (cfg.name("Mutex"), cfg.name("Exit"));
     let first = crate::acquire(&mutex).unwrap().unwrap();
     assert!(crate::acquire(&mutex).unwrap().is_none());
     let other =
@@ -161,12 +161,71 @@ fn private_single_instance_and_named_shutdown() {
         crate::start(other).unwrap(),
         std::process::ExitCode::from(4)
     );
+    let open = Event::new(false, Some(&cfg.name("Open"))).unwrap();
+    let ready = Event::new(true, Some(&cfg.name("HostReady"))).unwrap();
+    ready.set();
+    for (args, elevated, expected) in [
+        (vec!["--open"], false, 0),
+        (vec!["--open", "--no-writes"], false, 4),
+        (vec!["--open", "--allow-elevated"], true, 4),
+        (vec![], false, 4),
+    ] {
+        let mut argv = vec![format!("--pipe={}", cfg.pipe.to_ascii_uppercase())];
+        argv.extend(args.into_iter().map(String::from));
+        let mut request = crate::Config::parse(argv).unwrap();
+        assert!(request.authorize(elevated));
+        assert_eq!(
+            crate::start(request).unwrap(),
+            std::process::ExitCode::from(expected)
+        );
+        assert_eq!(open.wait(0), expected == 0);
+        assert!(!open.wait(0));
+    }
     let stop = Event::new(true, Some(&exit)).unwrap();
     assert!(!stop.wait(0));
     Event::new(true, Some(&exit)).unwrap().set();
     assert!(stop.wait(100));
     drop(first);
     assert!(crate::acquire(&mutex).unwrap().is_some());
+}
+#[test]
+fn busy_at_click_never_queues_behind_an_in_flight_refresh() {
+    let mut f = Fixture::start(false);
+    let c = &f.client;
+    assert!(c.refresh());
+    receive(&mut f.next, &c.stop, "getSnapshot");
+    let guard = crate::ipc::ControlWrite::acquire(&f.name).unwrap().unwrap();
+    thread::scope(|scope| {
+        assert!(
+            !scope
+                .spawn(|| submit(c, Control::Daily(true)))
+                .join()
+                .unwrap()
+        );
+    });
+    assert!(matches!(c.notices().front(), Some(Notice::Busy)));
+    drop(guard);
+    let mut next = server(&f.name, false);
+    reply(&mut f.next, &c.stop, "1", SNAP);
+    expect(&mut f.next, &c.stop, "2", "getCapabilities");
+    reply(&mut f.next, &c.stop, "2", CAPS);
+    assert!(accept(&mut next, &c.stop, 150).is_err());
+    assert!(!c.view().1);
+}
+
+#[test]
+fn control_write_contention_retires_intent_without_a_single_rpc() {
+    let mut f = Fixture::start(false);
+    let c = &f.client;
+    let guard = crate::ipc::ControlWrite::acquire(&f.name.to_ascii_uppercase())
+        .unwrap()
+        .unwrap();
+    assert!(submit(c, Control::Daily(true)));
+    wait_until(|| !c.view().1);
+    assert!(matches!(c.notices().front(), Some(Notice::Busy)));
+    drop(guard);
+    assert!(accept(&mut f.next, &c.stop, 100).is_err());
+    assert!(c.view().0.online());
 }
 fn mode_event(rev: u64) -> String {
     #[link(name = "kernel32")]
@@ -204,6 +263,11 @@ fn private_stream_refresh_and_single_verified_write() {
     expect(&mut f.next, stop, "2", "getCapabilities");
     reply(&mut f.next, stop, "2", CAPS);
     let j = write(&mut cmd, stop, SNAP, "setPerformanceMode");
+    assert!(
+        crate::ipc::ControlWrite::acquire(&f.name)
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(j.get("mode").text(), Some("balanced"));
     // Queue another mode event on the streaming pipe while write RPC is blocked.
     f.stream.send(stop, mode_event(2).as_bytes()).unwrap();
