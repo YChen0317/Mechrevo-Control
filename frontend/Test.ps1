@@ -15,6 +15,8 @@ $csc = Join-Path $framework 'csc.exe'
 
 $coreSources = @(
     (Join-Path $srcDir 'Models.cs'),
+    (Join-Path $srcDir 'App.cs'),
+    (Join-Path $srcDir 'OsdWindow.cs'),
     (Join-Path $srcDir 'SessionHardware.cs'),
     (Join-Path $srcDir 'SessionWork.cs'),
     (Join-Path $srcDir 'SessionEntry.cs'),
@@ -37,6 +39,7 @@ $testExe = Join-Path $buildDir 'ClientTests.exe'
 $cscArgs = @(
     '/nologo',
     '/target:exe',
+    '/main:ClientTests',
     '/platform:x64',
     '/langversion:5',
     '/utf8output',
@@ -52,7 +55,7 @@ $cscArgs = @(
     '/r:System.Core.dll',
     '/r:System.Management.dll',
     '/r:System.Web.Extensions.dll'
-) + $coreSources
+) + $(if (-not $LiveVerify) { @('/define:ISOLATED_TESTS') } else { @() }) + $coreSources
 
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) {

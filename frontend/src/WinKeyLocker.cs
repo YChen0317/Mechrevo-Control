@@ -14,6 +14,7 @@ namespace MechrevoControl.Frontend
         private readonly LowLevelKeyboardProc _callback;
         private readonly int _threadId;
         private IntPtr _hook;
+        private Mutex _ownership;
         private bool _disposed;
         public WinKeyLocker() { _threadId = Thread.CurrentThread.ManagedThreadId; _callback = HookCallback; }
         public bool IsHookActive { get { return _hook != IntPtr.Zero; } }
@@ -21,10 +22,32 @@ namespace MechrevoControl.Frontend
         public bool Enable() {
             if (_disposed) throw new ObjectDisposedException("WinKeyLocker");
             if (Thread.CurrentThread.ManagedThreadId != _threadId || Thread.CurrentThread.GetApartmentState() != ApartmentState.STA) return false;
-            if (!IsHookActive) _hook = SetWindowsHookExW(13, _callback, GetModuleHandleW(null), 0);
+            if (!IsHookActive)
+            {
+                bool created;
+                try { _ownership = new Mutex(false, @"Local\MechrevoControl.WinKeyHook", out created); }
+                catch (UnauthorizedAccessException) { return false; }
+                if (created) _hook = SetWindowsHookExW(13, _callback, GetModuleHandleW(null), 0);
+                if (!IsHookActive) ReleaseOwnership();
+            }
             return IsHookActive;
         }
-        public void Disable() { if (IsHookActive && UnhookWindowsHookEx(_hook)) _hook = IntPtr.Zero; }
+        private void ReleaseOwnership()
+        {
+            if (_ownership != null) _ownership.Dispose();
+            _ownership = null;
+        }
+        public void Disable()
+        {
+            if (!IsHookActive) return;
+            if (!UnhookWindowsHookEx(_hook))
+            {
+                int error = Marshal.GetLastWin32Error();
+                if (error != 6 && error != 1404) return;
+            }
+            _hook = IntPtr.Zero;
+            ReleaseOwnership();
+        }
         public void Dispose() { Disable(); _disposed = true; }
         private IntPtr HookCallback(int code, IntPtr wParam, IntPtr lParam) {
             if (code >= 0 && IsHookActive) { int key = Marshal.ReadInt32(lParam); if (key == 0x5B || key == 0x5C) return new IntPtr(1); }

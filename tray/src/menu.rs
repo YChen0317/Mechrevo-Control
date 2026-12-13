@@ -27,7 +27,7 @@ pub enum Choice {
     Open,
     Control(Intent),
     Rate(u32),
-    Lock,
+    Lock(bool),
     Osd,
     Exit,
 }
@@ -75,6 +75,7 @@ pub struct Popup {
     display: Display,
     read_only: bool,
     presented: Device,
+    locked: bool,
 }
 impl Popup {
     pub fn new(read_only: bool, locked: bool, osd: bool) -> Option<Self> {
@@ -123,7 +124,19 @@ impl Popup {
             display,
             read_only,
             presented: Device::default(),
+            locked,
         })
+    }
+
+    pub fn session(&mut self, locked: bool, osd: bool) {
+        if self
+            .root
+            .change(LOCK, "Win 键锁", flags(locked, !self.read_only))
+        {
+            self.locked = locked;
+        }
+        self.root
+            .change(OSD, "启用本应用 OSD 提示", flags(osd, true));
     }
 
     pub fn update(&mut self, d: &Device, busy: bool) {
@@ -177,7 +190,7 @@ impl Popup {
             PERFORMANCE => Choice::Control(d.intent(Control::Mode(Mode::Performance))?),
             SMART => Choice::Control(d.intent(Control::Smart(!d.smart?))?),
             DAILY => Choice::Control(d.intent(Control::Daily(!d.daily?))?),
-            LOCK => Choice::Lock,
+            LOCK => Choice::Lock(!self.locked),
             OSD => Choice::Osd,
             EXIT => Choice::Exit,
             _ => Choice::Rate(

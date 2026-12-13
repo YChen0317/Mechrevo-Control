@@ -49,12 +49,29 @@ internal static class ClientTests
 
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--hold-control")
+        {
+            Guid key;
+            if (!Guid.TryParseExact(args[1], "N", out key)) return 2;
+            using (var gate = new Mutex(false, @"Local\MechrevoControl.ControlWrite.mechrevo.control.test." + args[1]))
+            using (var ready = EventWaitHandle.OpenExisting(@"Local\Ready." + key))
+            using (var done = EventWaitHandle.OpenExisting(@"Local\Done." + key))
+            {
+                if (!gate.WaitOne(0)) return 3;
+                try { ready.Set(); return done.WaitOne(8000) ? 0 : 4; }
+                finally { gate.ReleaseMutex(); }
+            }
+        }
         bool liveVerify = args != null && args.Length > 0 && string.Equals(args[0], "--live", StringComparison.OrdinalIgnoreCase);
         if (liveVerify)
         {
             return RunLiveVerify();
         }
-
+        RunTokenTests();
+        RunHandoffTests();
+        RunControlGateTests();
+        RunSettingsRecoveryTests();
+        RunHybridTests();
         AssertTrue(!SessionEntry.AllowStart(null, () => 2), "Full token blocked before UI");
         AssertTrue(SessionEntry.AllowStart(null, () => 3), "Limited token accepted");
         AssertTrue(SessionEntry.AllowStart(new[] { "--allow-elevated" }, () => 2), "Explicit diagnostic override");
@@ -83,9 +100,294 @@ internal static class ClientTests
         RunConfirmedWriteRefreshTests();
         RunMockPipeIntegrationTests();
         RunStatusStandbyTests();
+        RunHostedLifecycleTest();
 
         Console.WriteLine(string.Format("Summary: {0} passed, {1} failed", _passed, _failed));
         return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunTokenTests()
+    {
+        foreach (int kind in new[] { 1, 2, 3, 0, 4 })
+        foreach (int elevated in new[] { 0, 1 })
+        {
+            int count = 0, result = 0;
+            try
+            {
+                result = SessionEntry.CheckElevation(delegate(int info, out int value, out int bytes)
+                {
+                    count++;
+                    value = info == 18 ? kind : elevated;
+                    bytes = 4;
+                    return info == 18 || info == 20;
+                });
+            }
+            catch (System.ComponentModel.Win32Exception) { }
+            AssertTrue(result == (kind == 1 ? elevated + 1 : kind == 2 || kind == 3 ? kind : 0) &&
+                count == (kind == 1 ? 2 : 1), "Token type and default-token elevation " + kind + "/" + elevated);
+        }
+        foreach (int failAt in new[] { 18, 20 })
+        foreach (bool shortRead in new[] { true, false })
+        {
+            bool refused = false;
+            try
+            {
+                SessionEntry.CheckElevation(delegate(int info, out int value, out int bytes)
+                {
+                    value = 1;
+                    bytes = info == failAt && shortRead ? 3 : 4;
+                    return info != failAt || shortRead;
+                });
+            }
+            catch (System.ComponentModel.Win32Exception) { refused = true; }
+            AssertTrue(refused, "Reject query error or short token " + failAt + "/" + shortRead);
+        }
+        var diagnostic = SessionOptions.Parse(new[] { "--allow-elevated", "--window-only" });
+        AssertTrue(diagnostic.ReadOnly && !diagnostic.HostedByTray(() => true) &&
+            diagnostic.InstanceSuffix != SessionOptions.Parse(null).InstanceSuffix, "Diagnostic never joins normal host or instance");
+        var token = CancellationToken.None;
+        using (var c = new NamedPipeDeviceClient("Mechrevo.Control.Test." + Guid.NewGuid().ToString("N"), true))
+        {
+            AssertTrue(c.SetDailySmoothAsync(true, token).Result.ErrorCode == "AccessDenied" &&
+                c.SetPerformancePolicyAsync("smart", true, token).Result.ErrorCode == "AccessDenied" &&
+                c.SetPerformanceModeAsync("balanced", token).Result.ErrorCode == "AccessDenied",
+                "Diagnostic client denies every service write before connecting");
+        }
+    }
+
+    private static void RunHandoffTests()
+    {
+        const string prefix = @"Local\MechrevoControl.Frontend.";
+        string key = "Test_" + Guid.NewGuid().ToString("N");
+        var options = SessionOptions.Parse(new[] { "--pipe=Mock.Dove4." + key });
+        AssertTrue(options.LegacySuffix == "Live_Mock_Dove4_" + key &&
+            SessionOptions.Parse(new[] { "--pipe=Mechrevo_Control_v1" }).LegacySuffix == null,
+            "Legacy alias preserves case and never targets a different production pipe");
+        using (var custom = new Mutex(false, prefix + options.LegacySuffix))
+        using (var exit = new EventWaitHandle(false, EventResetMode.AutoReset, prefix + "Exit." + options.LegacySuffix))
+        {
+            var claim = Task.Run(() => FrontendInstance.Claim(options.InstanceSuffix, true, legacySuffix: options.LegacySuffix));
+            AssertTrue(exit.WaitOne(1500) && !claim.IsCompleted, "Old custom pipe receives its original 1.0 exit signal");
+            custom.Dispose();
+            using (var current = claim.Result) AssertTrue(current != null, "Custom pipe transfers to normalized 1.1 key");
+        }
+        using (var old = new Mutex(false, prefix + key))
+        using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, prefix + "Exit." + key))
+        {
+            Task<FrontendInstance> next = Task.Run(() => FrontendInstance.Claim(key, true));
+            AssertTrue(quit.WaitOne(1500) && !next.IsCompleted, "Hosted upgrade requests legacy exit and waits");
+            old.Dispose();
+            using (var instance = next.Result)
+            using (var marker = EventWaitHandle.OpenExisting(prefix + "V11." + key))
+            {
+                AssertTrue(instance != null && marker.WaitOne(0), "New owner publishes V11 capability");
+                var contender = Task.Run(() => FrontendInstance.Claim(key, true));
+                AssertTrue(instance.Activate.WaitOne(1500) && !contender.IsCompleted, "An activation edge alone is not success");
+                instance.BeginClose();
+                instance.Confirm();
+                Thread.Sleep(60);
+                AssertTrue(!contender.IsCompleted && !quit.WaitOne(0), "Closing owner cannot acknowledge or receive a legacy exit");
+                instance.Dispose();
+                using (var replacement = contender.Result)
+                    AssertTrue(replacement != null, "Lost activation reclaims single instance after cleanup");
+            }
+        }
+        using (var legacy = new Mutex(false, prefix + key))
+        using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, prefix + "Exit." + key))
+        {
+            bool timedOut = false;
+            try { using (FrontendInstance.Claim(key, true, 110)) { } }
+            catch (TimeoutException ex) { timedOut = ex.Message.Contains("旧版"); }
+            AssertTrue(timedOut && quit.WaitOne(0), "Legacy handoff timeout is explicit and bounded");
+        }
+    }
+
+    private static void RunControlGateTests()
+    {
+        Guid key = Guid.NewGuid();
+        string pipe = "Mechrevo.Control.Test." + key.ToString("N");
+        var token = CancellationToken.None;
+        using (var ready = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Ready." + key))
+        using (var done = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\Done." + key))
+        using (var child = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            Assembly.GetExecutingAssembly().Location, "--hold-control " + key.ToString("N"))
+            { UseShellExecute = false, CreateNoWindow = true }))
+        using (var c = new NamedPipeDeviceClient(pipe))
+        {
+            try
+            {
+                AssertTrue(ready.WaitOne(4000), "Separate process owns the normalized control mutex");
+                var mode = c.SetPerformanceModeAsync("balanced", token).Result;
+                var daily = c.SetDailySmoothAsync(true, token).Result;
+                var policy = c.SetPerformancePolicyAsync("manual", true, token).Result;
+                AssertTrue(mode.ErrorMessage == SessionEntry.BusyMessage && daily.ErrorMessage == mode.ErrorMessage &&
+                    policy.ErrorMessage == mode.ErrorMessage && !mode.OutcomeUnknown, "All three writes fail busy without connecting");
+            }
+            finally { done.Set(); }
+            AssertTrue(child.WaitForExit(3000) && child.ExitCode == 0, "Contention never queues a write");
+        }
+        using (var readback = new ManualResetEventSlim(false))
+        using (var complete = new ManualResetEventSlim(false))
+        {
+            Task<int> write = SessionEntry.ControlWrite(pipe, async delegate
+            {
+                await Task.Delay(10).ConfigureAwait(false);
+                readback.Set();
+                return complete.Wait(3000) ? 1 : -1;
+            }, 0, token);
+            AssertTrue(readback.Wait(1500) && SessionEntry.ControlWrite(pipe.ToUpperInvariant(),
+                () => Task.FromResult(2), 0, token).Result == 0, "Async readback still excludes the other writer");
+            complete.Set();
+            AssertTrue(write.Result == 1 && SessionEntry.ControlWrite(pipe, () => Task.FromResult(2), 0, token).Result == 2,
+                "Write mutex released by its owner after readback");
+        }
+    }
+
+    private static void RunSettingsRecoveryTests()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(dir, "settings.json"), backup = path + ".bak", temp = path + ".tmp";
+        try
+        {
+            var first = new UserPreferences { CloseToTray = false, ShowCpuFrequency = false };
+            AssertTrue(first.Save(path, PreferenceField.CloseToTray | PreferenceField.ShowCpuFrequency) &&
+                File.Exists(path + ".lock"), "Persistent writer lock survives closing the handle");
+            var second = UserPreferences.Load(path);
+            first.OsdEnabled = false;
+            first.AutoRefreshByPower = true;
+            AssertTrue(first.Save(path, PreferenceField.OsdEnabled | PreferenceField.AutoRefreshByPower), "First writer commits only changed fields");
+            second.OsdDurationMs = 1200;
+            AssertTrue(second.Save(path, PreferenceField.OsdDurationMs) && second.AutoRefreshByPower && !second.OsdEnabled &&
+                !second.ShowCpuFrequency && !second.CloseToTray && !File.Exists(backup), "Stale writer merges every field and synchronizes memory");
+            first.ShowCpuFrequency = true;
+            AssertTrue(first.Save(path, PreferenceField.ShowCpuFrequency) && first.OsdDurationMs == 1200 &&
+                UserPreferences.Load(path).AutoRefreshByPower, "Concurrent field changes survive another save");
+            using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                first.CloseToTray = true;
+                AssertTrue(!first.Save(path, PreferenceField.CloseToTray) && !UserPreferences.Load(path).CloseToTray,
+                    "File.Replace sharing failure retains original validated settings");
+            }
+            AssertTrue(Directory.GetFiles(dir, "*.tmp").Length == 0, "Remove failed temporary file only with a valid destination");
+            File.Move(path, backup);
+            File.WriteAllText(temp, "{}");
+            AssertTrue(UserPreferences.Recover(path, backup, temp) && !File.Exists(temp) && UserPreferences.Load(path).AutoRefreshByPower,
+                "Interrupted replace restores backup before removing temporary data");
+            File.Move(path, temp);
+            AssertTrue(UserPreferences.Recover(path, backup, temp) && UserPreferences.Load(path).AutoRefreshByPower,
+                "Recover complete temporary file if backup is missing");
+            File.WriteAllText(backup, "{}");
+            File.WriteAllText(temp, "{}");
+            File.WriteAllText(path, "broken");
+            AssertTrue(!UserPreferences.Recover(path, backup, temp) && File.Exists(backup) && File.Exists(temp),
+                "Invalid target retains both recovery copies");
+            AssertTrue(!UserPreferences.Regular(FileAttributes.ReparsePoint, false) &&
+                !UserPreferences.Regular(FileAttributes.Directory | FileAttributes.ReparsePoint, true) &&
+                !UserPreferences.Regular(FileAttributes.Directory, false), "Reject redirected directory, lock and settings");
+            File.Delete(path + ".lock");
+            Directory.CreateDirectory(path + ".lock");
+            AssertTrue(!first.Save(path, PreferenceField.CloseToTray), "Non-file lock is rejected");
+            Directory.Delete(path + ".lock");
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }
+
+    private static void RunHybridTests()
+    {
+        var defaults = SessionOptions.Parse(null);
+        AssertEqual("1.1.0", AppInfo.Version, "Frontend version");
+        AssertEqual("Live_Mechrevo_Control_v1", defaults.InstanceSuffix, "Default legacy exit suffix");
+        AssertTrue(!defaults.HostedByTray(() => false), "No native process preserves standalone behavior");
+        AssertTrue(defaults.HostedByTray(() => true), "Active native tray detected without window-only");
+        var explicitHost = SessionOptions.Parse(new[] { "--window-only", "--pipe=Test.X_y-1", "--minimized" });
+        AssertTrue(explicitHost.WindowOnly && explicitHost.Minimized && explicitHost.HostedByTray(() => false),
+            "Explicit window-only works without a resident process");
+        AssertTrue(!SessionOptions.Parse(new[] { "--demo", "--window-only" }).HostedByTray(
+            delegate { throw new Exception("Demo must not probe live objects"); }), "Demo always standalone");
+        AssertTrue(SessionOptions.Parse(new[] { "--pipe=test.x_Y-1" }).InstanceSuffix == explicitHost.InstanceSuffix &&
+            SessionOptions.Parse(new[] { "--pipe=test_x_Y-1" }).InstanceSuffix != explicitHost.InstanceSuffix,
+            "Window activation key folds case but preserves dots");
+        foreach (string invalid in new[] { "", ".bad", "bad.", "a/b", @"\\.\pipe\x", "x y", new String('x', 201) })
+            AssertTrue(SessionOptions.Parse(new[] { "--pipe=" + invalid }) == null, "Reject invalid local pipe " + invalid.Length);
+        var tray = new TraySession(defaults.Pipe);
+        var names = new HashSet<string>();
+        foreach (string kind in new[] { "Mutex", "Exit", "Open", "ReloadSettings", "WinKeyOn", "WinKeyOff", "WinKeyAck", "WinKeyActive", "HostReady" })
+        {
+            AssertEqual(@"Local\MechrevoControl.Tray." + kind + ".mechrevo.control.v1", tray.Name(kind), "Rust ABI " + kind);
+            names.Add(tray.Name(kind));
+        }
+        AssertEqual(9, names.Count, "Object namespaces are disjoint");
+        var mock = new TraySession("Test.X_" + Guid.NewGuid().ToString("N"));
+        AssertTrue(!mock.Running() && !mock.Signal("WinKeyOn") && mock.WinKeyActive() == null,
+            "No peer means unknown rather than unlocked, no event created");
+        using (var m = new Mutex(false, mock.Name("Mutex")))
+        using (var ready = new EventWaitHandle(false, EventResetMode.ManualReset, mock.Name("HostReady")))
+        using (var ack = new EventWaitHandle(false, EventResetMode.AutoReset, mock.Name("WinKeyAck")))
+        using (var off = new EventWaitHandle(false, EventResetMode.AutoReset, mock.Name("WinKeyOff")))
+        using (var toggle = new EventWaitHandle(false, EventResetMode.AutoReset, mock.Name("WinKeyOn")))
+        using (var active = new EventWaitHandle(false, EventResetMode.ManualReset, mock.Name("WinKeyActive")))
+        {
+            AssertTrue(!mock.Running() && !mock.Signal("WinKeyOn") && mock.WinKeyActive() == null,
+                "Observer mutex and stale hook state do not confer hosting");
+            ready.Set();
+            AssertTrue(mock.Running() && Task.Run(delegate {
+                if (!m.WaitOne(500)) return false;
+                m.ReleaseMutex(); return true;
+            }).Result, "Tray presence check leaves the mutex unowned");
+            AssertTrue(mock.Signal("WinKeyOn") && toggle.WaitOne(0) && !toggle.WaitOne(0),
+                "Single request is an auto-reset edge");
+            AssertEqual(false, mock.WinKeyActive(), "Inactive hook is a valid false");
+            active.Set();
+            AssertTrue(mock.WinKeyActive() == true && active.WaitOne(0), "Status read does not reset active state");
+            active.Reset();
+            AssertEqual(false, mock.WinKeyActive(), "Status follows hook release");
+            foreach (bool target in new[] { true, true, false, false })
+            {
+                var request = mock.RequestWinKeyAsync(target, CancellationToken.None);
+                AssertTrue((target ? toggle : off).WaitOne(0) && !(target ? off : toggle).WaitOne(0),
+                    "Only explicit requested target is signaled " + target);
+                if (target) active.Set(); else active.Reset();
+                ack.Set();
+                AssertTrue(request.Result && mock.WinKeyActive() == target, "Repeated Win key target is idempotent " + target);
+            }
+            active.Set();
+            AssertTrue(!mock.RequestWinKeyAsync(false, CancellationToken.None, 70).Result,
+                "Unconsumed unlock times out");
+            var latest = mock.RequestWinKeyAsync(true, CancellationToken.None);
+            AssertTrue(!off.WaitOne(0) && toggle.WaitOne(0), "New lock request withdraws stale unlock");
+            active.Reset();
+            ack.Set();
+            Thread.Sleep(80);
+            AssertTrue(!latest.IsCompleted, "Delayed opposite acknowledgment cannot confirm the current request");
+            active.Set();
+            ack.Set();
+            AssertTrue(latest.Result, "Latest target acknowledged after stale opposite result");
+            active.Reset();
+            ack.Set();
+            AssertTrue(!mock.RequestWinKeyAsync(true, CancellationToken.None, 70).Result &&
+                toggle.WaitOne(0) && !toggle.WaitOne(0), "Stale acknowledgment cannot cause success or replay");
+        }
+        AssertTrue(!mock.Running(), "Probe does not keep a dead mutex alive");
+        const string exe = @"C:\Program Files\示例\MechrevoControl.exe";
+        const string native = @"C:\Program Files\示例\MechrevoTray.exe";
+        AssertEqual("\"" + native + "\"", SessionHardware.StartupCommand(exe, p => p == native),
+            "Autostart selects sibling tray without opening a window");
+        AssertEqual("\"" + exe + "\" --minimized", SessionHardware.StartupCommand(exe, p => false),
+            "Standalone autostart falls back to minimized frontend");
+        AssertEqual(null, SessionHardware.StartupCommand(exe + "\" arg", p => true), "Autostart rejects embedded quotes");
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var prefs = new UserPreferences { ShowCpuFrequency = false };
+            AssertTrue(prefs.Save(path, PreferenceField.ShowCpuFrequency), "First settings write atomically creates a file");
+            File.WriteAllText(path, "{\"osdEnabled\":false,\"future\":0}");
+            prefs.OsdDurationMs = 2500;
+            AssertTrue(prefs.Save(path, PreferenceField.OsdDurationMs) && !UserPreferences.Load(path).OsdEnabled &&
+                File.ReadAllText(path).Contains("\"future\":0"), "Unrelated save preserves newer OSD and unknown fields");
+            File.WriteAllText(path, "malformed");
+            AssertTrue(!prefs.Save(path, PreferenceField.OsdEnabled) && File.ReadAllText(path) == "malformed", "Invalid file protected from overwrite");
+        }
+        finally { File.Delete(path); File.Delete(path + ".lock"); }
     }
 
     private static void RunSprint2BTests()
@@ -208,7 +510,7 @@ internal static class ClientTests
             demo.Start();
             DeviceClientState s0 = demo.GetState();
             AssertTrue(s0.IsDemo, "Demo state marked IsDemo");
-            AssertEqual("1.0.0-demo", s0.Snapshot.ServiceVersion, "Demo identifies the simulated backend version");
+            AssertEqual("1.1.0-demo", s0.Snapshot.ServiceVersion, "Demo identifies the simulated backend version");
             AssertEqual("balanced", s0.Snapshot.Mode, "Demo initial mode balanced");
 
             ModeSwitchResult r1 = demo.SetPerformanceModeAsync("performance", CancellationToken.None).GetAwaiter().GetResult();
@@ -279,7 +581,7 @@ internal static class ClientTests
             AssertTrue(!prefs.AutoRefreshByPower && prefs.OsdDurationMs == 1400, "Legacy preferences keep duration and opt out of auto refresh");
             prefs.AutoRefreshByPower = true;
             prefs.OsdDurationMs = 2500;
-            prefs.Save(path);
+            prefs.Save(path, PreferenceField.OsdDurationMs | PreferenceField.AutoRefreshByPower);
             var json = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(path));
             AssertEqual(false, json["osdEnabled"], "Explicit false is persisted");
             AssertTrue(!UserPreferences.Load(path).OsdEnabled, "OSD remains disabled after save and reload");
@@ -287,7 +589,7 @@ internal static class ClientTests
             UserPreferences restored = UserPreferences.Load(path);
             AssertTrue(restored.AutoRefreshByPower && restored.OsdDurationMs == 2500, "Auto refresh and duration survive reload");
         }
-        finally { File.Delete(path); }
+        finally { File.Delete(path); File.Delete(path + ".lock"); }
     }
 
     private static void RunTrayModeOrderingTests()
@@ -811,6 +1113,158 @@ internal static class ClientTests
             AssertEqual(2, reopened.SelectedPage, "Reopened window restores previous tab");
             reopened.Close();
         }
+
+        string mockName = "Mechrevo.Control.Test." + Guid.NewGuid().ToString("N");
+        var host = new TraySession(mockName);
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        using (var diagnostic = new NamedPipeDeviceClient(mockName, true))
+        using (var activeHost = new EventWaitHandle(true, EventResetMode.ManualReset, host.Name("HostReady")))
+        {
+            var window = new MainWindow(diagnostic, new UserPreferences(), path, null, null, null, host, true);
+            var win = Field<System.Windows.Controls.CheckBox>(window, "_winKeyToggle");
+            AssertTrue(window.Title.Contains("只读") && Field<TraySession>(window, "_host") == null &&
+                Field<WinKeyLocker>(window, "_winKeyLocker") == null && !win.IsEnabled,
+                "Diagnostic UI ignores a ready host and cannot install a local hook");
+            AssertTrue(!Field<System.Windows.Controls.CheckBox>(window, "_autoRefreshByPower").IsEnabled &&
+                !Field<System.Windows.Controls.Primitives.ToggleButton>(window, "_osdToggle").IsEnabled && !File.Exists(path),
+                "Diagnostic mode disables settings and automatic display writes");
+            window.Close();
+        }
+        using (var client = new NamedPipeDeviceClient(mockName)) // never started
+        using (var reload = new EventWaitHandle(false, EventResetMode.AutoReset, host.Name("ReloadSettings")))
+        using (var ack = new EventWaitHandle(false, EventResetMode.AutoReset, host.Name("WinKeyAck")))
+        using (var toggle = new EventWaitHandle(false, EventResetMode.AutoReset, host.Name("WinKeyOn")))
+        using (var ready = new EventWaitHandle(true, EventResetMode.ManualReset, host.Name("HostReady")))
+        using (var active = new EventWaitHandle(false, EventResetMode.ManualReset, host.Name("WinKeyActive")))
+        {
+            var prefs = new UserPreferences { CloseToTray = true };
+            var window = new MainWindow(client, prefs, path, null, null, null, host)
+                { ShowActivated = false, ShowInTaskbar = false, Opacity = 0 };
+            try
+            {
+                window.Show();
+                window.WindowState = WindowState.Minimized;
+                AssertTrue(window.IsLoaded && prefs.CloseToTray && !Field<System.Windows.Controls.CheckBox>(window, "_closeToTray").IsEnabled,
+                    "Hosted minimize retains the taskbar window and independent close preference");
+                window.WindowState = WindowState.Normal;
+                var win = Field<System.Windows.Controls.CheckBox>(window, "_winKeyToggle");
+                AssertTrue(win.IsEnabled && win.IsChecked == false && Field<WinKeyLocker>(window, "_winKeyLocker") == null,
+                    "Hosted window reads native hook status without a local hook");
+                win.IsChecked = true;
+                win.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                AssertTrue(toggle.WaitOne(0) && !win.IsEnabled && win.IsChecked == false, "Win key click waits for native readback");
+                active.Set();
+                ack.Set();
+                await Task.Delay(350);
+                AssertTrue(win.IsEnabled && win.IsChecked == true && !toggle.WaitOne(0), "Win key confirmed with no replay");
+                active.Reset();
+                window.SyncFromTray();
+                AssertEqual(false, win.IsChecked, "Native unlock reflected in open window");
+                ready.Reset();
+                window.SyncFromTray();
+                AssertTrue(window.Title.Contains("离线") && !win.IsEnabled && win.IsChecked == null,
+                    "Hosted window displays offline instead of stale Win key status");
+                ready.Set();
+                window.SyncFromTray();
+                var osd = Field<System.Windows.Controls.Primitives.ToggleButton>(window, "_osdToggle");
+                osd.IsChecked = false;
+                AssertTrue(reload.WaitOne(0) && !UserPreferences.Load(path).OsdEnabled, "OSD save signals tray after commit");
+                File.WriteAllText(path, "{\"osdEnabled\":true}");
+                window.SyncFromTray();
+                AssertTrue(osd.IsChecked == true && !reload.WaitOne(0), "Tray OSD update never echoes back");
+                var power = Field<System.Windows.Controls.CheckBox>(window, "_autoRefreshByPower");
+                int localPower = 0;
+                window.AutoRefreshByPowerChanged += delegate { localPower++; };
+                using (new FileStream(path + ".lock", FileMode.Open, FileAccess.Write,
+                    FileShare.None))
+                {
+                    power.IsChecked = true;
+                    power.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                    osd.IsChecked = false;
+                    AssertTrue(!prefs.AutoRefreshByPower && power.IsChecked == false && osd.IsChecked == true &&
+                        prefs.OsdEnabled && !reload.WaitOne(0), "Failed saves roll back pending changes and send nothing");
+                }
+                power.IsChecked = true;
+                power.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                AssertTrue(reload.WaitOne(0) && localPower == 0 && UserPreferences.Load(path).AutoRefreshByPower,
+                    "Only the native tray receives a hosted power change");
+            }
+            finally
+            {
+                window.Close();
+                File.Delete(path);
+                File.Delete(path + ".lock");
+            }
+        }
+    }
+
+    private static void RunHostedLifecycleTest()
+    {
+        // Exercise the application's real single-instance dispatcher and X-close path
+        // against a private pipe. Never enter the standalone power or hook paths.
+        string pipe = "Mechrevo.Control.Test." + Guid.NewGuid().ToString("N");
+        string path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".json");
+        var host = new TraySession(pipe);
+        var options = SessionOptions.Parse(new[] { "--pipe=" + pipe });
+        Exception failure = null;
+        using (var mutex = new Mutex(false, host.Name("Mutex")))
+        using (var ready = new EventWaitHandle(true, EventResetMode.ManualReset, host.Name("HostReady")))
+        using (var active = new EventWaitHandle(false, EventResetMode.ManualReset, host.Name("WinKeyActive")))
+        using (var mock = new MockPipeServer(pipe))
+        {
+            mock.Start();
+            var ui = new Thread(delegate()
+            {
+                try
+                {
+                    var dispatcher = Dispatcher.CurrentDispatcher;
+                    dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(async delegate
+                    {
+                        var window = (MainWindow)Application.Current.MainWindow;
+                        try
+                        {
+                            AssertTrue(Field<TraySession>(window, "_host") != null && Field<WinKeyLocker>(window, "_winKeyLocker") == null,
+                                "Program automatically enters hosted mode after HostReady");
+                            window.WindowState = WindowState.Minimized;
+                            var second = SessionOptions.Parse(new[] { "--window-only", "--pipe=" + pipe.ToUpperInvariant() });
+                            string openToken = System.Diagnostics.Process.GetCurrentProcess().Id + "-1";
+                            second.OpenToken = openToken;
+                            using (var displayed = new EventWaitHandle(false, EventResetMode.AutoReset,
+                                @"Local\MechrevoControl.Frontend.Opened." + openToken))
+                            {
+                                AssertEqual(0, await Task.Run(() => Program.Run(second, path)), "Second frontend confirms activation");
+                                AssertTrue(displayed.WaitOne(0), "Tray receives the matching visible-window acknowledgment");
+                            }
+                            active.Set();
+                            using (var changed = EventWaitHandle.OpenExisting(host.ChangedName)) changed.Set();
+                            var win = Field<System.Windows.Controls.CheckBox>(window, "_winKeyToggle");
+                            for (int i = 0; i < 100 && (window.WindowState == WindowState.Minimized || win.IsChecked != true); i++)
+                                await Task.Delay(20);
+                            AssertTrue(window.WindowState == WindowState.Normal && Application.Current.Windows.Count == 1,
+                                "Activation restores exactly one hosted window");
+                            AssertEqual(true, win.IsChecked, "Native status notification wakes the dispatcher");
+                            ready.Reset();
+                            for (int i = 0; i < 80 && !window.Title.Contains("离线"); i++) await Task.Delay(30);
+                            AssertTrue(window.Title.Contains("离线") && !win.IsEnabled, "Auto-host detects crash without notification");
+                            ready.Set();
+                        }
+                        catch (Exception ex) { failure = ex; }
+                        finally { window.Close(); }
+                    }));
+                    AssertEqual(0, Program.Run(options, path), "X closes the WPF application despite CloseToTray");
+                }
+                catch (Exception ex) { failure = ex; }
+            });
+            ui.IsBackground = true;
+            ui.SetApartmentState(ApartmentState.STA);
+            ui.Start();
+            if (!ui.Join(15000)) throw new Exception("Hosted dispatcher did not stop");
+            if (failure != null) throw new Exception("Hosted lifecycle failed", failure);
+            Mutex remaining;
+            bool exists = Mutex.TryOpenExisting(@"Local\MechrevoControl.Frontend." + options.InstanceSuffix, out remaining);
+            if (exists) remaining.Dispose();
+            AssertTrue(!exists && host.Running() && !File.Exists(path), "Closing releases the frontend mutex and leaves the tray intact");
+        }
     }
 
     private static void RunConfirmedWriteRefreshTests()
@@ -823,9 +1277,17 @@ internal static class ClientTests
             var token = CancellationToken.None;
             client.RefreshNowAsync(token).Wait();
             long revision = client.GetState().Snapshot.Revision;
+            mock.FailSnapshot = true;
+            AssertTrue(!client.SetPerformanceModeAsync("performance", token).Result.Success && mock.LastWriteAttemptCount == 0,
+                "Failed preflight blocks the mode write");
+            mock.FailSnapshot = false;
+            mock.SimulateTrayModeChange();
+            AssertTrue(!client.SetDailySmoothAsync(true, token).Result.Success && mock.ExtensionWrites == 0,
+                "A native tray change invalidates an earlier frontend intent");
+            client.RefreshNowAsync(token).Wait();
             for (int i = 0; i < 2; i++)
             {
-                mock.FailSnapshot = true;
+                mock.FailAfterExtension = true;
                 bool ok = i == 0 ? client.SetPerformancePolicyAsync("smart", false, token).Result.Success :
                     client.SetDailySmoothAsync(true, token).Result.Success;
                 DeviceClientState state = client.GetState();
@@ -995,10 +1457,11 @@ internal static class ClientTests
                 AssertTrue(!swTimeout.Success && swTimeout.ErrorCode == "Timeout" && swTimeout.OutcomeUnknown, "Server timeout reports unknown outcome");
 
                 // Disconnect during in-flight write: verify OutcomeUnknown and NO automatic write retry
+                int attempts = mock.LastWriteAttemptCount;
                 mock.DropNextWriteConnection = true;
                 ModeSwitchResult swDrop = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
                 AssertTrue(!swDrop.Success && swDrop.OutcomeUnknown, "Dropped in-flight write reports OutcomeUnknown without auto-retry");
-                AssertEqual(1, mock.LastWriteAttemptCount, "Dropped write was sent exactly once (no auto-retry)");
+                AssertEqual(attempts + 1, mock.LastWriteAttemptCount, "Dropped write was sent exactly once (no auto-retry)");
 
                 // Server restart / disconnect -> stale -> reconnect
                 mock.DisconnectClientsAndBumpInstance();
@@ -1015,6 +1478,7 @@ internal static class ClientTests
                 // Switch back to balanced after recovery
                 ModeSwitchResult sw2 = client.SetPerformanceModeAsync("balanced", CancellationToken.None).GetAwaiter().GetResult();
                 AssertTrue(sw2.Success && sw2.ConfirmedMode == "balanced", "Mock pipe switches performance -> balanced after reconnect");
+                AssertEqual(0, mock.MissingPreflight, "Every write follows a snapshot on the same connection");
 
                 client.Stop();
             }
@@ -1131,6 +1595,9 @@ internal static class ClientTests
         private int _snapshotRequests;
         private int _rejectedHotkeys;
         public volatile bool FailSnapshot;
+        public volatile bool FailAfterExtension;
+        public void SimulateTrayModeChange() { _mode = "performance"; }
+        public int MissingPreflight;
         public int ExtensionWrites;
         public volatile bool RejectHotkeySubscription;
         public int RejectedHotkeys { get { return Volatile.Read(ref _rejectedHotkeys); } }
@@ -1300,6 +1767,7 @@ internal static class ClientTests
                     writer.AutoFlush = true;
                     writer.NewLine = "\n";
 
+                    bool checkedSnapshot = false;
                     while (!_stopping && pipe.IsConnected)
                     {
                         var bytes = new List<byte>();
@@ -1317,6 +1785,9 @@ internal static class ClientTests
                         string id = req["requestId"] as string;
                         string method = req["method"] as string;
 
+                        if (method.StartsWith("set", StringComparison.Ordinal) && !checkedSnapshot)
+                            Interlocked.Increment(ref MissingPreflight);
+                        checkedSnapshot = method == "getSnapshot" && !FailSnapshot;
                         if (method == "getCapabilities")
                         {
                             Interlocked.Increment(ref _capabilityRequests);
@@ -1346,7 +1817,7 @@ internal static class ClientTests
                         }
                         else if (method == "setPerformanceMode")
                         {
-                            _writeAttempts = 1;
+                            Interlocked.Increment(ref _writeAttempts);
                             if (DropNextWriteConnection)
                             {
                                 DropNextWriteConnection = false;
@@ -1375,6 +1846,7 @@ internal static class ClientTests
                         else if (method == "setPerformancePolicy" || method == "setDailySmooth")
                         {
                             Interlocked.Increment(ref ExtensionWrites);
+                            if (FailAfterExtension) { FailSnapshot = true; FailAfterExtension = false; }
                             string err = NextWriteErrorCode; NextWriteErrorCode = null;
                             if (err != null) writer.WriteLine(_json.Serialize(new { v = 1, requestId = id, error = new { code = err, message = err } }));
                             else if (method == "setPerformancePolicy")

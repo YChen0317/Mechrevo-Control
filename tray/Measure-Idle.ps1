@@ -4,18 +4,18 @@
 param([switch]$DemoOsd)
 
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot 'target\release\mechrevo-rust-tray.exe'
+$exe = Join-Path $PSScriptRoot 'build\MechrevoTray.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build the release binary first.' }
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Use a non-elevated PowerShell session.'
 }
 
-if (-not ('RustTrayMeasurement' -as [type])) {
+if (-not ('MechrevoTrayMeasurement' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
-public static class RustTrayMeasurement {
+public static class MechrevoTrayMeasurement {
     [DllImport("user32.dll", SetLastError=true)]
     static extern uint GetGuiResources(IntPtr process, uint type);
     public static uint GuiCount(IntPtr process, uint type) {
@@ -40,10 +40,10 @@ public static class RustTrayMeasurement {
 '@
 }
 
-$name = 'RustTray.Test.' + [guid]::NewGuid().ToString('N')
+$name = 'MechrevoTray.Test.' + [guid]::NewGuid().ToString('N')
 $key = $name.ToLowerInvariant()
-$exitName = "Local\MechrevoControl.RustTray.Exit.$key"
-$mutexName = "Local\MechrevoControl.RustTray.Mutex.$key"
+$exitName = "Local\MechrevoControl.Tray.Exit.$key"
+$mutexName = "Local\MechrevoControl.Tray.Mutex.$key"
 $instance = [guid]::NewGuid().ToString()
 $utf8 = [Text.UTF8Encoding]::new($false, $true)
 function New-MeasurementPipe {
@@ -61,10 +61,10 @@ function Get-TraySample($process, $phase) {
     $modules = @($process.Modules.ModuleName | Where-Object { $_ -match '^(d3d|dxgi|d2d|direct2d|wbem|wmi|pdh|clr|coreclr|mscoree|webview2)' })
     [pscustomobject]@{
         Phase = $phase
-        PrivateWorkingSetBytes = [RustTrayMeasurement]::PrivateBytesResident($process.Handle)
+        PrivateWorkingSetBytes = [MechrevoTrayMeasurement]::PrivateBytesResident($process.Handle)
         Handles = $process.HandleCount
-        GDI = [RustTrayMeasurement]::GuiCount($process.Handle, 0)
-        USER = [RustTrayMeasurement]::GuiCount($process.Handle, 1)
+        GDI = [MechrevoTrayMeasurement]::GuiCount($process.Handle, 0)
+        USER = [MechrevoTrayMeasurement]::GuiCount($process.Handle, 1)
         UnexpectedModules = $modules -join ', '
     }
 }

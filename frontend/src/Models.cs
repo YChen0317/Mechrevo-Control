@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using System.Text;
 using System.Web.Script.Serialization;
 
@@ -337,7 +339,13 @@ namespace MechrevoControl.Frontend
 
     public static class AppInfo
     {
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
+    }
+
+    [Flags]
+    internal enum PreferenceField
+    {
+        OsdEnabled = 1, CloseToTray = 2, ShowCpuFrequency = 4, AutoRefreshByPower = 8, OsdDurationMs = 16
     }
 
     public sealed class UserPreferences
@@ -362,79 +370,167 @@ namespace MechrevoControl.Frontend
             return Path.Combine(Path.Combine(appData, "MechrevoControl"), "settings.json");
         }
 
+        private const int MaxBytes = 65536;
+        private const uint OpenReparsePoint = 0x00200000;
+        private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFile(string name, uint access, FileShare share, IntPtr security,
+            FileMode mode, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind,
+            out AttributeTagInfo info, int size);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct AttributeTagInfo { internal FileAttributes Attributes; internal uint Tag; }
+
+        internal static bool Regular(FileAttributes attrs, bool directory)
+        {
+            return (attrs & (FileAttributes.ReparsePoint | FileAttributes.Device)) == 0 &&
+                ((attrs & FileAttributes.Directory) != 0) == directory;
+        }
+
+        private static bool Exists(string path, bool directory = false)
+        {
+            FileAttributes attrs;
+            try { attrs = File.GetAttributes(path); }
+            catch (FileNotFoundException) { return false; }
+            catch (DirectoryNotFoundException) { return false; }
+            if (!Regular(attrs, directory)) throw new InvalidDataException();
+            return true;
+        }
+
+        // Open the final component without following a link, then check the actual handle.
+        private static FileStream OpenRegular(string path, bool writerLock)
+        {
+            var handle = CreateFile(path, writerLock ? 0x40000000u : 0x80000000u,
+                writerLock ? FileShare.None : FileShare.Read | FileShare.Delete, IntPtr.Zero,
+                writerLock ? FileMode.OpenOrCreate : FileMode.Open, OpenReparsePoint, IntPtr.Zero);
+            try
+            {
+                AttributeTagInfo info;
+                if (handle.IsInvalid || !GetFileInformationByHandleEx(handle, 9, out info, 8) ||
+                    !Regular(info.Attributes, false)) throw new IOException();
+                return new FileStream(handle, writerLock ? FileAccess.Write : FileAccess.Read);
+            }
+            catch { handle.Dispose(); throw; }
+        }
+
+        private static Dictionary<string, object> ReadSettings(string path)
+        {
+            using (var file = OpenRegular(path, false))
+            using (var reader = new StreamReader(file, Utf8, false))
+            {
+                if (file.Length > MaxBytes) throw new InvalidDataException();
+                string json = reader.ReadToEnd().TrimStart('\uFEFF');
+                var data = new JavaScriptSerializer().DeserializeObject(json) as Dictionary<string, object>;
+                if (data == null) throw new InvalidDataException();
+                return data;
+            }
+        }
+
+        private void Apply(Dictionary<string, object> data)
+        {
+            object val;
+            OsdEnabled = !data.TryGetValue("osdEnabled", out val) || !(val is bool) || (bool)val;
+            CloseToTray = !data.TryGetValue("closeToTray", out val) || !(val is bool) || (bool)val;
+            ShowCpuFrequency = !data.TryGetValue("showCpuFrequency", out val) || !(val is bool) || (bool)val;
+            AutoRefreshByPower = data.TryGetValue("autoRefreshByPower", out val) && val is bool && (bool)val;
+            OsdDurationMs = data.TryGetValue("osdDurationMs", out val) && val is int &&
+                (int)val >= 600 && (int)val <= 5000 ? (int)val : 1800;
+        }
+
+        internal bool Reload(string path)
+        {
+            try
+            {
+                path = Path.GetFullPath(path);
+                if (!Exists(Path.GetDirectoryName(path), true)) return false;
+                Exists(path + ".lock");
+                if (!Exists(path)) return false;
+                Apply(ReadSettings(path));
+                return true;
+            }
+            catch { return false; }
+        }
+
         public static UserPreferences Load(string path)
         {
             var prefs = new UserPreferences();
-            try
-            {
-                if (string.IsNullOrEmpty(path) || !File.Exists(path))
-                {
-                    return prefs;
-                }
-                string json = File.ReadAllText(path, new UTF8Encoding(false, true));
-                var serializer = new JavaScriptSerializer();
-                var dict = serializer.Deserialize<Dictionary<string, object>>(json);
-                if (dict == null)
-                {
-                    return prefs;
-                }
-                object val;
-                if (dict.TryGetValue("osdEnabled", out val) && val is bool)
-                {
-                    prefs.OsdEnabled = (bool)val;
-                }
-                if (dict.TryGetValue("closeToTray", out val) && val is bool)
-                {
-                    prefs.CloseToTray = (bool)val;
-                }
-                if (dict.TryGetValue("showCpuFrequency", out val) && val is bool)
-                {
-                    prefs.ShowCpuFrequency = (bool)val;
-                }
-                if (dict.TryGetValue("autoRefreshByPower", out val) && val is bool)
-                {
-                    prefs.AutoRefreshByPower = (bool)val;
-                }
-                if (dict.TryGetValue("osdDurationMs", out val))
-                {
-                    int ms = Convert.ToInt32(val);
-                    if (ms >= 600 && ms <= 5000)
-                    {
-                        prefs.OsdDurationMs = ms;
-                    }
-                }
-            }
-            catch
-            {
-            }
+            prefs.Reload(path);
             return prefs;
         }
 
-        public void Save(string path)
+        private static bool Complete(string path)
         {
+            if (!Exists(path)) return false;
+            try { ReadSettings(path); return true; }
+            catch { return false; }
+        }
+
+        internal static bool Recover(string path, string backup, string temp)
+        {
+            if (!Exists(path))
+            {
+                if (Complete(backup)) File.Move(backup, path);
+                else if (temp != null && Complete(temp)) File.Move(temp, path);
+            }
+            // If another handle prevents verification, leave every recovery copy untouched.
+            if (!Complete(path)) return false;
+            if (temp != null && Exists(temp)) File.Delete(temp);
+            if (Exists(backup)) File.Delete(backup);
+            return true;
+        }
+
+        internal bool Save(string path, PreferenceField changed)
+        {
+            if (String.IsNullOrEmpty(path) || changed == 0) return false;
             try
             {
-                if (string.IsNullOrEmpty(path))
-                {
-                    return;
-                }
+                path = Path.GetFullPath(path);
                 string dir = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
+                if (!Exists(dir, true)) Directory.CreateDirectory(dir);
+                if (!Exists(dir, true)) return false;
+                Exists(path + ".lock");
+                using (OpenRegular(path + ".lock", true))
                 {
-                    Directory.CreateDirectory(dir);
+                    string backup = path + ".bak";
+                    if (Exists(backup) && !Recover(path, backup, null)) return false;
+                    bool exists = Exists(path);
+                    var payload = exists ? ReadSettings(path) : new Dictionary<string, object>();
+                    if ((changed & PreferenceField.OsdEnabled) != 0) payload["osdEnabled"] = OsdEnabled;
+                    if ((changed & PreferenceField.CloseToTray) != 0) payload["closeToTray"] = CloseToTray;
+                    if ((changed & PreferenceField.ShowCpuFrequency) != 0) payload["showCpuFrequency"] = ShowCpuFrequency;
+                    if ((changed & PreferenceField.AutoRefreshByPower) != 0) payload["autoRefreshByPower"] = AutoRefreshByPower;
+                    if ((changed & PreferenceField.OsdDurationMs) != 0) payload["osdDurationMs"] = OsdDurationMs;
+                    byte[] bytes = Utf8.GetBytes(new JavaScriptSerializer().Serialize(payload));
+                    if (bytes.Length > MaxBytes) return false;
+                    string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        file.Write(bytes, 0, bytes.Length);
+                        file.Flush(true);
+                    }
+                    try
+                    {
+                        if (exists) File.Replace(temp, path, backup);
+                        else File.Move(temp, path);
+                    }
+                    catch
+                    {
+                        Recover(path, backup, temp);
+                        return false;
+                    }
+                    Apply(payload);
+                    // A cleanup failure must not roll back a successfully committed UI change.
+                    try { if (exists && Complete(path) && Exists(backup)) File.Delete(backup); }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                    return true;
                 }
-                var payload = new Dictionary<string, object>();
-                payload["osdEnabled"] = OsdEnabled;
-                payload["closeToTray"] = CloseToTray;
-                payload["showCpuFrequency"] = ShowCpuFrequency;
-                payload["autoRefreshByPower"] = AutoRefreshByPower;
-                payload["osdDurationMs"] = OsdDurationMs;
-                string json = new JavaScriptSerializer().Serialize(payload);
-                File.WriteAllText(path, json, new UTF8Encoding(false));
             }
-            catch
-            {
-            }
+            catch { return false; }
         }
     }
 }

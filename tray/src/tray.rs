@@ -4,8 +4,8 @@ use crate::menu::{self, Choice, Popup};
 use crate::osd::{self, Card, Osd};
 use crate::protocol::{Control, Device, Mode};
 use crate::session::{self, Rates, WinLock};
-use crate::win::{self, Event, Handle, Hwnd, Point, Proc, layout, wide};
-use crate::{Config, Settings, launch};
+use crate::win::{self, Event, Handle, Hwnd, Msg, PeekMessageW, Proc, layout, wide};
+use crate::{Config, Settings, Signals, launch};
 use std::cell::{Cell, RefCell};
 use std::io;
 use std::os::windows::io::AsRawHandle;
@@ -21,6 +21,9 @@ const POWER: u32 = 0x8003;
 const RETRY: usize = 2;
 const CLOSE: u32 = 0x10;
 const MENU_TIMER: usize = 3;
+const RELOAD_TIMER: usize = 4;
+const OPEN_TIMER: usize = 5;
+const RELOAD_DELAYS: [u32; 5] = [60, 120, 240, 480, 960];
 
 #[repr(C)]
 struct WindowClass {
@@ -46,30 +49,6 @@ layout!(
     menu = 56,
     name = 64
 );
-#[repr(C)]
-#[derive(Default)]
-struct Msg {
-    hwnd: Hwnd,
-    id: u32,
-    w: usize,
-    l: isize,
-    time: u32,
-    pt: Point,
-    private: u32,
-}
-layout!(
-    Msg,
-    48,
-    8,
-    hwnd = 0,
-    id = 8,
-    w = 16,
-    l = 24,
-    time = 32,
-    pt = 36,
-    private = 44
-);
-
 #[repr(C)]
 struct NotifyIcon {
     size: u32,
@@ -117,7 +96,6 @@ unsafe extern "system" {
     fn RegisterClassW(class: *const WindowClass) -> u16;
     fn RegisterWindowMessageW(message: *const u16) -> u32;
     fn DefWindowProcW(hwnd: Hwnd, id: u32, w: usize, l: isize) -> isize;
-    fn PeekMessageW(msg: *mut Msg, hwnd: Hwnd, first: u32, last: u32, remove: u32) -> i32;
     fn MsgWaitForMultipleObjectsEx(
         count: u32,
         handles: *const Handle,
@@ -132,11 +110,11 @@ unsafe extern "system" {
     fn GetDoubleClickTime() -> u32;
 }
 
-fn tooltip(text: &str) -> [u16; 128] {
-    let mut buf = [0; 128];
+fn wide_field<const N: usize>(text: &str) -> [u16; N] {
+    let mut buf = [0; N];
     let mut n = 0;
     for c in text.chars() {
-        if n + c.len_utf16() > 127 {
+        if n + c.len_utf16() >= N {
             break;
         }
         n += c.encode_utf16(&mut buf[n..]).len();
@@ -171,14 +149,27 @@ fn icon_data(hwnd: Hwnd) -> NotifyIcon {
     n
 }
 
+fn warning_data(hwnd: Hwnd, title: &str, text: &str) -> NotifyIcon {
+    let mut n = icon_data(hwnd);
+    n.flags = 0x10; // NIF_INFO
+    n.info_flags = 2; // NIIF_WARNING
+    n.title = wide_field(title);
+    n.info = wide_field(text);
+    n
+}
+
 struct App {
     hwnd: Hwnd,
     updates: Arc<Updates>,
     installed_tip: Option<[u16; 128]>,
     ui: Option<PathBuf>,
     last_open: Option<Instant>,
+    launches: Vec<launch::Pending>,
+    reload_attempt: usize,
     read_only: bool,
     settings: Settings,
+    settings_path: Option<PathBuf>,
+    signals: Arc<Signals>,
     rates: Option<Rates>,
     client: Arc<Client>,
     osd: Osd,
@@ -193,7 +184,7 @@ impl App {
         }
         // The mode is part of the tip. An unrelated key or an unchanged idle
         // snapshot needs neither a new bitmap nor a shell notification.
-        let tip = tooltip(&describe(&d));
+        let tip = wide_field(&describe(&d));
         if self.installed_tip.as_ref() == Some(&tip) {
             return;
         }
@@ -241,6 +232,10 @@ impl App {
         }
         for notice in self.client.notices() {
             let card = match notice {
+                Notice::Busy => {
+                    self.warning("控制操作", "另一端正在执行控制操作，请稍候");
+                    continue;
+                }
                 Notice::Key(k) => Card::hotkey(&k.action, k.state.as_deref()),
                 Notice::Write(_, false) => Card::message("控制请求", "未确认，请重新查看状态"),
                 Notice::Write(Control::Mode(m), true) => {
@@ -256,10 +251,7 @@ impl App {
             self.show(card);
         }
     }
-    fn open(&mut self) {
-        if self.read_only {
-            return;
-        }
+    fn mouse_open(&mut self) {
         let now = Instant::now();
         if self.last_open.is_some_and(|t| {
             now.duration_since(t) < Duration::from_millis(unsafe { GetDoubleClickTime() }.into())
@@ -267,24 +259,145 @@ impl App {
             return;
         }
         self.last_open = Some(now);
-        if !launch::open(self.ui.as_deref(), &self.client.name, self.read_only) {
-            self.show(Card::message("打开主窗口", "无法启动主程序"))
+        self.open();
+    }
+    fn warning(&mut self, title: &'static str, text: &str) {
+        let n = warning_data(self.hwnd, title, text);
+        if unsafe { Shell_NotifyIconW(1, &n) } == 0 {
+            self.osd.show(self.hwnd, Card::message(title, text), 3500);
         }
     }
+
+    fn open(&mut self) {
+        if self.read_only {
+            return;
+        }
+        if let Some(pending) = launch::open(self.ui.as_deref(), &self.client.name, self.read_only)
+            && unsafe { win::SetTimer(self.hwnd, OPEN_TIMER, 100, null_mut()) } != 0
+        {
+            self.launches.push(pending);
+        } else {
+            self.warning(
+                "打开主窗口失败",
+                "无法启动或确认主程序，请检查 MechrevoControl.exe。",
+            );
+        }
+    }
+
+    fn check_launches(&mut self) {
+        let mut failed = false;
+        self.launches.retain(|pending| match pending.result() {
+            Some(ok) => {
+                failed |= !ok;
+                false
+            }
+            None => true,
+        });
+        if self.launches.is_empty() {
+            unsafe {
+                win::KillTimer(self.hwnd, OPEN_TIMER);
+            }
+        }
+        if failed {
+            self.warning(
+                "打开主窗口失败",
+                "未收到主窗口显示确认，请检查程序版本或稍后重试。",
+            );
+        }
+    }
+
     fn power(&mut self) {
-        if self.settings.auto
+        if self.reload_attempt == 0
+            && self.settings.auto
             && let Some(rates) = &mut self.rates
             && let Some(ac) = session::ac()
         {
             rates.observe(ac);
         }
     }
+    fn reload(&mut self) {
+        unsafe {
+            win::KillTimer(self.hwnd, RELOAD_TIMER);
+        }
+        match self.settings.reload(self.settings_path.as_deref()) {
+            Err(_) => {
+                if let Some(rates) = &mut self.rates {
+                    rates.cancel_auto();
+                }
+                if let Some(&delay) = RELOAD_DELAYS.get(self.reload_attempt)
+                    && unsafe { win::SetTimer(self.hwnd, RELOAD_TIMER, delay, null_mut()) } != 0
+                {
+                    self.reload_attempt += 1;
+                    return;
+                }
+                self.reload_attempt = RELOAD_DELAYS.len();
+                self.warning("设置重载失败", "暂缓自动刷新率切换，请检查设置文件。");
+                return;
+            }
+            Ok(changed) => {
+                self.reload_attempt = 0;
+                if changed && let Some(rates) = &mut self.rates {
+                    rates.set_auto(self.settings.auto, session::ac);
+                }
+            }
+        }
+        if !self.settings.osd {
+            self.osd.hide();
+        }
+        self.sync_menu();
+    }
+
+    fn sync_menu(&mut self) {
+        if let Some(menu) = &mut self.menu {
+            menu.session(self.lock.active(), self.settings.osd);
+        }
+    }
+
+    fn set_lock(&mut self, target: bool, requested: bool) {
+        if self.read_only {
+            return;
+        }
+        let ok = self.lock.set(target, self.read_only);
+        let active = self.lock.active();
+        let published = self.signals.publish_hook(active, requested).is_ok();
+        self.sync_menu();
+        if ok && published {
+            self.show(Card::hotkey(
+                "winKeyLock",
+                Some(if active { "on" } else { "off" }),
+            ))
+        } else {
+            self.show(Card::message("Win 键锁", "切换失败"))
+        }
+    }
+
+    fn command(&mut self, cmd: Command) {
+        match cmd {
+            Command::Open => self.open(),
+            Command::Reload => {
+                self.reload_attempt = 0;
+                self.reload();
+            }
+            Command::Lock(target) => self.set_lock(target, true),
+        }
+    }
+
     fn choose(&mut self, choice: Choice) {
         match choice {
             Choice::Open => self.open(),
             Choice::Exit => self.client.stop.set(),
             Choice::Osd => {
-                self.settings.osd = !self.settings.osd;
+                if self
+                    .settings
+                    .toggle_osd(self.settings_path.as_deref(), self.read_only)
+                    .is_err()
+                {
+                    self.show(Card::message("OSD 提示", "无法保存设置"));
+                    return;
+                }
+                if !self.read_only {
+                    self.signals.notify();
+                }
                 if self.settings.osd {
                     self.show(Card::message("OSD 提示", "已开启"))
                 } else {
@@ -293,23 +406,16 @@ impl App {
             }
             _ if self.read_only => {}
             Choice::Control(c) => {
-                self.client.submit(c);
+                if !self.client.submit(c) {
+                    self.updates.notify();
+                }
             }
             Choice::Rate(hz) => {
                 if let Some(rates) = &mut self.rates {
                     rates.manual(hz);
                 }
             }
-            Choice::Lock => {
-                if self.lock.toggle(self.read_only) {
-                    self.show(Card::hotkey(
-                        "winKeyLock",
-                        Some(if self.lock.active() { "on" } else { "off" }),
-                    ))
-                } else {
-                    self.show(Card::message("Win 键锁", "切换失败"))
-                }
-            }
+            Choice::Lock(target) => self.set_lock(target, false),
         }
     }
     fn prepare(&mut self) -> Option<Handle> {
@@ -327,8 +433,12 @@ impl App {
 }
 impl Drop for App {
     fn drop(&mut self) {
+        drop(std::mem::take(&mut self.lock));
+        let _ = self.signals.active.publish(false);
         self.osd.hide();
         unsafe {
+            win::KillTimer(self.hwnd, RELOAD_TIMER);
+            win::KillTimer(self.hwnd, OPEN_TIMER);
             win::KillTimer(self.hwnd, RETRY);
             Shell_NotifyIconW(2, &icon_data(self.hwnd));
         }
@@ -359,6 +469,32 @@ const POWER_CHANGED: u32 = 4;
 const TICK: u32 = 8;
 const RETRY_ICON: u32 = 16;
 const OPEN_UI: u32 = 32;
+const CHECK_OPEN: u32 = 64;
+const RETRY_RELOAD: u32 = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Command {
+    Open,
+    Reload,
+    Lock(bool),
+}
+
+fn commands(signals: &Signals) -> [(&Event, Command); 4] {
+    [
+        (&signals.open, Command::Open),
+        (&signals.reload, Command::Reload),
+        (&signals.on, Command::Lock(true)),
+        (&signals.off, Command::Lock(false)),
+    ]
+}
+
+fn poll_menu(signals: &Signals, mut handle: impl FnMut(Command)) {
+    for (event, cmd) in commands(signals) {
+        if event.wait(0) {
+            handle(cmd);
+        }
+    }
+}
 
 // Thread-local flags are independent of the RefCell borrow. Nested window
 // procedures only add work, which the outermost caller drains after releasing it.
@@ -381,6 +517,12 @@ fn drain() {
             if flags & REINSTALL != 0 {
                 a.installed_tip = None;
             }
+            if flags & CHECK_OPEN != 0 {
+                a.check_launches();
+            }
+            if flags & RETRY_RELOAD != 0 && a.reload_attempt > 0 {
+                a.reload();
+            }
             if flags & POWER_CHANGED != 0 {
                 a.power();
             }
@@ -393,7 +535,7 @@ fn drain() {
                 a.osd.tick();
             }
             if flags & OPEN_UI != 0 {
-                a.open();
+                a.mouse_open();
             }
         })
         .is_none()
@@ -444,13 +586,17 @@ extern "system" fn window_proc(hwnd: Hwnd, id: u32, w: usize, l: isize) -> isize
                     unsafe {
                         EndMenu();
                     }
+                    return;
                 }
+                poll_menu(&a.signals.clone(), |cmd| a.command(cmd));
                 if a.updates.fallback.wait(0) {
                     defer(REDRAW);
                 }
             });
             drain();
         }
+        0x113 if w == OPEN_TIMER => defer(CHECK_OPEN),
+        0x113 if w == RELOAD_TIMER => defer(RETRY_RELOAD),
         0x113 if w == osd::TIMER => defer(TICK),
         0x113 if w == RETRY => defer(RETRY_ICON),
         _ if id >= 0xc000 && TASKBAR.get() == id => defer(REINSTALL),
@@ -471,7 +617,7 @@ impl Drop for Window {
 fn window() -> io::Result<Window> {
     unsafe {
         SetProcessDPIAware();
-        let name = wide("MechrevoControl.RustTray.Window");
+        let name = wide("MechrevoControl.Tray.Window");
         let class = WindowClass {
             style: 0,
             proc: window_proc,
@@ -511,15 +657,23 @@ fn window() -> io::Result<Window> {
     }
 }
 
-fn pump(stop: &Event, fallback: &Event) -> io::Result<()> {
-    let events = [stop.raw(), fallback.raw()];
+fn pump(stop: &Event, fallback: &Event, signals: &Signals) -> io::Result<()> {
+    let controls = commands(signals);
+    let [open, reload, on, off] = controls.map(|(event, _)| event.raw());
+    let events = [stop.raw(), open, reload, on, off, fallback.raw()];
     let mut msg = Msg::default();
     loop {
         // QS_ALLINPUT | MWMO_INPUTAVAILABLE, always checking stop first.
-        match unsafe { MsgWaitForMultipleObjectsEx(2, events.as_ptr(), u32::MAX, 0x04ff, 4) } {
+        match unsafe {
+            MsgWaitForMultipleObjectsEx(events.len() as u32, events.as_ptr(), u32::MAX, 0x04ff, 4)
+        } {
             0 => return Ok(()),
-            1 => defer(REDRAW),
-            2 => unsafe {
+            i @ 1..=4 => {
+                with_app(|a| a.command(controls[i as usize - 1].1));
+                drain();
+            }
+            5 => defer(REDRAW),
+            6 => unsafe {
                 // Bound the batch so a continuously full queue cannot starve stop.
                 for _ in 0..32 {
                     if PeekMessageW(&mut msg, 0, 0, 0, 1) == 0 {
@@ -550,7 +704,14 @@ fn join_display(worker: std::thread::JoinHandle<()>) {
     let _ = worker.join();
 }
 
-pub fn run(cfg: Config, settings: Settings, stop: Event) -> io::Result<()> {
+pub fn run(
+    cfg: Config,
+    settings_path: Option<PathBuf>,
+    stop: Event,
+    signals: Signals,
+) -> io::Result<()> {
+    let (settings, retry_load) = Settings::load(settings_path.as_deref());
+    let signals = Arc::new(signals);
     let client = Arc::new(Client::new(cfg.pipe, cfg.no_writes, stop)?);
     let window = window()?;
     let hwnd = window.0;
@@ -563,8 +724,7 @@ pub fn run(cfg: Config, settings: Settings, stop: Event) -> io::Result<()> {
         None
     } else {
         let ui = updates.clone();
-        let baseline = if settings.auto { session::ac() } else { None };
-        Some(Rates::new(baseline, move || ui.notify())?)
+        Some(Rates::new(move || ui.notify())?)
     };
     let bg = client.clone();
     let ui = updates.clone();
@@ -582,15 +742,25 @@ pub fn run(cfg: Config, settings: Settings, stop: Event) -> io::Result<()> {
         installed_tip: None,
         ui: cfg.ui,
         last_open: None,
+        launches: Vec::new(),
+        reload_attempt: 0,
         read_only: cfg.no_writes,
         settings,
+        settings_path,
+        signals: signals.clone(),
         rates,
         client: client.clone(),
         osd: Osd::default(),
         lock: WinLock::default(),
         menu: None,
     };
+    if let Some(rates) = &mut app.rates {
+        rates.set_auto(app.settings.auto, session::ac);
+    }
     app.update();
+    if retry_load {
+        app.reload();
+    }
     if cfg.demo {
         app.osd.show(
             hwnd,
@@ -600,7 +770,10 @@ pub fn run(cfg: Config, settings: Settings, stop: Event) -> io::Result<()> {
     }
     APP.set(Some(app));
     drain();
-    let result = pump(&client.stop, &updates.fallback);
+    let result = signals
+        .ready(true)
+        .and_then(|_| pump(&client.stop, &updates.fallback, &signals));
+    let _ = signals.ready(false);
     client.stop.set();
     let mut app = APP.take();
     let display = app.as_mut().and_then(|a| a.rates.as_mut()?.shutdown());
@@ -615,6 +788,40 @@ pub fn run(cfg: Config, settings: Settings, stop: Event) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn mock_signals() -> Signals {
+        let event = |manual| Event::new(manual, None).unwrap();
+        Signals {
+            open: event(false),
+            reload: event(false),
+            on: event(false),
+            off: event(false),
+            ack: event(false),
+            host: None,
+            active: event(true),
+            frontend: String::new(),
+        }
+    }
+    #[test]
+    fn modal_timer_consumes_the_same_commands_as_the_main_loop() {
+        let signals = mock_signals();
+        let mut seen = Vec::new();
+        signals.open.set();
+        signals.reload.set();
+        signals.on.set();
+        poll_menu(&signals, |cmd| seen.push(cmd));
+        signals.off.set();
+        poll_menu(&signals, |cmd| seen.push(cmd));
+        poll_menu(&signals, |_| panic!("command replayed"));
+        assert_eq!(
+            seen,
+            [
+                Command::Open,
+                Command::Reload,
+                Command::Lock(true),
+                Command::Lock(false)
+            ]
+        );
+    }
     #[test]
     fn coalesced_updates_fall_back_to_waitable_signal() {
         let updates = Updates {
@@ -642,7 +849,7 @@ mod tests {
     }
     #[test]
     fn display_worker_shutdown_does_not_require_a_window_message() {
-        let mut rates = Rates::new(None, || panic!("idle worker notified")).unwrap();
+        let mut rates = Rates::new(|| panic!("idle worker notified")).unwrap();
         join_display(rates.shutdown().unwrap());
     }
     #[test]
@@ -651,13 +858,24 @@ mod tests {
         let update = Event::new(false, None).unwrap();
         update.set();
         stop.set();
-        pump(&stop, &update).unwrap();
+        let signals = mock_signals();
+        signals.open.set();
+        pump(&stop, &update, &signals).unwrap();
+        assert!(signals.open.wait(0));
         assert!(update.wait(0));
     }
     #[test]
+    fn launch_error_uses_a_shell_warning_independent_of_osd_preferences() {
+        let n = warning_data(42, "打开主窗口失败", "未收到主窗口显示确认");
+        assert_eq!((n.hwnd, n.id, n.flags, n.info_flags), (42, 1, 0x10, 2));
+        assert_eq!(n.title, wide_field("打开主窗口失败"));
+        assert_eq!(n.info, wide_field("未收到主窗口显示确认"));
+    }
+
+    #[test]
     fn tooltip_keeps_complete_utf16_characters() {
         for len in [125, 126, 127, 128] {
-            let buf = tooltip(&format!("{}😀中", "a".repeat(len)));
+            let buf = wide_field::<128>(&format!("{}😀中", "a".repeat(len)));
             let n = buf.iter().position(|x| *x == 0).unwrap();
             assert!(n <= 127 && String::from_utf16(&buf[..n]).is_ok());
         }

@@ -1,5 +1,5 @@
 //! Session-only controls. No device or firmware endpoints.
-use crate::win::{GetModuleHandleW, Handle, layout};
+use crate::win::{GetModuleHandleW, Handle, Msg, layout};
 use std::io;
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,12 +82,15 @@ unsafe extern "system" {
         flags: u32,
         param: Handle,
     ) -> i32;
+    fn GetMessageW(msg: *mut Msg, hwnd: isize, first: u32, last: u32) -> i32;
+    fn PostThreadMessageW(tid: u32, id: u32, w: usize, l: isize) -> i32;
     fn SetWindowsHookExW(id: i32, callback: Hook, module: Handle, thread: u32) -> Handle;
     fn UnhookWindowsHookEx(hook: Handle) -> i32;
     fn CallNextHookEx(hook: Handle, code: i32, w: usize, l: isize) -> isize;
 }
 #[link(name = "kernel32")]
 unsafe extern "system" {
+    fn GetCurrentThreadId() -> u32;
     fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
 }
 
@@ -212,9 +215,10 @@ pub struct Rates {
     tx: Option<mpsc::Sender<Request>>,
     thread: Option<thread::JoinHandle<()>>,
     power: Power,
+    auto_pending: bool,
 }
 impl Rates {
-    pub fn new(baseline: Option<bool>, notify: impl Fn() + Send + 'static) -> io::Result<Self> {
+    pub fn new(notify: impl Fn() + Send + 'static) -> io::Result<Self> {
         let queue = Arc::new(Queue::default());
         let bg = queue.clone();
         let (tx, rx) = mpsc::channel();
@@ -236,13 +240,12 @@ impl Rates {
             queue,
             tx: Some(tx),
             thread: Some(worker),
-            power: Power {
-                observed: baseline,
-                ..Default::default()
-            },
+            power: Power::default(),
+            auto_pending: false,
         })
     }
     fn submit(&mut self, target: Target) {
+        self.auto_pending = matches!(target, Target::Auto(_));
         self.power.retry = false;
         let r = self.queue.next(target);
         if self.tx.as_ref().unwrap().send(r).is_err() {
@@ -251,6 +254,20 @@ impl Rates {
     }
     pub fn manual(&mut self, hz: u32) {
         self.submit(Target::Manual(hz));
+    }
+    pub fn cancel_auto(&mut self) {
+        if self.auto_pending {
+            self.queue.latest.fetch_add(1, Ordering::AcqRel);
+            self.auto_pending = false;
+        }
+    }
+    pub fn set_auto(&mut self, enabled: bool, source: impl FnOnce() -> Option<bool>) {
+        self.cancel_auto();
+        self.power = Power::default();
+        if enabled && let Some(ac) = source() {
+            self.power.observed = Some(ac);
+            self.submit(Target::Auto(ac));
+        }
     }
     pub fn observe(&mut self, ac: bool) {
         if self.power.observe(ac) {
@@ -262,6 +279,7 @@ impl Rates {
         if !self.queue.current(r) {
             return None;
         }
+        self.auto_pending = false;
         self.power.complete(r.target, result.is_ok());
         match result {
             Ok(Some(hz)) => Some(format!("{hz} Hz")),
@@ -284,6 +302,11 @@ impl Drop for Rates {
 }
 
 fn apply_request(queue: &Queue, r: Request) -> Result<Option<u32>, ()> {
+    // The WPF manual control uses the same session-wide guard. Never queue
+    // a stale change behind another process's driver transaction.
+    let _guard = crate::acquire(r"Local\MechrevoControl.DisplayChange")
+        .map_err(|_| ())?
+        .ok_or(())?;
     let display = Display::read();
     let target = match r.target {
         Target::Manual(hz) => hz,
@@ -358,51 +381,156 @@ extern "system" fn hook(code: i32, w: usize, l: isize) -> isize {
     }
 }
 
+const UNLOCK: u32 = 0x8001;
+
+fn unhook(handle: Handle) -> bool {
+    // An invalid handle means the system already retired the hook.
+    unsafe { UnhookWindowsHookEx(handle) != 0 || matches!(crate::win::GetLastError(), 6 | 1404) }
+}
+
+struct HookThread {
+    id: u32,
+    thread: thread::JoinHandle<()>,
+    released: mpsc::Receiver<bool>,
+}
+impl HookThread {
+    fn start(
+        guard: std::os::windows::io::OwnedHandle,
+        install: impl FnOnce() -> Handle + Send + 'static,
+        remove: impl Fn(Handle) -> bool + Send + 'static,
+    ) -> Option<Self> {
+        let (started, ready) = mpsc::channel();
+        let (tx, released) = mpsc::channel();
+        let thread = thread::Builder::new()
+            .name("WinKeyHook".into())
+            .spawn(move || {
+                let _guard = guard;
+                let mut msg = Msg::default();
+                // Create the thread queue before reporting success. Low-level callbacks
+                // are delivered by GetMessage itself. No UI, I/O or display work here.
+                unsafe {
+                    crate::win::PeekMessageW(&mut msg, 0, 0, 0, 0);
+                }
+                let handle = install();
+                if handle.is_null() {
+                    return;
+                }
+                if started.send(unsafe { GetCurrentThreadId() }).is_ok() {
+                    while unsafe { GetMessageW(&mut msg, 0, 0, 0) } > 0 {
+                        if msg.id == UNLOCK {
+                            let gone = remove(handle);
+                            let _ = tx.send(gone);
+                            if gone {
+                                return;
+                            }
+                        }
+                    }
+                }
+                remove(handle);
+            })
+            .ok()?;
+        let Ok(id) = ready.recv() else {
+            let _ = thread.join();
+            return None;
+        };
+        Some(Self {
+            id,
+            thread,
+            released,
+        })
+    }
+
+    fn release(&self) -> bool {
+        if unsafe { PostThreadMessageW(self.id, UNLOCK, 0, 0) } == 0 {
+            return self.thread.is_finished();
+        }
+        self.released.recv().unwrap_or(true)
+    }
+}
+
 #[derive(Default)]
-pub struct WinLock(Handle);
+pub struct WinLock(Option<HookThread>);
 impl WinLock {
     pub fn active(&self) -> bool {
-        !self.0.is_null()
+        self.0
+            .as_ref()
+            .is_some_and(|worker| !worker.thread.is_finished())
     }
-    fn release(&mut self) {
-        if self.active() {
-            let ok = unsafe { UnhookWindowsHookEx(self.0) } != 0;
-            let error = if ok {
-                0
-            } else {
-                unsafe { crate::win::GetLastError() }
-            };
-            self.unhooked(ok, error);
-        }
+
+    pub fn set(&mut self, target: bool, read_only: bool) -> bool {
+        self.set_with(target, read_only, || {
+            let guard = crate::acquire(r"Local\MechrevoControl.WinKeyHook").ok()??;
+            HookThread::start(
+                guard,
+                || unsafe { SetWindowsHookExW(13, hook, GetModuleHandleW(null()), 0) },
+                unhook,
+            )
+        })
     }
-    fn unhooked(&mut self, ok: bool, error: u32) {
-        // ERROR_INVALID_HANDLE / ERROR_INVALID_HOOK_HANDLE mean it is gone.
-        if ok || matches!(error, 6 | 1404) {
-            self.0 = null_mut();
-        }
-    }
-    pub fn toggle(&mut self, read_only: bool) -> bool {
+
+    fn set_with(
+        &mut self,
+        target: bool,
+        read_only: bool,
+        start: impl FnOnce() -> Option<HookThread>,
+    ) -> bool {
         if read_only {
             return false;
         }
-        let was = self.active();
-        if was {
-            self.release()
-        } else {
-            self.0 = unsafe { SetWindowsHookExW(13, hook, GetModuleHandleW(null()), 0) };
+        if target == self.active() {
+            return true;
         }
-        self.active() != was
+        if target {
+            self.0 = start();
+        } else if let Some(worker) = self.0.take() {
+            if !worker.release() {
+                self.0 = Some(worker);
+                return false;
+            }
+            let _ = worker.thread.join();
+        }
+        self.active() == target
     }
 }
 impl Drop for WinLock {
     fn drop(&mut self) {
-        self.release()
+        if let Some(worker) = self.0.take() {
+            if !worker.thread.is_finished()
+                && unsafe { PostThreadMessageW(worker.id, 0x12, 0, 0) } == 0
+            {
+                return;
+            }
+            let _ = worker.thread.join();
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn enable_evaluates_current_power_once_and_disable_cancels_only_auto() {
+        let (tx, rx) = mpsc::channel();
+        let mut rates = Rates {
+            queue: Arc::new(Queue::default()),
+            tx: Some(tx),
+            thread: None,
+            power: Power::default(),
+            auto_pending: false,
+        };
+        rates.set_auto(true, || Some(false));
+        let auto = rx.try_recv().unwrap();
+        assert_eq!(auto.target, Target::Auto(false));
+        rates.observe(false);
+        assert!(rx.try_recv().is_err());
+        rates.cancel_auto();
+        assert!(!rates.queue.current(auto));
+        assert!(rx.try_recv().is_err());
+        rates.manual(120);
+        let manual = rx.try_recv().unwrap();
+        rates.set_auto(false, || panic!("disabled"));
+        assert!(rates.queue.current(manual));
+    }
     #[test]
     fn power_selects_distinct_extremes_at_least_60() {
         let rates = [120, 48, 60, 90, 60];
@@ -526,16 +654,39 @@ mod tests {
         assert!(p.observe(true));
     }
     #[test]
-    fn invalid_hook_is_retired_other_failures_retain_ownership() {
+    fn dedicated_hook_thread_is_idempotent_and_reports_unhook_failures() {
         let mut lock = WinLock::default();
-        assert!(!lock.toggle(true));
-        for e in [6, 1404] {
-            lock.0 = std::ptr::dangling_mut();
-            lock.unhooked(false, 5);
-            assert!(lock.active());
-            lock.unhooked(false, e);
-            assert!(!lock.active());
-        }
+        assert!(!lock.set_with(true, true, || panic!("observer must not install")));
+        let name = format!(r"Local\MechrevoControl.TestHook.{}", std::process::id());
+        let guard = || crate::acquire(&name).unwrap().unwrap();
+        assert!(!lock.set_with(true, false, || HookThread::start(
+            guard(),
+            null_mut,
+            |_| panic!()
+        )));
+        let calls = Arc::new(AtomicU64::new(0));
+        let count = calls.clone();
+        let caller = thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        assert!(lock.set_with(true, false, || HookThread::start(
+            guard(),
+            move || {
+                tx.send(thread::current().id()).unwrap();
+                std::ptr::dangling_mut()
+            },
+            move |_| {
+                assert_ne!(caller, thread::current().id());
+                count.fetch_add(1, Ordering::Relaxed) != 0
+            }
+        )));
+        assert_ne!(caller, rx.recv().unwrap());
+        assert!(lock.set_with(true, false, || panic!("duplicate install")));
+        assert!(!lock.set(false, false));
+        assert!(lock.active() && crate::acquire(&name).unwrap().is_none());
+        assert!(lock.set(false, false));
+        assert!(lock.set(false, false));
+        assert_eq!(calls.load(Ordering::Relaxed), 2);
+        assert!(!lock.active() && crate::acquire(&name).unwrap().is_some());
     }
     #[test]
     fn only_left_and_right_win_are_filtered() {
