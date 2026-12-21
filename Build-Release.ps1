@@ -9,12 +9,14 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Test-ReleaseZip($Path, $Files) {
     $seen = @{}
+    $expectedCrcs = [ReleaseFiles]::ReadZipCentralDirectoryCrcs($Path)
     $archive = [IO.Compression.ZipFile]::OpenRead($Path)
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         foreach ($entry in $archive.Entries) {
             $name = $entry.FullName.Replace('\','/')
             if (!$Files.ContainsKey($name) -or $seen.ContainsKey($name)) { throw "Unexpected ZIP entry in $Path : $name" }
+            if (!$expectedCrcs.ContainsKey($name)) { throw "Missing central directory CRC in $Path : $name" }
             $seen[$name] = $true
             $stream = $entry.Open()
             try { $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','') }
@@ -22,8 +24,14 @@ function Test-ReleaseZip($Path, $Files) {
             if ($hash -ne (Get-FileHash -LiteralPath $Files[$name] -Algorithm SHA256).Hash) {
                 throw "ZIP content mismatch in $Path : $name"
             }
+            $crcStream = $entry.Open()
+            try { $crc = [ReleaseFiles]::ComputeCrc32($crcStream) }
+            finally { $crcStream.Dispose() }
+            if ($crc -ne $expectedCrcs[$name]) {
+                throw "ZIP CRC-32 mismatch in $Path : $name"
+            }
         }
-        if ($seen.Count -ne $Files.Count) { throw "Missing entries in $Path" }
+        if ($seen.Count -ne $Files.Count -or $expectedCrcs.Count -ne $Files.Count) { throw "Missing entries in $Path" }
     } finally { $sha.Dispose(); $archive.Dispose() }
 }
 
@@ -90,14 +98,14 @@ try {
     $candidates = @($package,$back,$front)
     $digests = @{}
     foreach ($zip in $candidates) { $digests[$zip] = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash }
+    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$work\ReleaseFiles.dll"))
     Test-ReleaseZip $package $packageMap
     Test-ReleaseZip $back $backMap
     Test-ReleaseZip $front $frontMap
     foreach ($zip in $candidates) {
         $out = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($zip))
         [void][IO.Directory]::CreateDirectory($out)
-        & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $out
-        if ($LASTEXITCODE) { throw "ZIP CRC verification failed: $zip" }
+        [IO.Compression.ZipFile]::ExtractToDirectory($zip, $out)
         if ((Get-FileHash -LiteralPath $zip).Hash -ne $digests[$zip]) { throw "Candidate changed during verification: $zip" }
         Write-Host "Verified file SHA-256 and CRC: $zip"
     }
@@ -106,7 +114,6 @@ try {
     & (Join-Path $root 'tray\Test.ps1')
     & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work "MechrevoControl-$InstallerVersion")
     if ($LASTEXITCODE) { throw 'Installer tests failed' }
-    [void][Reflection.Assembly]::Load([IO.File]::ReadAllBytes("$work\ReleaseFiles.dll"))
     $final = @("$dist\MechrevoControl-$InstallerVersion.zip","$root\backend\dist\Mechrevo-$InstallerVersion.zip","$root\frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip")
     $expected = @(foreach ($zip in $candidates) { $digests[$zip] })
     [ReleaseFiles]::Publish($candidates,$final,$expected)

@@ -1,12 +1,72 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Win32.SafeHandles;
 
 public static class ReleaseFiles
 {
+    public static uint ComputeCrc32(Stream input)
+    {
+        uint crc = 0xFFFFFFFFu;
+        byte[] buffer = new byte[8192];
+        int read;
+        while ((read = input.Read(buffer, 0, buffer.Length)) > 0)
+        {
+            for (int i = 0; i < read; i++)
+            {
+                crc ^= buffer[i];
+                for (int b = 0; b < 8; b++)
+                    crc = (crc & 1u) != 0u ? (crc >> 1) ^ 0xEDB88320u : (crc >> 1);
+            }
+        }
+        return ~crc;
+    }
+
+    public static Dictionary<string, uint> ReadZipCentralDirectoryCrcs(string zipPath)
+    {
+        byte[] data = File.ReadAllBytes(zipPath);
+        int minEocd = Math.Max(0, data.Length - 65557);
+        int eocd = -1;
+        for (int i = data.Length - 22; i >= minEocd; i--)
+        {
+            if (BitConverter.ToUInt32(data, i) == 0x06054B50u)
+            {
+                eocd = i;
+                break;
+            }
+        }
+        if (eocd < 0) throw new InvalidDataException("Missing ZIP EOCD record: " + zipPath);
+        int count = BitConverter.ToUInt16(data, eocd + 10);
+        uint cdSize = BitConverter.ToUInt32(data, eocd + 12);
+        uint cdOffset = BitConverter.ToUInt32(data, eocd + 16);
+        if ((long)cdOffset + (long)cdSize > eocd)
+            throw new InvalidDataException("Invalid ZIP central directory bounds: " + zipPath);
+        var map = new Dictionary<string, uint>(StringComparer.Ordinal);
+        int pos = (int)cdOffset;
+        int end = pos + (int)cdSize;
+        for (int idx = 0; idx < count; idx++)
+        {
+            if (pos + 46 > end || BitConverter.ToUInt32(data, pos) != 0x02014B50u)
+                throw new InvalidDataException("Invalid ZIP central directory header: " + zipPath);
+            uint crc = BitConverter.ToUInt32(data, pos + 16);
+            int nameLen = BitConverter.ToUInt16(data, pos + 28);
+            int extraLen = BitConverter.ToUInt16(data, pos + 30);
+            int commentLen = BitConverter.ToUInt16(data, pos + 32);
+            if (pos + 46 + nameLen + extraLen + commentLen > end)
+                throw new InvalidDataException("Truncated ZIP central directory entry: " + zipPath);
+            string name = Encoding.UTF8.GetString(data, pos + 46, nameLen).Replace('\\', '/');
+            if (map.ContainsKey(name))
+                throw new InvalidDataException("Duplicate ZIP central directory entry: " + name);
+            map[name] = crc;
+            pos += 46 + nameLen + extraLen + commentLen;
+        }
+        return map;
+    }
+
     [DllImport("ktmw32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern SafeFileHandle CreateTransaction(IntPtr security, IntPtr id, int options,
         int isolation, int flags, int timeout, string description);
