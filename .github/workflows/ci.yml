@@ -1,0 +1,83 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build & Test (Windows .NET 4.8 + Rust GNU + PS 5.1)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: powershell
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check formatting, CMD CRLF, and PS 5.1 AST / UTF-8 BOM
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git diff --check
+          foreach ($cmd in Get-ChildItem -Recurse -File -Filter '*.cmd') {
+              $bytes = [IO.File]::ReadAllBytes($cmd.FullName)
+              for ($i = 0; $i -lt $bytes.Length; $i++) {
+                  if ($bytes[$i] -eq 0x0A -and ($i -eq 0 -or $bytes[$i - 1] -ne 0x0D)) {
+                      throw "Non-CRLF line ending in $($cmd.FullName)"
+                  }
+              }
+          }
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\installer\Test-Syntax.ps1 -Root (Get-Location).Path
+          if ($LASTEXITCODE) { throw "Test-Syntax.ps1 failed ($LASTEXITCODE)" }
+          Write-Host 'CRLF, UTF-8 BOM, and Windows PowerShell 5.1 AST checks passed.'
+
+      - name: Install Rust stable-x86_64-pc-windows-gnu toolchain
+        run: |
+          $ErrorActionPreference = 'Stop'
+          rustup toolchain install stable-x86_64-pc-windows-gnu --component clippy --component rustfmt --profile minimal
+          rustc +stable-x86_64-pc-windows-gnu --version
+          cargo +stable-x86_64-pc-windows-gnu --version
+
+      - name: Run full 4-suite Build-Release.ps1 (backend, frontend, tray, installer)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\Build-Release.ps1
+          if ($LASTEXITCODE) { throw "Build-Release.ps1 failed ($LASTEXITCODE)" }
+
+      - name: Test and lint rust-proto (read-only backend prototype)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
+          $env:RUSTFLAGS = '-D warnings'
+          Push-Location .\rust-proto
+          try {
+              cargo test --frozen
+              if ($LASTEXITCODE) { throw "rust-proto cargo test failed ($LASTEXITCODE)" }
+              cargo clippy --all-targets --frozen -- -D warnings
+              if ($LASTEXITCODE) { throw "rust-proto cargo clippy failed ($LASTEXITCODE)" }
+              cargo fmt --check
+              if ($LASTEXITCODE) { throw "rust-proto cargo fmt failed ($LASTEXITCODE)" }
+          } finally {
+              Pop-Location
+          }
+
+      - name: Upload CI-built release packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: mechrevo-control-packages-${{ github.run_number }}
+          retention-days: 14
+          path: |
+            dist/MechrevoControl-*.zip
+            backend/dist/Mechrevo-*.zip
+            frontend/dist/MechrevoControl-Frontend-*.zip

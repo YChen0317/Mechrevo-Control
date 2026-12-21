@@ -1,12 +1,14 @@
 ﻿# Mechrevo-Control
 
+[![Windows CI](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml/badge.svg)](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml)
+
 机械革命笔记本的第三方 Windows 控制台，首个适配机型为无界 14 MAX（Dove4 Rev05）。v1.1.0 由 Windows 设备服务、常驻的 Rust 原生托盘和按需打开的 WPF 主窗口组成。
 
-## 协作分工与规划
+## 开发与自动化验收（GitHub & Cloud Codex）
 
-- **Gemini（总体规划、指挥协调与交付验收）**：负责功能路线图规划、阶段设计与验收标准定义、调度并发起实机校验。
-- **Codex CLI（`gpt-6.2-astra`，全栈实现与独立审计）**：负责 `backend/` 与 `frontend/` 的功能开发、性能优化、定向修补，以及跨变更并发/协议审计。
-- 详见 [项目协作分工与后续规划](docs/collaboration-and-roadmap.md) 与 [AGENTS.md](AGENTS.md)。
+- **GitHub 协作与云端 Codex**：后续的 Rust 重写、UI 视觉优化、Bug 修复与功能迭代均直接在 GitHub 上通过 PR 推进，完整工程红线与云端工作流见 [AGENTS.md](AGENTS.md)。
+- **GitHub Actions `Windows CI`**：每次向 `main` 提交或发起 PR 都会在 `windows-latest` 自动执行编码/PS 5.1 语法检查、完整四套件构建与回归（后端 + 前端 + Rust 托盘 + 安装器，991 项）及 `rust-proto` 校验（38 项），并上传可下载的 Windows 测试包。
+- 历史协作分工与实机里程碑记录见 [docs/collaboration-and-roadmap.md](docs/collaboration-and-roadmap.md)。
 
 ## v1.1.0 安装、升级与卸载
 
