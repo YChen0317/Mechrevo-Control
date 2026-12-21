@@ -1394,9 +1394,13 @@ internal static class ClientTests
                 mock.HotkeySubscriptionsOpened == 1, "Resumed stream delivers live status without a hotkey reconnect");
             client.SetStatusSubscriptionActive(false);
             client.Stop();
+            int restartSnaps = mock.SnapshotRequests;
+            int restartCaps = mock.CapabilityRequests;
             client.Start();
             AssertTrue(WaitUntil(() => mock.HotkeySubscriptionsOpened == 2, 4000), "Client can restart while status is paused");
-            AssertTrue(WaitUntil(() => client.GetState().HotkeyStreamAvailable, 4000), "Restarted standby has a confirmed hotkey stream");
+            AssertTrue(WaitUntil(() => client.GetState().HotkeyStreamAvailable &&
+                mock.CapabilityRequests > restartCaps && mock.SnapshotRequests > restartSnaps, 4000),
+                "Restarted standby has a confirmed hotkey stream");
             snapsBefore = mock.SnapshotRequests;
             capsBefore = mock.CapabilityRequests;
             mock.RejectHotkeySubscription = true;
