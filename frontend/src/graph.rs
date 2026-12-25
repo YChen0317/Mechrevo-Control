@@ -2,7 +2,7 @@
 use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 use std::collections::VecDeque;
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq)]
 pub struct History(VecDeque<Option<f32>>);
 impl History {
     pub fn push(&mut self, watts: Option<f64>) {

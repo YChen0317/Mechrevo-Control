@@ -8,7 +8,7 @@ use mechrevo_control::{
     protocol::*,
     session::*,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::rc::Rc;
 
 pub struct View {
@@ -24,7 +24,7 @@ pub struct View {
     pub busy: [bool; 9],
     pub report: String,
     pub scene: usize,
-    chart_stamp: Option<(u64, bool, bool)>,
+    chart_stamp: Option<(History, bool, bool)>,
 }
 fn ss(value: impl AsRef<str>) -> SharedString {
     value.as_ref().into()
@@ -77,6 +77,25 @@ fn tile(
 }
 fn list<T: Clone + 'static>(v: Vec<T>) -> ModelRc<T> {
     ModelRc::from(Rc::new(VecModel::from(v)))
+}
+// Preserve focus, pressed state and accessibility nodes across a telemetry
+// update. Only changing the number of rows requires replacing the repeater.
+fn sync_list<T: Clone + PartialEq + 'static>(
+    current: ModelRc<T>,
+    rows: Vec<T>,
+    replace: impl FnOnce(ModelRc<T>),
+) {
+    if current.row_count() == rows.len()
+        && let Some(model) = current.as_any().downcast_ref::<VecModel<T>>()
+    {
+        for (index, row) in rows.into_iter().enumerate() {
+            if model.row_data(index).as_ref() != Some(&row) {
+                model.set_row_data(index, row);
+            }
+        }
+    } else if !rows.is_empty() || current.row_count() != 0 {
+        replace(list(rows));
+    }
 }
 pub fn osd(key: &Hotkey) -> Osd {
     let state = key.state.as_deref();
@@ -275,7 +294,7 @@ impl View {
         } else if s.mode.is_none() {
             "无法读取当前档位".into()
         } else {
-            format!("固件已确认当前档位 · {mode}模式（单次写入不自动重试）")
+            format!("已确认{mode}模式 · 写入失败不自动重试")
         };
         let smart = s.policy == Some(Policy::Smart);
         Status {
@@ -639,16 +658,28 @@ impl View {
         ui.set_demo(opt.demo);
         ui.set_status(self.status(s));
         ui.set_metrics(self.metrics(s));
-        let stamp = (s.revision, s.mode == Some(Mode::Performance), p.light);
-        if self.chart_stamp != Some(stamp) {
-            ui.set_graph(self.history.image(stamp.1, p.light));
-            self.chart_stamp = Some(stamp);
+        let performance = s.mode == Some(Mode::Performance);
+        if self
+            .chart_stamp
+            .as_ref()
+            .is_none_or(|(samples, amber, light)| {
+                samples != &self.history || *amber != performance || *light != p.light
+            })
+        {
+            ui.set_graph(self.history.image(performance, p.light));
+            self.chart_stamp = Some((self.history.clone(), performance, p.light));
         }
-        ui.set_quick(list(self.session_tiles()));
-        ui.set_rates(list(local.rates.iter().map(|&x| x as i32).collect()));
-        ui.set_health(list(self.health(s)));
-        ui.set_sensors(list(self.sensors(s)));
-        ui.set_capabilities(list(self.matrix()));
+        sync_list(ui.get_quick(), self.session_tiles(), |m| ui.set_quick(m));
+        sync_list(
+            ui.get_rates(),
+            local.rates.iter().map(|&x| x as i32).collect(),
+            |m| ui.set_rates(m),
+        );
+        sync_list(ui.get_health(), self.health(s), |m| ui.set_health(m));
+        sync_list(ui.get_sensors(), self.sensors(s), |m| ui.set_sensors(m));
+        sync_list(ui.get_capabilities(), self.matrix(), |m| {
+            ui.set_capabilities(m)
+        });
         ui.set_scene(self.scene as i32);
         ui.set_report(ss(&self.report));
         ui.set_dock(Dock {

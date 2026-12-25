@@ -24,7 +24,7 @@ component Nav inherits Hit {
         }
         Label { x: 43px; text: root.name; color: root.selected ? P.ink : P.sub; font-weight: 600; font-size: 13px; }
     }
-    tap => { Ui.page = root.index; }
+    tap => { Ui.hint = ""; Ui.page = root.index; }
 }
 component Rail inherits Rectangle {
     // Limit idle software compositing to ten small updates per second.
@@ -84,11 +84,14 @@ export component Dashboard inherits Window {
             border-color: P.tone(tone).with-alpha(0.32); border-width: 1px;
             Dot { x: 11px; background: P.tone(parent.tone); }
             Label { x: 26px; width: parent.width - 35px; font-size: 11px; color: P.tone(parent.tone); text: Ui.status.banner; }
+            TouchArea {
+                changed has-hover => { Ui.hint = self.has-hover && !Ui.status.online ? Ui.status.banner : ""; }
+            }
         }
         if Ui.page == 0: Flickable {
             x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
-            content-height: max(self.height,556px);
-            Console { width: body.width; height: max(body.height - body.offset,556px); }
+            content-height: max(self.height,496px);
+            Console { width: body.width; height: max(body.height - body.offset,496px); }
         }
         if Ui.page == 1: Flickable {
             x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
@@ -102,9 +105,13 @@ export component Dashboard inherits Window {
         }
     }
     if Ui.hint != "": Well {
-        x: parent.width - self.width - 25px; y: parent.height - 189px; width: 243px; height: 30px;
+        x: parent.width - self.width - 25px; y: parent.height * 0.51 - self.height / 2;
+        width: min(432px, max(243px, detail.preferred-width + 28px)); height: min(140px,detail.preferred-height + 20px);
         border-color: P.strong;
-        Sub { text: Ui.hint; horizontal-alignment: center; }
+        detail := Sub {
+            width: parent.width - 24px; height: parent.height - 12px; text: Ui.hint;
+            wrap: word-wrap; horizontal-alignment: center;
+        }
     }
     if Ui.osd.title != "": Rectangle {
         width: 288px; height: 76px; y: parent.height - self.height - 38px;

@@ -2,7 +2,9 @@ import { P, Ui, Action, Tile } from "state.slint";
 import { Label, Sub, Heading, Card, Pill, Hit, Button, Dot, Switch } from "controls.slint";
 
 component Matrix inherits Card {
-    in-out property <string> reason;
+    private property <int> inspected: -1;
+    private property <Tile> item: Ui.capabilities[max(0,root.inspected)];
+    private property <string> reason: root.inspected < 0 ? "" : item.title + " · " + item.value + " · " + item.note;
     Heading { x: 14px; y: 11px; text: "能力开放矩阵"; }
     for item[i] in ["可写","只读","不可用"]: Rectangle {
         x: parent.width - 204px + i * 62px; y: 11px; width: 62px; height: 21px;
@@ -23,8 +25,8 @@ component Matrix inherits Card {
             Dot { x: 8px; width: 6px; height: 6px; background: P.tone(feature.tone); }
             Sub { x: 20px; width: parent.width - 24px; text: feature.title; color: P.ink; }
         }
-        tap => { root.reason = self.name; }
-        hover(inside) => { if (inside) { root.reason = self.name; } }
+        tap => { root.inspected = i; }
+        hover(inside) => { if (inside) { root.inspected = i; } }
     }
     Rectangle {
         x: 14px; y: 275px; width: parent.width - 28px; height: parent.height - 287px; border-radius: 8px; background: P.track;
