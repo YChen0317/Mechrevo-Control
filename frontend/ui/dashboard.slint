@@ -67,6 +67,7 @@ component Rail inherits Rectangle {
     }
 }
 export component Dashboard inherits Window {
+    private property <color> osd-ink: Ui.osd.tone == 1 ? #38BDF8 : Ui.osd.tone == 2 ? #F59E0B : Ui.osd.tone == 3 ? #10B981 : #6E809B;
     title: Ui.demo ? "机械革命控制台 · 演示通道" : Ui.diagnostic ? "机械革命控制台 · 只读诊断" : "机械革命控制台";
     preferred-width: 880px; preferred-height: 620px;
     min-width: 780px; min-height: 560px;
@@ -118,12 +119,12 @@ export component Dashboard inherits Window {
         border-radius: 16px; border-color: #31405A; border-width: 1px;
         background: rgba(14,19,29,0.94);
         Rectangle { x: 15px; y: 1px; width: parent.width - 30px; height: 1px; background: #ffffff15; }
-        Rectangle { x: 16px; width: 4px; height: 40px; border-radius: 2px; background: P.tone(Ui.osd.tone); }
+        Rectangle { x: 16px; width: 4px; height: 40px; border-radius: 2px; background: root.osd-ink; }
         Heading { x: 35px; y: 15px; text: Ui.osd.title; color: #F1F5F9; font-size: 16px; }
         Label { x: 35px; y: 41px; text: Ui.osd.value; color: #94A3B8; }
         if Ui.osd.level >= 0: Rectangle {
             x: 193px; width: 72px;
-            for n in 3: Rectangle { x: n * 25px; width: 20px; height: 6px; border-radius: 3px; background: n <= Ui.osd.level ? P.tone(Ui.osd.tone) : #31405A; }
+            for n in 3: Rectangle { x: n * 25px; width: 20px; height: 6px; border-radius: 3px; background: n <= Ui.osd.level ? root.osd-ink : #31405A; }
         }
     }
 }

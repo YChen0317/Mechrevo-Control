@@ -98,61 +98,33 @@ fn sync_list<T: Clone + PartialEq + 'static>(
     }
 }
 pub fn osd(key: &Hotkey) -> Osd {
-    let state = key.state.as_deref();
-    let (title, value, level, tone) = match key.action.as_str() {
-        "keyboardBacklight" => (
-            "键盘背光",
-            backlight(state),
-            match state {
-                Some("high") => 2,
-                Some("low") => 1,
-                Some("off") => 0,
-                _ => -1,
-            },
-            if state == Some("off") { 0 } else { 3 },
-        ),
-        "touchpad" => (
-            "触摸板",
-            if state == Some("on") {
-                "已开启"
-            } else {
-                "已关闭"
-            },
-            -1,
-            if state == Some("on") { 3 } else { 0 },
-        ),
-        "performanceMode" => (
-            "性能档位",
-            if state == Some("performance") {
-                "性能模式"
-            } else {
-                "平衡模式"
-            },
-            -1,
-            if state == Some("performance") { 2 } else { 1 },
-        ),
-        "fnLock" => (
-            "Fn 锁",
-            if state == Some("on") {
-                "已开启"
-            } else {
-                "已关闭"
-            },
-            -1,
-            3,
-        ),
-        "microphoneMute" => ("麦克风", "状态未知", -1, 0),
-        _ => ("屏幕刷新率", "状态未知", -1, 0),
+    let action = key.action.as_str();
+    let title = match action {
+        "keyboardBacklight" => "键盘背光",
+        "touchpad" => "触摸板",
+        "performanceMode" => "性能档位",
+        "fnLock" => "Fn 锁定",
+        "microphoneMute" => "麦克风静音键",
+        "refreshRate" => "刷新率切换键",
+        _ => "固件热键",
+    };
+    let (value, level, tone) = match (action, key.state.as_deref()) {
+        ("keyboardBacklight", Some("off")) => ("已关闭", 0, 0),
+        ("keyboardBacklight", Some("low")) => ("半亮", 1, 1),
+        ("keyboardBacklight", Some("high")) => ("高亮", 2, 3),
+        ("touchpad", Some("on")) => ("已开启", -1, 3),
+        ("touchpad", Some("off")) => ("已关闭", -1, 2),
+        ("performanceMode", Some("performance")) => ("性能", -1, 2),
+        ("performanceMode", Some("balanced")) => ("平衡", -1, 1),
+        ("fnLock", Some("on")) => ("已锁定", -1, 2),
+        ("fnLock", Some("off")) => ("已解锁", -1, 0),
+        _ => ("已收到按键，状态未知", -1, 0),
     };
     Osd {
         title: ss(title),
-        value: ss(if state.is_none() {
-            "状态未知"
-        } else {
-            value
-        }),
+        value: ss(value),
         level,
-        tone: if state.is_none() { 0 } else { tone },
+        tone,
     }
 }
 impl View {
