@@ -106,6 +106,21 @@ pub struct Access {
     pub daily: bool,
     pub hotkeys: bool,
 }
+/// A sample or Smart decision can complete while a user's request is queued.
+/// Sensor refreshes alone are harmless. A change to the control baseline
+/// requires a fresh client decision before any setter may run.
+pub fn same_controls(before: &Json, now: &Json) -> bool {
+    [
+        "instanceId",
+        "deviceGeneration",
+        "mode",
+        "policy",
+        "smartOnBattery",
+        "dailySmooth",
+    ]
+    .into_iter()
+    .all(|name| before.get(name) == now.get(name))
+}
 impl Access {
     pub fn authorize(&self, cmd: Command, snapshot: &Json) -> crate::fault::Result<()> {
         if !self.interactive {
@@ -215,6 +230,35 @@ pub fn capabilities(snapshot: &Json, access: Access) -> Json {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_control_or_identity_drift_invalidates_a_queued_transaction() {
+        let row = Json::object([
+            ("instanceId", "A".into()),
+            ("deviceGeneration", 2u64.into()),
+            ("revision", 5u64.into()),
+            ("mode", "balanced".into()),
+            ("policy", "manual".into()),
+            ("smartOnBattery", false.into()),
+            ("dailySmooth", false.into()),
+        ]);
+        let mut next = row.clone();
+        next.set("revision", 6u64);
+        next.set("cpuPercent", 0.);
+        next.set("batteryPercent", 0u32);
+        assert!(same_controls(&row, &next));
+        for key in [
+            "instanceId",
+            "deviceGeneration",
+            "mode",
+            "policy",
+            "smartOnBattery",
+            "dailySmooth",
+        ] {
+            let mut stale = next.clone();
+            stale.set(key, Json::Null);
+            assert!(!same_controls(&row, &stale), "{key}");
+        }
+    }
     fn request(v: &str, method: &str, id: &str) -> String {
         format!(r#"{{"v":{v},"method":"{method}","requestId":"{id}"}}"#)
     }

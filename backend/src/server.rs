@@ -33,6 +33,7 @@ struct Config {
 }
 struct Ticket {
     cmd: Command,
+    baseline: Arc<Json>,
     generation: u64,
     submitted: Instant,
     client: Link,
@@ -150,10 +151,11 @@ impl Hub {
             if s.writing || s.pending.is_some() || s.events.suspended || self.stop.signaled() {
                 return Err(Fault::Busy);
             }
-            s.access(true)
-                .authorize(cmd, s.snapshot.as_deref().ok_or(Fault::Busy)?)?;
+            let baseline = s.snapshot.clone().ok_or(Fault::Busy)?;
+            s.access(true).authorize(cmd, &baseline)?;
             s.pending = Some(Ticket {
                 cmd,
+                baseline,
                 generation: s.events.generation,
                 submitted,
                 client: pipe.link(),
@@ -212,6 +214,10 @@ impl Hub {
                         let _ = ticket.reply.send(Err(Fault::Busy));
                         continue;
                     };
+                    if !protocol::same_controls(&ticket.baseline, &row) {
+                        let _ = ticket.reply.send(Err(Fault::Busy));
+                        continue;
+                    }
                     let access = s.access(self.production);
                     s.writing = true;
                     drop(s);

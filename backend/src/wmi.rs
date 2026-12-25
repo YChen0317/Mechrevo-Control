@@ -15,7 +15,7 @@ const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_MS: i32 = 100;
 #[cfg(test)]
 use crate::sensors::BIOS;
-use crate::sensors::{channel, oem, rate, touch, verified};
+use crate::sensors::{channel, oem, plan_mode, rate, touch, verified};
 const CLSID: Guid = Guid(
     0x4590f811,
     0x1d3a,
@@ -418,6 +418,7 @@ enum OemRead {
 }
 #[derive(Clone, Copy)]
 enum Operation<'a> {
+    ReadMode,
     Fan1,
     Fan2,
     Temperature,
@@ -573,6 +574,7 @@ impl Com<Services> {
                 "Get_Battery_Charge_Mode",
                 Some(0),
             ),
+            Operation::ReadMode => ("EmdAcpi_PowerPlanMode", "GetPowerPlanMode", Some(0)),
             Operation::ChangeMode(mode, _) => (
                 "EmdAcpi_PowerPlanMode",
                 "SetPowerPlanMode",
@@ -750,6 +752,18 @@ impl<'a> Wmi<'a> {
             && verified(self.model.as_deref(), self.bios.as_deref())
     }
     pub fn mode(&self) -> Option<&'static str> {
+        if !self.verified() {
+            return None;
+        }
+        // Use the same verified getter as the v1 service for telemetry,
+        // preflight and every readback. No fallback to another data source.
+        plan_mode(
+            self.service
+                .invoke(&self.query(), Operation::ReadMode)?
+                .number()?,
+        )
+    }
+    pub fn diagnostic_oem_mode(&self) -> Option<&'static str> {
         if !self.verified() {
             return None;
         }

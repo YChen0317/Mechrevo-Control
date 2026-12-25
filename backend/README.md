@@ -7,7 +7,7 @@
 统一安装和升级使用统一包的 `Setup.cmd`。独立后端包的管理员入口为 `Install.cmd`、`Update.cmd` 和 `Uninstall.cmd`。卸载前必须恢复日用流畅。已有统一版时使用统一卸载器。
 
 - `MechrevoCheck.exe service` 由 SCM 以 LocalSystem 启动。服务名为 `MechrevoControl`。
-- 普通用户运行 `Probe.cmd` 或无参启动可查询 SCM、读取生产管道的能力和快照，并独立尝试读取模式。按 S 将 UTF-8 无 BOM 报告写入桌面。
+- 普通用户运行 `Probe.cmd` 或无参启动可查询 SCM、读取生产管道的能力和快照，并独立尝试 `GetPowerPlanMode` 和原型的 OEM `03 09` 只读查询。按 S 将 UTF-8 无 BOM 报告写入桌面。服务通过 `GetPowerPlanMode` 复核档位，要求状态字节为 0，偏移 2 的读值 1、2 分别表示平衡、性能。
 - `--once` 仅采集一次。测试用 `--pipe=本地名称` 限 ASCII 字母、数字、点、连字符、下划线，拒绝生产管道名。私有服务拒绝所有写入，不打开生产备份目录。
 - `ServiceSwitchTest.cmd` 与旧入口 `SwitchTest.cmd` 调用同一个 `--switch-test`。保持插电，先关闭日用流畅和智能选档。输入大写 SWITCH 才发起切换。用两份新鲜快照核对服务实例和设备代际，读取实态后恢复初始档。任何未确认结果都需手动核查。
 - `OemPowerTest.cmd` 为历史 A/B 研究工具，仅适用于仍有相应 OEM 组件的环境。零原厂 App 的目标机无需运行。

@@ -53,6 +53,15 @@ pub fn rate(
 pub fn channel(data: u64, mask: u32) -> Option<u32> {
     (data & 255 == 0).then_some((data >> 16) as u32 & mask)
 }
+/// Rev05 reports PPMD at byte 2, with the firmware status in byte 0.
+/// The getter's performance value (2) differs from the setter selector (3).
+pub fn plan_mode(data: u64) -> Option<&'static str> {
+    match channel(data, 255)? {
+        1 => Some("balanced"),
+        2 => Some("performance"),
+        _ => None,
+    }
+}
 pub fn oem(bytes: &[u8]) -> Option<u8> {
     match bytes {
         [0, b, ..] => Some(*b),
@@ -76,6 +85,12 @@ mod tests {
     use super::*;
     macro_rules! cases {($($name:ident,$actual:expr,$expected:expr;)*)=>{$(#[test]fn $name(){assert_eq!($actual,$expected);})*}}
     cases! {
+        plan_balanced,plan_mode(0x10000),Some("balanced");
+        plan_performance,plan_mode(0x20000),Some("performance");
+        reject_setter_selector_in_getter,plan_mode(0x30000),None;
+        reject_unknown_mode,plan_mode(0),None;
+        reject_firmware_mode_error,plan_mode(0x20001),None;
+        isolate_mode_byte,plan_mode(0x3f02fe00),Some("performance");
         missing_clocks,average([].into_iter()),None;
         all_zero_clocks,average([0,0,0].into_iter()),Some(0);
         clocks_midpoint_even,average([1000,1001].into_iter()),Some(1000);

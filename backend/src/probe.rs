@@ -35,6 +35,9 @@ impl Client {
     fn receive(&mut self, deadline: Instant) -> io::Result<Json> {
         loop {
             if let Some(i) = self.bytes.iter().position(|&b| b == b'\n') {
+                if i > 65536 {
+                    return Err(invalid());
+                }
                 let j = Json::parse(&self.bytes[..i]).ok_or_else(invalid)?;
                 self.bytes.drain(..=i);
                 if j.get("v") != &Json::from(1u32) {
@@ -68,6 +71,7 @@ impl Client {
             .receive(Instant::now() + Duration::from_secs(if mode.is_some() { 10 } else { 6 }))?;
         log.push_str(&format!("{method} {response}\n"));
         if response.get("requestId").text() != Some(&id)
+            || response.has("event")
             || response.has("error")
             || !matches!(response.get("result"), Json::Object(_))
         {
@@ -155,7 +159,7 @@ fn lock() -> io::Result<Lock> {
         Ok(Lock(handle))
     }
 }
-fn set(baseline: &Json, target: Mode, log: &mut String) -> io::Result<()> {
+fn preflight(baseline: &Json, require_ac: bool, log: &mut String) -> io::Result<(Client, Json)> {
     let mut c = Client::open()?;
     if c.request("getCapabilities", None, log)?
         .get("mode")
@@ -169,17 +173,23 @@ fn set(baseline: &Json, target: Mode, log: &mut String) -> io::Result<()> {
     if !same_device(baseline, &before)
         || revision(&before)? < revision(baseline)?
         || mode(&before)? != mode(baseline)?
+        || (require_ac && before.get("ac").bool() != Some(true))
         || before.get("dailySmooth").bool() != Some(false)
         || before.get("policy").text() != Some("manual")
     {
         return Err(invalid());
     }
+    Ok((c, before))
+}
+fn set((mut c, before): (Client, Json), target: Mode, log: &mut String) -> io::Result<()> {
     if mode(&c.request("setPerformanceMode", Some(target), log)?)? != target {
         return Err(invalid());
     }
     let after = c.request("getSnapshot", None, log)?;
     if !same_device(&before, &after)
         || mode(&after)? != target
+        || after.get("dailySmooth").bool() != Some(false)
+        || after.get("policy").text() != Some("manual")
         || revision(&after)? <= revision(&before)?
     {
         return Err(invalid());
@@ -216,7 +226,10 @@ fn switch(log: &mut String) -> io::Result<()> {
         original.name(),
         alternate.name()
     ));
-    let attempted = set(&baseline, alternate, log);
+    // A failed preflight cannot have changed the device. Never undo another
+    // application's independent change by entering the restoration path.
+    let prepared = preflight(&baseline, true, log)?;
+    let attempted = set(prepared, alternate, log);
     if let Err(e) = &attempted {
         log.push_str(&format!("Test change not confirmed ({e}). No replay.\n"))
     }
@@ -227,7 +240,8 @@ fn switch(log: &mut String) -> io::Result<()> {
             return Err(invalid());
         }
         if mode(&live)? != original {
-            set(&live, original, log)?;
+            let prepared = preflight(&live, false, log)?;
+            set(prepared, original, log)?;
             live = fresh(log)?;
         }
         if !same_device(&baseline, &live) || mode(&live)? != original {
@@ -288,11 +302,15 @@ pub fn run(test: bool) -> io::Result<()> {
         log.push_str(&format!("Service diagnostic: {e}\n"))
     }
     let stop = Event::new()?;
-    let independent = Wmi::start(&stop)
-        .and_then(|wmi| wmi.mode())
+    let wmi = Wmi::start(&stop);
+    let independent = wmi.as_ref().and_then(Wmi::mode).unwrap_or("unavailable");
+    let oem = wmi
+        .as_ref()
+        .and_then(Wmi::diagnostic_oem_mode)
         .unwrap_or("unavailable");
+    drop(wmi);
     log.push_str(&format!(
-        "Independent WMI root/wmi (current user): {independent}\n"
+        "Independent WMI root/wmi (current user): {independent}\nOEM read-only mode (03 09): {oem}\n"
     ));
     println!("{log}\nEnter = exit, S = save report on Desktop");
     let mut input = String::new();
