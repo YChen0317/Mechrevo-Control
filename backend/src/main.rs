@@ -12,6 +12,8 @@ mod power;
 #[cfg(windows)]
 mod probe;
 mod protocol;
+#[cfg(any(test, windows))]
+mod report;
 mod sensors;
 #[cfg(windows)]
 mod server;

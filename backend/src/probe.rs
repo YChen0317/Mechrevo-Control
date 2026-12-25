@@ -298,9 +298,6 @@ pub fn run(test: bool) -> io::Result<()> {
             Ok(())
         })
     };
-    if let Err(e) = result {
-        log.push_str(&format!("Service diagnostic: {e}\n"))
-    }
     let stop = Event::new()?;
     let wmi = Wmi::start(&stop);
     let independent = wmi.as_ref().and_then(Wmi::mode).unwrap_or("unavailable");
@@ -312,11 +309,12 @@ pub fn run(test: bool) -> io::Result<()> {
     log.push_str(&format!(
         "Independent WMI root/wmi (current user): {independent}\nOEM read-only mode (03 09): {oem}\n"
     ));
-    println!("{log}\nEnter = exit, S = save report on Desktop");
-    let mut input = String::new();
-    io::stdin().read_line(&mut input)?;
-    if input.trim().eq_ignore_ascii_case("s") {
-        println!("{}", report(&log)?.display());
-    }
-    Ok(())
+    crate::report::finish(
+        test,
+        result,
+        log,
+        io::stdin().lock(),
+        io::stdout().lock(),
+        report,
+    )
 }
