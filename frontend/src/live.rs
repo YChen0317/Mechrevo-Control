@@ -263,15 +263,14 @@ impl Live {
         if v.opt.isolated() || !v.enable() {
             return;
         }
-        let mut permit = None;
         let mut consent = None;
         if let Command::Set(kind @ (Switch::Wifi | Switch::Bluetooth), _) = cmd {
             let Some(guard) = self.radios[usize::from(kind == Switch::Bluetooth)].try_enter()
             else {
+                v.message = "上一项无线电操作仍在等待系统确认".into();
                 return;
             };
-            permit = Some(guard);
-            match native::radio::request_access() {
+            match native::radio::request_access(guard) {
                 Ok(p) => consent = Some(p),
                 Err(e) => {
                     v.message = e;
@@ -304,7 +303,6 @@ impl Live {
                 return;
             }
             thread::spawn(move || {
-                let _permit = permit;
                 let valid = || {
                     !stop.wait(0) && order.current(seq) && ticket == epoch.load(Ordering::Acquire)
                 };

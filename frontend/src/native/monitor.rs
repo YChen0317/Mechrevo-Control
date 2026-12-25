@@ -80,7 +80,7 @@ fn text(row: &IWbemClassObject, name: windows::core::PCWSTR) -> Result<String> {
 }
 pub fn camera() -> Option<bool> {
     let svc = connect(r"ROOT\CIMV2").ok()?;
-    let devices=query(&svc,"SELECT Name FROM Win32_PnPEntity WHERE (PNPClass='Camera' OR PNPClass='Image') AND Present=True").ok()?;
+    let devices=query(&svc,"SELECT Name FROM Win32_PnPEntity WHERE (PNPClass='Camera' OR PNPClass='Image') AND Present=True AND Status='OK'").ok()?;
     let mut unknown = false;
     for item in devices {
         match text(&item, w!("Name")) {
@@ -153,7 +153,7 @@ pub fn set(percent: u8, expected: Option<u8>, valid: &dyn Fn() -> bool) -> Resul
             .map_err(err)?;
         args.Put(w!("Brightness"), 0, &VARIANT::from(percent), 0)
             .map_err(err)?;
-        if !valid() || brightness(&svc)? != (identity.clone(), before) {
+        if brightness(&svc)? != (identity.clone(), before) || !valid() {
             return Err("设备或亮度已改变".into());
         }
         svc.ExecMethod(

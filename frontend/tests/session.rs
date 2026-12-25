@@ -417,3 +417,71 @@ fn gap_is_visually_distinct_from_zero() {
         zero.pixels(120, 60, false, false).as_bytes()
     );
 }
+
+#[test]
+fn a_cancelled_radio_operation_retains_its_gate_until_native_completion() {
+    for abandon in ["timeout", "disconnected", "dropped"] {
+        let wifi = Permit::default();
+        let bluetooth = Permit::default();
+        let guard = Arc::new(wifi.try_enter().unwrap());
+        let cancels = Arc::new(AtomicU64::new(0));
+        let seen = cancels.clone();
+        let (wait, terminal) = RadioWait::<()>::new(Some(guard.clone()), move || {
+            seen.fetch_add(1, Ordering::AcqRel);
+        });
+        drop(guard);
+        match abandon {
+            "timeout" => assert!(wait.wait(Duration::ZERO, &|| true).is_err()),
+            "disconnected" => assert!(wait.wait(Duration::from_secs(1), &|| false).is_err()),
+            _ => drop(wait),
+        }
+        assert_eq!(cancels.load(Ordering::Acquire), 1);
+        assert!(wifi.try_enter().is_none());
+        assert!(bluetooth.try_enter().is_some());
+        thread::spawn(move || terminal(Ok(()))).join().unwrap();
+        assert!(wifi.try_enter().is_some());
+        assert_eq!(cancels.load(Ordering::Acquire), 1);
+    }
+}
+#[test]
+fn synchronous_or_worker_radio_completion_releases_only_after_readback() {
+    for immediate in [true, false] {
+        let gate = Permit::default();
+        let lease = Arc::new(gate.try_enter().unwrap());
+        let (wait, complete) = RadioWait::new(Some(lease.clone()), || {
+            panic!("completed operation cancelled")
+        });
+        let worker = if immediate {
+            complete(Ok(true));
+            None
+        } else {
+            Some(thread::spawn(move || complete(Ok(true))))
+        };
+        assert!(wait.wait(Duration::from_secs(2), &|| true).unwrap());
+        if let Some(worker) = worker {
+            worker.join().unwrap();
+        }
+        assert!(gate.try_enter().is_none());
+        drop(lease);
+        assert!(gate.try_enter().is_some());
+    }
+}
+#[test]
+fn failed_and_abandoned_radio_callbacks_do_not_return_success() {
+    let (wait, complete) = RadioWait::<()>::new(None, || panic!("terminal failure cancelled"));
+    complete(Err("Denied".to_owned()));
+    assert_eq!(
+        wait.wait(Duration::from_secs(1), &|| true).unwrap_err(),
+        "Denied"
+    );
+    let (wait, complete) = RadioWait::<()>::new(None, || ());
+    drop(complete);
+    assert!(wait.wait(Duration::from_secs(1), &|| true).is_err());
+    let valid = std::cell::Cell::new(true);
+    let (wait, complete) = RadioWait::<()>::new(None, || ());
+    complete(Ok(()));
+    assert!(
+        wait.wait(Duration::from_secs(1), &|| valid.replace(false))
+            .is_err()
+    );
+}

@@ -144,3 +144,69 @@ impl Drop for Held {
         self.0.store(false, Ordering::Release);
     }
 }
+
+/// The caller's timeout and WinRT's terminal completion are distinct. A
+/// cancelled setter may still run later, so the callback retains a reference
+/// to the radio-specific permit even when the waiting UI worker is gone.
+pub struct RadioWait<T> {
+    result: std::sync::mpsc::Receiver<crate::protocol::Result<T>>,
+    cancel: Option<Box<dyn FnOnce() + Send>>,
+}
+impl<T: Send + 'static> RadioWait<T> {
+    pub fn new(
+        permit: Option<Arc<Held>>,
+        cancel: impl FnOnce() + Send + 'static,
+    ) -> (
+        Self,
+        impl FnOnce(crate::protocol::Result<T>) + Send + 'static,
+    ) {
+        let (sender, result) = std::sync::mpsc::channel();
+        let complete = move |value| {
+            let _held = permit;
+            let _ = sender.send(value);
+        };
+        (
+            Self {
+                result,
+                cancel: Some(Box::new(cancel)),
+            },
+            complete,
+        )
+    }
+    pub fn wait(
+        mut self,
+        budget: std::time::Duration,
+        valid: &dyn Fn() -> bool,
+    ) -> crate::protocol::Result<T> {
+        use std::{
+            sync::mpsc::RecvTimeoutError,
+            time::{Duration, Instant},
+        };
+        let end = Instant::now() + budget;
+        while valid() && Instant::now() < end {
+            let remaining = end.saturating_duration_since(Instant::now());
+            match self
+                .result
+                .recv_timeout(remaining.min(Duration::from_millis(30)))
+            {
+                Ok(result) => {
+                    self.cancel = None;
+                    if !valid() || Instant::now() > end {
+                        break;
+                    }
+                    return result;
+                }
+                Err(RecvTimeoutError::Timeout) => (),
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+        Err("无线电操作已撤销或超时，结果未知".into())
+    }
+}
+impl<T> Drop for RadioWait<T> {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel();
+        }
+    }
+}

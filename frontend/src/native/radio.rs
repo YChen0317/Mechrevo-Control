@@ -2,10 +2,11 @@
 use super::kernel::err;
 use crate::{
     protocol::Result,
-    session::{Session, Switch, clean_ssid},
+    session::{Held, RadioWait, Session, Switch, clean_ssid},
 };
 use std::{
     ptr::null_mut,
+    sync::Arc,
     thread,
     time::{Duration, Instant},
 };
@@ -90,30 +91,59 @@ fn bluetooth() -> Option<bool> {
         }
     }
 }
-macro_rules! await_op {
-    ($op:expr,$valid:expr,$ms:expr) => {{
-        let pending = $op;
-        let deadline = Instant::now() + Duration::from_millis($ms);
-        while pending.Status().map_err(err)?.0 == 0 {
-            if !$valid() || Instant::now() >= deadline {
-                let _ = pending.Cancel();
-                return Err("无线电操作已取消或超时，结果未知".into());
+// Keep the WinRT operation alive through registration, including a synchronous
+// completion inside put_Completed. Neither the UI nor a waiter calls GetResults
+// a second time. Only terminal completion releases the callback's gate.
+macro_rules! observe {
+    ($operation:expr, $permit:expr, $convert:expr) => {{
+        let operation = $operation.map_err(err)?;
+        let cancel = operation.clone();
+        let permit: Option<Arc<Held>> = $permit;
+        let (pending, complete) = RadioWait::new(permit.clone(), move || {
+            let _ = cancel.Cancel();
+        });
+        if let Err(error) = operation.when(move |result| {
+            complete(result.map_err(err).and_then($convert));
+        }) {
+            drop(pending);
+            // A broken completion registration is not evidence the setter
+            // stopped. Drain on an MTA worker while holding the same permit.
+            if let Some(guard) = permit {
+                thread::spawn(move || {
+                    let _guard = guard;
+                    let _apartment = super::Apartment::enter(false);
+                    while operation.Status().is_ok_and(|status| status.0 == 0) {
+                        thread::sleep(Duration::from_millis(250));
+                    }
+                    let _ = operation.Close();
+                });
             }
-            thread::sleep(Duration::from_millis(30));
+            return Err(err(error));
         }
-        pending.GetResults().map_err(err)?
+        pending
     }};
 }
-fn enumerate(valid: &dyn Fn() -> bool) -> Result<Vec<Radio>> {
-    let radios = await_op!(Radio::GetRadiosAsync().map_err(err)?, valid, 5000);
-    (0..radios.Size().map_err(err)?.min(128))
-        .map(|i| radios.GetAt(i).map_err(err))
-        .collect()
+fn enumerate(valid: &dyn Fn() -> bool, permit: Option<Arc<Held>>) -> Result<Vec<Radio>> {
+    if !valid() {
+        return Err("无线电枚举已撤销".into());
+    }
+    let pending = observe!(Radio::GetRadiosAsync(), permit, |radios| {
+        let count = radios.Size().map_err(err)?;
+        if count > 128 {
+            return Err("无线电设备列表过长".into());
+        }
+        (0..count).map(|i| radios.GetAt(i).map_err(err)).collect()
+    });
+    pending.wait(Duration::from_secs(5), valid)
 }
 fn unique(radios: &[Radio], kind: RadioKind) -> Option<&Radio> {
-    let mut matching = radios.iter().filter(|r| r.Kind().ok() == Some(kind));
-    let first = matching.next()?;
-    matching.next().is_none().then_some(first)
+    let mut selected = None;
+    for radio in radios {
+        if radio.Kind().ok()? == kind && selected.replace(radio).is_some() {
+            return None;
+        }
+    }
+    selected
 }
 fn state(r: &Radio) -> Option<bool> {
     match r.State().ok()? {
@@ -123,7 +153,7 @@ fn state(r: &Radio) -> Option<bool> {
     }
 }
 pub fn read(s: &mut Session, details: bool, valid: &dyn Fn() -> bool) {
-    if let Ok(radios) = enumerate(valid) {
+    if let Ok(radios) = enumerate(valid, None) {
         s.wifi = unique(&radios, RadioKind::WiFi).and_then(state);
         s.bluetooth = unique(&radios, RadioKind::Bluetooth).and_then(state);
     }
@@ -131,7 +161,10 @@ pub fn read(s: &mut Session, details: bool, valid: &dyn Fn() -> bool) {
     wlan(s, details);
 }
 
-pub type Consent = Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<()> + Send>;
+pub struct Consent {
+    pending: RadioWait<()>,
+    permit: Arc<Held>,
+}
 fn allowed(status: RadioAccessStatus) -> Result<()> {
     if status == RadioAccessStatus::Allowed {
         Ok(())
@@ -139,11 +172,10 @@ fn allowed(status: RadioAccessStatus) -> Result<()> {
         Err("Windows 拒绝了无线电访问，请检查系统设置".into())
     }
 }
-pub fn request_access() -> Result<Consent> {
-    let pending = Radio::RequestAccessAsync().map_err(err)?;
-    Ok(Box::new(move |valid| {
-        allowed(await_op!(pending, valid, 10000))
-    }))
+pub fn request_access(held: Held) -> Result<Consent> {
+    let permit = Arc::new(held);
+    let pending = observe!(Radio::RequestAccessAsync(), Some(permit.clone()), allowed);
+    Ok(Consent { pending, permit })
 }
 pub fn set(
     switch: Switch,
@@ -152,13 +184,14 @@ pub fn set(
     consent: Consent,
     valid: &dyn Fn() -> bool,
 ) -> Result<()> {
-    consent(valid)?;
+    let Consent { pending, permit } = consent;
+    pending.wait(Duration::from_secs(10), valid)?;
     let kind = match switch {
         Switch::Wifi => RadioKind::WiFi,
         Switch::Bluetooth => RadioKind::Bluetooth,
         _ => return Err("无效无线电".into()),
     };
-    let radios = enumerate(valid)?;
+    let radios = enumerate(valid, Some(permit.clone()))?;
     let radio = unique(&radios, kind).ok_or("无法唯一确定无线电设备")?;
     let before = state(radio).ok_or("无线电状态未知或被硬件禁用")?;
     if Some(before) != expected || !valid() {
@@ -167,21 +200,24 @@ pub fn set(
     if before == target {
         return Ok(());
     }
-    let op = radio
-        .SetStateAsync(if target {
-            RadioState::On
-        } else {
-            RadioState::Off
-        })
-        .map_err(err)?;
-    allowed(await_op!(op, valid, 10000))?;
+    let state_requested = if target {
+        RadioState::On
+    } else {
+        RadioState::Off
+    };
+    let pending = observe!(
+        radio.SetStateAsync(state_requested),
+        Some(permit.clone()),
+        allowed
+    );
+    pending.wait(Duration::from_secs(10), valid)?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
-        if state(radio) == Some(target) {
-            return Ok(());
-        }
         if !valid() || Instant::now() >= deadline {
             return Err("无线电读回不符，未重试".into());
+        }
+        if state(radio) == Some(target) && valid() {
+            return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
     }
