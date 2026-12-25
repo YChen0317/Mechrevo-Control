@@ -1,5 +1,5 @@
 ﻿# Shared by the extracted package, installed uninstaller and offline tests.
-$InstallerVersion = '1.1.0'
+$InstallerVersion = '2.0.0'
 $ProductName = '机械革命控制台'
 $ArpSubKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -585,7 +585,7 @@ function Get-ResumeArguments($Exe,[string]$CommandLine) {
     $name = [IO.Path]::GetFileName($Exe)
     if ($Matches.exe -ne $Exe -and $Matches.exe -ne $name) { return }
     $tray = $name -eq 'MechrevoTray.exe'
-    $allowed = if ($tray) { '--open','--no-writes','--allow-elevated' } else { '--demo','--minimized','--allow-elevated' }
+    $allowed = if ($tray) { '--open','--no-writes','--allow-elevated' } else { '--demo','--minimized','--allow-elevated','--window-only' }
     $tokens = @($Matches.tail.Replace('"','') -split '[ \t]+' | Where-Object { $_ })
     $seen = @{}
     $result = @()
@@ -597,13 +597,15 @@ function Get-ResumeArguments($Exe,[string]$CommandLine) {
             $token = '--pipe=' + $tokens[$i]
         }
         if ($token -cmatch '\A--pipe=(?!\.)[A-Za-z0-9_.-]{1,200}(?<!\.)\z') { $key = '--pipe' }
+        elseif (!$tray -and $token -cmatch '\A--open-token=[0-9]{1,10}-[0-9]{1,10}\z') { $key = '--open-token' }
         elseif ($token -cmatch '\A--[a-z-]+\z' -and $allowed -ccontains $token) { $key = $token }
         else { return }
         if ($seen[$key]) { return }
         $seen[$key] = $true
-        if ($key -cne '--open') { $result += $token }
+        if ($key -cnotin @('--open','--open-token')) { $result += $token }
     }
-    if (!$tray -and !$seen['--minimized']) { $result += '--minimized' }
+    if ($seen['--open-token'] -and !$seen['--window-only']) { return }
+    if (!$tray -and !$seen['--window-only'] -and !$seen['--minimized']) { $result += '--minimized' }
     return ($result -join ' ')
 }
 

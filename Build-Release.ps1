@@ -49,10 +49,13 @@ try {
     & (Join-Path $root 'backend\Build.ps1') -OutputZip $back
     & (Join-Path $root 'frontend\Build.ps1') -OutputZip $front
     & (Join-Path $root 'tray\Build.ps1') -OutputExe $tray
-    if ([Diagnostics.FileVersionInfo]::GetVersionInfo($tray).FileVersion -cne $InstallerVersion -or
-        [Reflection.AssemblyName]::GetAssemblyName("$root\frontend\build\MechrevoControl.exe").Version.ToString(3) -cne $InstallerVersion -or
-        ![IO.File]::ReadAllText("$root\backend\ControlService.cs").Contains(('const string Version = "{0}";' -f $InstallerVersion))) {
-        throw 'Component versions disagree with the installer'
+    foreach ($exe in $tray,"$root\frontend\build\MechrevoControl.exe","$root\backend\MechrevoCheck.exe") {
+        if ([Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion -cne $InstallerVersion) {
+            throw "Component version disagrees with $InstallerVersion : $exe"
+        }
+    }
+    if ($PayloadFiles.Count -ne 15 -or ($PayloadFiles | Sort-Object -Unique).Count -ne 15) {
+        throw 'Expected 15 distinct payload files'
     }
     $csc = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     foreach ($class in 'InstallerNative','ReleaseFiles') {
@@ -123,6 +126,10 @@ try {
             if ($hash -ne $expected[$i]) { throw "Published ZIP mismatch: $($final[$i])" }
             Write-Host ("{0}  {1}" -f $hash,$final[$i])
         }
+        $lines = @(foreach ($file in $final) {
+            '{0}  {1}' -f (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant(), [IO.Path]::GetFileName($file)
+        })
+        [IO.File]::WriteAllLines("$root\SHA256SUMS.txt", [string[]]$lines, [Text.UTF8Encoding]::new($false))
     } catch { throw "Post-commit verification failed. New packages may already be on disk. No rollback was performed. $_" }
 } finally {
     try {
