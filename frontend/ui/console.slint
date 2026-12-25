@@ -1,0 +1,210 @@
+import { P, Ui, Action, Tile } from "state.slint";
+import { Card, Well, Pill, Label, Sub, Heading, Switch, Check, Knob, Button, Hit, Dot, Refresh, Glyph } from "controls.slint";
+
+component ModeChoice inherits Hit {
+    in property <int> tone;
+    in property <string> info;
+    in property <string> watts;
+    private property <bool> active: Ui.status.mode-index == tone;
+    accessible-checkable: true; accessible-checked: active;
+    Rectangle {
+        background: root.active ? P.tint(root.tone) : root.hovered ? P.hover : P.elev;
+        border-width: 1px;
+        border-color: root.active ? P.tone(root.tone).with-alpha(0.65) : root.hovered ? P.strong : P.line;
+        border-radius: 12px;
+        animate background, border-color { duration: 125ms; }
+        if root.active: Rectangle { x: 11px; y: 0; height: 2px; width: parent.width - 22px; background: P.tone(root.tone); }
+        Label {
+            x: 12px; y: 10px; text: root.name; font-size: 14px; font-weight: 700;
+            color: root.active ? P.tone(root.tone) : P.ink;
+        }
+        Dot {
+            x: parent.width - 21px; y: 15px; width: 9px; height: 9px; border-radius: 5px;
+            border-color: root.active ? P.tone(root.tone) : P.strong; border-width: 1px;
+            background: root.active ? P.tone(root.tone) : transparent;
+        }
+        Sub { x: 12px; y: parent.height / 2 - 5px; width: parent.width - 20px; text: root.info; }
+        Sub {
+            x: 12px; y: parent.height - 26px;
+            color: root.active ? P.tone(root.tone) : P.muted; text: root.watts;
+        }
+    }
+}
+component ModeCard inherits Card {
+    Heading { x: 14px; y: 10px; text: "性能档位"; }
+    Sub { x: 14px; y: 32px; width: parent.width - 110px; text: "串行写前复核 · 以固件实态读回为准"; }
+    Sub { x: parent.width - 104px; width: 90px; y: 8px; horizontal-alignment: right; text: Ui.status.stale ? "上次确认" : Ui.status.mode-index > 0 ? "固件已确认" : "等待读回"; }
+    Heading {
+        x: parent.width - 104px; width: 90px; y: 27px; horizontal-alignment: right; font-size: 17px;
+        color: P.tone(Ui.status.mode-index); text: Ui.status.confirmed;
+    }
+    ModeChoice {
+        x: 13px; y: 57px; width: (parent.width - 35px) / 2; height: parent.height - 105px;
+        name: "平衡模式"; info: "静音低温 · 日常办公"; watts: "双烤参考 ~17 W"; tone: 1;
+        enabled: Ui.status.can-balance; tap => { Ui.action(Action.balanced,0); }
+    }
+    ModeChoice {
+        x: parent.width / 2 + 4.5px; y: 57px; width: (parent.width - 35px) / 2; height: parent.height - 105px;
+        name: "性能模式"; info: "高负载释放 · 满血算力"; watts: "双烤参考 ~30 W"; tone: 2;
+        enabled: Ui.status.can-perform; tap => { Ui.action(Action.performance,0); }
+    }
+    Rectangle {
+        x: 13px; y: parent.height - 39px; height: 27px; width: parent.width - 26px;
+        background: P.track; border-radius: 8px;
+        property <int> signal: Ui.status.failed ? 6 : Ui.status.pending || Ui.status.stale ? 2 : Ui.status.mode-index > 0 ? 3 : 0;
+        Dot { x: 9px; width: 6px; height: 6px; background: P.tone(parent.signal); }
+        Sub { x: 22px; width: parent.width - 30px; color: Ui.status.failed ? P.rose : P.sub; text: Ui.status.feedback; }
+    }
+}
+component PolicyCard inherits Card {
+    Heading { x: 13px; y: 11px; text: "调优策略"; }
+    Pill { x: parent.width - self.width - 13px; y: 10px; tone: Ui.status.smart ? 3 : 0; text: Ui.status.policy; }
+    Well {
+        x: 12px; y: 42px; width: parent.width - 24px; height: (parent.height - 63px) * 0.59;
+        Label { x: 11px; y: 8px; text: "智能选档 (Smart)"; font-weight: 600; }
+        Sub { x: 11px; y: 26px; width: parent.width - 66px; text: "持续高载自动升档 · 空闲回落"; font-size: parent.width < 220px ? 10px : 11px; }
+        Switch {
+            x: parent.width - 53px; y: 14px; name: "智能选档"; tone: 3;
+            on: Ui.status.smart; known: Ui.status.smart-known; enabled: Ui.status.can-smart;
+            tap => { Ui.action(Action.smart,0); }
+        }
+        Rectangle { x: 11px; width: parent.width - 22px; y: parent.height - 31px; height: 1px; background: P.line; }
+        Check {
+            x: 11px; y: parent.height - 27px; width: parent.width - 22px;
+            text: "离电时也允许自动升至性能档"; on: Ui.status.battery-smart; enabled: Ui.status.can-battery-smart;
+            tap => { Ui.action(Action.battery-smart,0); }
+        }
+    }
+    Well {
+        x: 12px; y: parent.height - 12px - self.height; width: parent.width - 24px; height: (parent.height - 63px) * 0.41;
+        Label { x: 11px; y: parent.height / 2 - 18px; text: "日用流畅 (Daily Smooth)"; font-weight: 600; font-size: parent.width < 220px ? 11px : 12px; }
+        Sub { x: 11px; y: parent.height / 2; width: parent.width - 66px; text: "优化 EPP 响应 · 关闭即恢复备份"; font-size: parent.width < 230px ? 10px : 11px; }
+        Switch {
+            x: parent.width - 53px; name: "日用流畅"; tone: 4;
+            on: Ui.status.smooth; known: Ui.status.smooth-known; enabled: Ui.status.can-smooth;
+            tap => { Ui.action(Action.smooth,0); }
+        }
+    }
+}
+component PowerCard inherits Card {
+    Label { x: 14px; y: 10px; text: "CPU 封装功耗 (RAPL)"; font-weight: 600; }
+    Sub { x: 146px; y: 10px; width: parent.width - 160px; color: P.muted; text: Ui.metrics.range; horizontal-alignment: right; font-size: parent.width < 340px ? 10px : 11px; }
+    Label {
+        x: 14px; y: 30px; height: 35px; width: 130px;
+        text: Ui.metrics.watts; font-family: "Consolas"; font-size: 29px; font-weight: 700;
+    }
+    Pill { x: 128px; y: 37px; text: Ui.metrics.cpu; tone: Ui.status.mode-index; }
+    if Ui.prefs.frequency: Sub { x: 214px; y: 39px; width: parent.width - 227px; text: Ui.metrics.mhz; horizontal-alignment: right; }
+    Rectangle {
+        x: 13px; y: 71px; height: parent.height - 84px; width: parent.width - 26px;
+        background: P.track; border-radius: 10px; border-color: P.line; border-width: 1px;
+        Image { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; source: Ui.graph; image-fit: fill; }
+        for line[i] in [Ui.metrics.y-30,Ui.metrics.y-17]: Sub {
+            x: parent.width - 37px; y: max(0px, line * parent.height - 14px); height: 14px; font-size: 10px;
+            color: P.muted; text: i == 0 ? "30 W" : "17 W";
+        }
+    }
+}
+component Supply inherits Card {
+    private property <int> tone: Ui.metrics.battery < 0 ? 0 : Ui.metrics.battery <= 15 ? 6 : Ui.metrics.battery <= 30 ? 2 : 3;
+    Label { x: 13px; y: 11px; text: "供电与电池"; font-weight: 600; }
+    Pill { x: parent.width - self.width - 12px; y: 9px; tone: Ui.metrics.source == "AC 插电" ? 3 : 0; text: Ui.metrics.source; }
+    Label { x: 13px; y: 32px; height: 34px; text: Ui.metrics.percent; font-size: 26px; font-weight: 700; }
+    Sub { x: 97px; y: 43px; width: parent.width - 110px; text: Ui.metrics.rate; horizontal-alignment: right; }
+    Rectangle {
+        x: 13px; y: 70px; height: 8px; width: parent.width - 26px; border-radius: 4px; background: P.track;
+        Rectangle {
+            x: 0; border-radius: 4px; background: P.tone(root.tone);
+            width: parent.width * max(0,Ui.metrics.battery) / 100;
+            animate width { duration: 220ms; easing: ease-out; }
+        }
+    }
+    for data[i] in [Ui.metrics.temp,Ui.metrics.revision]: Well {
+        x: 12px + i * (self.width + 7px); y: 88px; width: (parent.width - 31px) / 2; height: parent.height - 100px;
+        Sub { x: 8px; y: 5px; font-size: 10px; color: P.muted; text: i == 0 ? "ACPI 温度" : "修订 / 代际"; }
+        Label { x: 8px; y: parent.height - 25px; width: parent.width - 14px; text: data; font-weight: 600; font-size: 11px; }
+        if i == 1: TouchArea {
+            changed has-hover => { Ui.hint = self.has-hover ? Ui.metrics.sampled : ""; }
+        }
+    }
+}
+component Quick inherits Well {
+    in property <Tile> tile;
+    in property <int> index;
+    background: hit.hovered ? P.hover : tile.tone > 0 ? P.tint(tile.tone) : P.elev;
+    border-color: tile.tone > 0 ? P.tone(tile.tone).with-alpha(0.42) : P.line;
+    Label { x: 10px; y: 6px; text: root.tile.title; font-weight: 600; }
+    Sub { x: 10px; y: parent.height - 24px; width: parent.width - 19px; text: root.tile.value; color: P.tone(root.tile.tone); font-size: 11px; }
+    Dot { x: parent.width - (root.index < 2 ? 35px : 17px); y: 12px; background: P.tone(root.tile.tone); }
+    hit := Hit {
+        x: 0; width: parent.width - (root.index < 2 ? 24px : 0px);
+        name: root.tile.title + " · " + root.tile.value;
+        enabled: root.tile.enabled;
+        tap => { Ui.action(root.index == 0 ? Action.wifi : root.index == 1 ? Action.bluetooth : root.index == 2 ? Action.mic : Action.win-key, 0); }
+    }
+    if root.index < 2: Hit {
+        x: parent.width - 24px; y: 3px; width: 21px; height: 22px;
+        name: "打开" + root.tile.title + "设置"; enabled: Ui.dock.can-query && !Ui.demo;
+        Glyph { width: 13px; height: 13px; ink: parent.hovered ? P.ink : P.muted; commands: "M6 18L18 6M7 6h11v11"; }
+        tap => { Ui.action(root.index == 0 ? Action.wifi-page : Action.bluetooth-page,0); }
+    }
+}
+component SessionCard inherits Card {
+    Heading { x: 14px; y: 12px; text: "会话快捷控制"; }
+    Sub {
+        x: 110px; y: 14px; width: segment.x - 116px;
+        text: Ui.dock.message == "" ? "普通用户权限 · 实时读回" : Ui.dock.message;
+        color: Ui.dock.message == "" ? P.muted : P.amber;
+    }
+    segment := Rectangle {
+        y: 8px; x: parent.width - self.width - 151px; width: min(218px,max(108px,Ui.rates.length * 62px + 6px));
+        height: 30px; background: P.track; border-radius: 12px;
+        if Ui.rates.length == 0: Sub { text: "刷新率不可用"; horizontal-alignment: center; }
+        Flickable {
+            width: parent.width - 6px; height: 24px; content-width: max(self.width,Ui.rates.length * 58px);
+            for v[i] in Ui.rates: Button {
+                y: 0; height: 24px; width: max(58px,(segment.width - 6px) / max(1,Ui.rates.length)); x: i * self.width;
+                text: v + " Hz"; selected: v == Ui.dock.hz; enabled: Ui.dock.enabled && Ui.dock.hz > 0;
+                tap => { Ui.action(Action.hz,v); }
+            }
+        }
+    }
+    Check {
+        x: parent.width - 138px; y: 12px; width: 91px; on: Ui.prefs.auto-hz; text: "随供电切刷";
+        enabled: Ui.dock.can-auto; tap => { Ui.action(Action.auto-hz,0); }
+    }
+    Refresh { x: parent.width - 38px; y: 10px; name: "刷新会话并查询 Wi-Fi 名称"; tap => { Ui.action(Action.session-refresh,0); } }
+    Knob {
+        x: 14px; y: 48px; width: parent.width / 2 - 26px;
+        title: "屏幕亮度"; value: Ui.dock.brightness; enabled: Ui.dock.enabled && self.value >= 0;
+        moved(v) => { Ui.action(Action.brightness,v); }
+    }
+    Knob {
+        x: parent.width / 2 + 12px; y: 48px; width: parent.width / 2 - 82px;
+        title: "扬声器音量"; value: Ui.dock.volume; enabled: Ui.dock.enabled && self.value >= 0;
+        moved(v) => { Ui.action(Action.volume,v); }
+    }
+    Button {
+        x: parent.width - 61px; y: 54px; width: 47px; height: 28px; text: "静音";
+        selected: Ui.dock.muted; tone: 2; enabled: Ui.dock.can-mute; tap => { Ui.action(Action.mute,0); }
+    }
+    for tile[i] in Ui.quick: Quick {
+        x: 13px + i * (self.width + 8px); width: (parent.width - 50px) / 4;
+        y: 100px; height: parent.height - 140px; tile: tile; index: i;
+    }
+    Rectangle { x: 14px; width: parent.width - 28px; y: parent.height - 32px; height: 1px; background: P.line; }
+    Sub { x: 14px; y: parent.height - 26px; width: parent.width - 136px; text: Ui.metrics.firmware; font-size: parent.width < 590px ? 10px : 11px; }
+    Label { x: parent.width - 120px; y: parent.height - 26px; width: 106px; horizontal-alignment: right; color: P.muted; font-size: 10px; font-weight: 600; text: "KEEP_READ_ONLY"; }
+}
+export component Console inherits Rectangle {
+    property <length> left-w: (self.width - 10px) * 7 / 12;
+    property <length> right-x: left-w + 10px;
+    property <length> upper: 196px + (self.height - 556px) * 0.26;
+    property <length> lower: 188px + (self.height - 556px) * 0.17;
+    property <length> middle: self.height - upper - lower - 20px;
+    ModeCard { x: 0; y: 0; width: root.left-w; height: root.upper; }
+    PolicyCard { x: root.right-x; y: 0; width: parent.width - self.x; height: root.upper; }
+    PowerCard { x: 0; y: root.upper + 10px; width: root.left-w; height: root.middle; }
+    Supply { x: root.right-x; y: root.upper + 10px; width: parent.width - self.x; height: root.middle; }
+    SessionCard { x: 0; y: parent.height - self.height; width: parent.width; height: root.lower; }
+}

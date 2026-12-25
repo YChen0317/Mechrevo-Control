@@ -1,0 +1,182 @@
+import { P, Ui, Action } from "state.slint";
+
+export component Label inherits Text {
+    height: 18px;
+    color: P.ink;
+    font-size: 12px;
+    overflow: elide;
+    wrap: no-wrap;
+    horizontal-alignment: left;
+    vertical-alignment: center;
+}
+export component Sub inherits Label { color: P.sub; font-size: 11px; }
+export component Heading inherits Label { font-weight: 700; font-size: 14px; height: 21px; }
+export component Card inherits Rectangle {
+    background: P.card;
+    border-width: 1px;
+    border-color: P.line;
+    border-radius: 16px;
+    Rectangle { x: 14px; y: 1px; height: 1px; width: parent.width - 28px; background: P.glint; }
+    @children
+}
+export component Well inherits Rectangle {
+    background: P.elev;
+    border-width: 1px;
+    border-color: P.line;
+    border-radius: 12px;
+}
+export component Dot inherits Rectangle {
+    width: 7px; height: 7px; border-radius: 4px;
+}
+export component Pill inherits Rectangle {
+    in property <int> tone;
+    in property <string> text;
+    width: label.preferred-width + 16px; height: 22px;
+    background: P.tint(tone); border-radius: 11px;
+    label := Label {
+        width: parent.width - 8px; x: 4px;
+        text: root.text; font-size: 11px; font-weight: 600;
+        color: P.tone(root.tone); horizontal-alignment: center;
+    }
+}
+export component Hit inherits FocusScope {
+    in property <string> name;
+    callback tap();
+    callback hover(bool);
+    out property <bool> hovered: area.has-hover;
+    out property <bool> pressed: area.pressed;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-enabled: self.enabled;
+    accessible-action-default => { if (root.enabled) { root.tap(); } }
+    key-pressed(ev) => {
+        if (root.enabled && (ev.text == Key.Space || ev.text == Key.Return)) {
+            root.tap();
+            return accept;
+        }
+        return reject;
+    }
+    @children
+    if root.has-focus: Rectangle { border-color: P.cyan; border-width: 1px; border-radius: 8px; }
+    area := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.tap(); }
+        changed has-hover => { root.hover(self.has-hover); }
+    }
+}
+export component Button inherits Hit {
+    in property <string> text;
+    in property <bool> selected;
+    in property <int> tone: 1;
+    in property <length> size: 11px;
+    name: text;
+    height: 28px;
+    opacity: self.enabled ? 1 : 0.55;
+    Rectangle {
+        border-radius: 8px;
+        background: root.pressed ? P.strong : root.selected ? P.tint(root.tone) : root.hovered ? P.hover : P.elev;
+        border-width: 1px;
+        border-color: root.selected ? P.tone(root.tone) : root.hovered ? P.strong : P.line;
+        animate background { duration: 100ms; }
+        Label {
+            width: parent.width - 6px; font-size: root.size; text: root.text;
+            color: root.selected ? P.tone(root.tone) : P.ink;
+            horizontal-alignment: center; font-weight: 600;
+        }
+    }
+}
+export component Switch inherits Hit {
+    in property <bool> on;
+    in property <int> tone: 1;
+    in property <bool> known: true;
+    accessible-checkable: true;
+    accessible-checked: on;
+    width: 42px; height: 22px;
+    opacity: self.enabled ? 1 : 0.55;
+    Rectangle {
+        border-radius: 11px;
+        background: root.on ? P.tint(root.tone) : root.hovered ? P.hover : P.track;
+        border-color: root.on ? P.tone(root.tone) : P.strong; border-width: 1px;
+        Rectangle {
+            height: 16px; width: 16px; border-radius: 8px;
+            x: !root.known ? 13px : root.on ? 23px : 3px;
+            background: root.on ? P.tone(root.tone) : P.sub;
+            animate x, background { duration: 150ms; easing: ease-out; }
+            if !root.known: Label { text: "?"; horizontal-alignment: center; color: P.track; font-weight: 700; }
+        }
+    }
+}
+export component Check inherits Hit {
+    in property <string> text;
+    in property <bool> on;
+    name: text; height: 22px;
+    accessible-checkable: true;
+    accessible-checked: on;
+    opacity: self.enabled ? 1 : 0.52;
+    Rectangle {
+        x: 0; width: 14px; height: 14px; border-radius: 4px;
+        border-color: root.on ? P.cyan : root.hovered ? P.sub : P.strong;
+        border-width: 1px; background: root.on ? P.cyan : P.track;
+        if root.on: Path {
+            width: 10px; height: 8px; stroke: P.card; stroke-width: 1.7px;
+            commands: "M1 4L4 7L9 1";
+        }
+    }
+    Sub { x: 20px; width: parent.width - 20px; text: root.text; }
+}
+export component Glyph inherits Path {
+    in property <color> ink: P.sub;
+    width: 17px; height: 17px;
+    viewbox-width: 24; viewbox-height: 24;
+    fill: transparent; stroke: ink; stroke-width: 1.6px;
+}
+export component Refresh inherits Hit {
+    width: 26px; height: 26px;
+    name: "立即刷新";
+    Rectangle { background: root.hovered ? P.hover : transparent; border-radius: 8px; }
+    Glyph { ink: root.hovered ? P.cyan : P.sub; commands: "M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6"; }
+}
+export component Knob inherits FocusScope {
+    in property <string> title;
+    in property <int> value;
+    callback moved(int);
+    height: 48px;
+    accessible-role: slider;
+    accessible-label: title;
+    accessible-enabled: self.enabled;
+    accessible-value: value >= 0 ? value + "%" : "不可用";
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-action-increment => { if (root.enabled) { root.moved(min(100,root.value + 1)); } }
+    accessible-action-decrement => { if (root.enabled) { root.moved(max(0,root.value - 1)); } }
+    key-pressed(ev) => {
+        if (root.enabled && (ev.text == Key.RightArrow || ev.text == Key.UpArrow)) {root.moved(min(100,root.value + 1));return accept;}
+        if (root.enabled && (ev.text == Key.LeftArrow || ev.text == Key.DownArrow)) {root.moved(max(0,root.value - 1));return accept;}
+        return reject;
+    }
+    Label { x: 0; y: 0; text: root.title; font-weight: 600; }
+    Label { x: parent.width - 68px; y: 0; width: 68px; text: root.accessible-value; color: root.enabled ? P.cyan : P.muted; horizontal-alignment: right; font-weight: 600; }
+    Rectangle {
+        x: 0; y: 30px; width: parent.width; height: 6px;
+        background: P.track; border-radius: 3px; border-color: root.has-focus ? P.cyan : P.line; border-width: 1px;
+        Rectangle { x: 0; width: parent.width * max(root.value,0) / 100; height: 6px; background: P.cyan; border-radius: 3px; }
+        if root.value >= 0: Rectangle {
+            x: (parent.width - self.width) * root.value / 100;
+            width: area.has-hover && root.enabled ? 18px : 16px; height: self.width;
+            background: root.enabled ? P.cyan : P.muted;
+            border-color: P.card; border-width: 2px; border-radius: 9px;
+        }
+    }
+    area := TouchArea {
+        y: 16px; height: 32px; enabled: root.enabled;
+        mouse-cursor: pointer;
+        function update() {
+            root.moved(round(clamp((self.mouse-x - 8px) / (self.width - 16px) * 100,0,100)));
+        }
+        pointer-event(ev) => {
+            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.focus(); self.update(); }
+        }
+        moved => { if (self.pressed) { self.update(); } }
+    }
+}

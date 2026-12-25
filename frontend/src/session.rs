@@ -1,0 +1,146 @@
+//! Values from the interactive session never grant a firmware capability.
+use serde::Serialize;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, Ordering},
+};
+
+#[derive(Default, Clone, Debug, PartialEq, Serialize)]
+pub struct Session {
+    pub hz: Option<u32>,
+    pub rates: Vec<u32>,
+    pub resolution: Option<(u32, u32)>,
+    pub brightness: Option<u8>,
+    pub volume: Option<u8>,
+    pub speaker_muted: Option<bool>,
+    pub mic_muted: Option<bool>,
+    pub camera: Option<bool>,
+    pub wifi_connected: Option<bool>,
+    #[serde(skip_serializing)]
+    pub ssid: Option<String>,
+    pub wifi: Option<bool>,
+    pub bluetooth: Option<bool>,
+    pub bluetooth_present: Option<bool>,
+    pub win_locked: Option<bool>,
+    pub startup: Option<bool>,
+    pub tray: bool,
+    pub ac: Option<bool>,
+}
+impl Session {
+    pub fn auto_rate(&self) -> Option<u32> {
+        let ac = self.ac?;
+        let mut rates = self
+            .rates
+            .iter()
+            .copied()
+            .filter(|&v| (60..=1000).contains(&v));
+        let min = rates.clone().min()?;
+        let max = rates.next().into_iter().chain(rates).max()?;
+        (min != max).then_some(if ac { max } else { min })
+    }
+    pub fn toggled(&self, kind: Switch) -> Option<bool> {
+        match kind {
+            Switch::Speaker => self.speaker_muted,
+            Switch::Mic => self.mic_muted,
+            Switch::Wifi => self.wifi,
+            Switch::Bluetooth => self.bluetooth,
+            Switch::WinKey => self.win_locked,
+            Switch::Startup => self.startup,
+        }
+    }
+    pub fn apply_confirmed(&mut self, cmd: Command) {
+        match cmd {
+            Command::Brightness(v) => self.brightness = Some(v.min(100)),
+            Command::Volume(v) => self.volume = Some(v.min(100)),
+            Command::Display(v, _) if self.rates.contains(&v) => self.hz = Some(v),
+            Command::Display(..) => (),
+            Command::Set(kind, v) => match kind {
+                Switch::Speaker => self.speaker_muted = Some(v),
+                Switch::Mic => self.mic_muted = Some(v),
+                Switch::Wifi => {
+                    self.wifi = Some(v);
+                    self.wifi_connected = if v { None } else { Some(false) };
+                    self.ssid = None;
+                }
+                Switch::Bluetooth => self.bluetooth = Some(v),
+                Switch::WinKey => self.win_locked = Some(v),
+                Switch::Startup => self.startup = Some(v),
+            },
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    Speaker,
+    Mic,
+    Wifi,
+    Bluetooth,
+    WinKey,
+    Startup,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Brightness(u8),
+    Volume(u8),
+    Display(u32, Option<bool>),
+    Set(Switch, bool),
+}
+impl Command {
+    pub fn matches(self, s: &Session) -> bool {
+        match self {
+            Self::Set(kind, v) => s.toggled(kind) == Some(v),
+            Self::Brightness(v) => s.brightness == Some(v),
+            Self::Volume(v) => s.volume == Some(v),
+            Self::Display(v, _) => s.hz == Some(v),
+        }
+    }
+}
+pub fn clean_ssid(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&bytes[..bytes.len().min(32)])
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}') {
+                format!("\\u{:04X}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+pub fn is_camera(name: &str) -> bool {
+    !name.trim().is_empty() && !name.to_ascii_lowercase().contains("virtual")
+}
+#[derive(Default)]
+pub struct OrderedDeviceWrites {
+    sequence: AtomicU64,
+    gate: Mutex<()>,
+}
+impl OrderedDeviceWrites {
+    pub fn reserve(&self) -> u64 {
+        self.sequence.fetch_add(1, Ordering::AcqRel) + 1
+    }
+    pub fn current(&self, seq: u64) -> bool {
+        self.sequence.load(Ordering::Acquire) == seq
+    }
+    pub fn run<T>(&self, seq: u64, action: impl FnOnce() -> T) -> Option<T> {
+        let _guard = self.gate.lock().ok()?;
+        self.current(seq).then(action)
+    }
+}
+/// Non-queuing permits keep abandoned/late radio operations from being replayed.
+#[derive(Default, Clone)]
+pub struct Permit(Arc<AtomicBool>);
+pub struct Held(Arc<AtomicBool>);
+impl Permit {
+    pub fn try_enter(&self) -> Option<Held> {
+        self.0
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| Held(self.0.clone()))
+    }
+}
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}

@@ -1,0 +1,119 @@
+import { Sensors } from "sensors.slint";
+import { Diagnostics } from "diagnostics.slint";
+import { Console } from "console.slint";
+import { P, Ui, Action } from "state.slint";
+import { Label, Heading, Sub, Hit, Pill, Dot, Well, Refresh, Glyph } from "controls.slint";
+
+component Nav inherits Hit {
+    in property <int> index;
+    private property <bool> selected: Ui.page == index;
+    accessible-checkable: true; accessible-checked: selected;
+    height: 42px;
+    Rectangle {
+        background: root.selected ? P.elev : root.hovered ? P.hover : transparent;
+        border-color: root.selected ? P.strong : transparent;
+        border-width: 1px; border-radius: 12px;
+        animate background { duration: 100ms; }
+        if root.selected: Rectangle { x: 0; height: 17px; width: 3px; background: P.cyan; border-radius: 2px; }
+        icon := Rectangle {
+            x: 14px; width: 18px; height: 18px;
+            property <color> fg: root.selected ? P.cyan : P.sub;
+            if root.index == 0: Glyph { ink: icon.fg; commands: "M13 2L4 14h7l-1 8 10-12h-7l1-8z"; }
+            if root.index == 1: Glyph { ink: icon.fg; commands: "M5 4H19Q21 4 21 6V14Q21 16 19 16H5Q3 16 3 14V6Q3 4 5 4ZM7 20h10M12 16v4"; }
+            if root.index == 2: Glyph { ink: icon.fg; commands: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M8 11l3 3 5-5"; }
+        }
+        Label { x: 43px; text: root.name; color: root.selected ? P.ink : P.sub; font-weight: 600; font-size: 13px; }
+    }
+    tap => { Ui.page = root.index; }
+}
+component Rail inherits Rectangle {
+    background: P.rail;
+    Rectangle { x: parent.width - 1px; width: 1px; background: P.line; }
+    Well {
+        x: 12px; y: 14px; width: parent.width - 24px; height: 72px;
+        Label { x: 12px; y: 13px; width: 102px; text: Ui.status.model; font-size: 13px; font-weight: 700; }
+        Pill { x: parent.width - self.width - 10px; y: 11px; tone: Ui.status.mode-index; text: Ui.status.mode; }
+        Sub { x: 12px; y: 40px; width: parent.width - 22px; text: Ui.status.subtitle; color: Ui.demo ? P.violet : P.muted; }
+    }
+    for item[i] in ["控制台","传感与电池","能力与诊断"]: Nav {
+        x: 12px; width: parent.width - 24px; y: 100px + i * 48px; name: item; index: i;
+    }
+    Well {
+        x: 12px; y: parent.height - 96px; width: parent.width - 24px; height: 42px;
+        Dot {
+            x: 12px;
+            background: Ui.status.stale ? P.amber : Ui.status.online ? P.emerald : P.rose;
+            opacity: 0.72 + 0.28 * Math.cos(animation-tick() / 2000ms * 360deg);
+        }
+        Label { x: 28px; width: parent.width - 62px; text: Ui.status.connection; font-size: 11px; font-weight: 600; }
+        Refresh { x: parent.width - 34px; tap => { Ui.action(Action.refresh,0); } }
+    }
+    Rectangle {
+        x: 15px; y: parent.height - 46px; width: parent.width - 30px; height: 32px;
+        Dot { x: 0; width: 6px; height: 6px; background: Ui.status.hosted ? P.emerald : P.muted; }
+        Sub { x: 11px; text: Ui.status.tray; }
+        Sub { x: 91px; text: Ui.status.version; color: P.muted; }
+        theme := Hit {
+            name: Ui.light ? "切换曜石暗色" : "切换晨雾浅色";
+            x: parent.width - 26px; height: 26px; width: 26px;
+            Rectangle { border-radius: 7px; background: theme.hovered ? P.hover : transparent; }
+            if Ui.light: Glyph { commands: "M20 14A9 9 0 0 1 10 3A9 9 0 1 0 20 14Z"; }
+            if !Ui.light: Glyph { commands: "M12 7a5 5 0 1 1-.01 0M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M20 4l-2 2M6 18l-2 2"; }
+            tap => { Ui.action(Action.theme,0); }
+        }
+    }
+}
+export component Dashboard inherits Window {
+    title: Ui.demo ? "机械革命控制台 · 演示通道" : Ui.diagnostic ? "机械革命控制台 · 只读诊断" : "机械革命控制台";
+    preferred-width: 880px; preferred-height: 620px;
+    min-width: 780px; min-height: 560px;
+    default-font-family: "Microsoft YaHei UI";
+    default-font-size: 12px;
+    background: P.canvas;
+    Rail { x: 0; width: 204px; height: parent.height; }
+    body := Rectangle {
+        x: 218px; width: parent.width - 232px; y: 14px; height: parent.height - 28px;
+        property <length> offset: Ui.status.banner == "" ? 0px : 36px;
+        if body.offset > 0px: Rectangle {
+            y: 0; height: 28px; width: parent.width; border-radius: 9px;
+            property <int> tone: Ui.status.stale || Ui.diagnostic ? 2 : Ui.demo ? 5 : 6;
+            background: P.tint(tone);
+            border-color: P.tone(tone).with-alpha(0.32); border-width: 1px;
+            Dot { x: 11px; background: P.tone(parent.tone); }
+            Label { x: 26px; width: parent.width - 35px; font-size: 11px; color: P.tone(parent.tone); text: Ui.status.banner; }
+        }
+        if Ui.page == 0: Flickable {
+            x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
+            content-height: max(self.height,556px);
+            Console { width: body.width; height: max(body.height - body.offset,556px); }
+        }
+        if Ui.page == 1: Flickable {
+            x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
+            content-height: max(self.height,550px);
+            Sensors { width: body.width; height: max(body.height - body.offset,550px); }
+        }
+        if Ui.page == 2: Flickable {
+            x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
+            content-height: max(self.height,674px);
+            Diagnostics { width: body.width; height: max(body.height - body.offset,674px); }
+        }
+    }
+    if Ui.hint != "": Well {
+        x: parent.width - self.width - 25px; y: parent.height - 189px; width: 243px; height: 30px;
+        border-color: P.strong;
+        Sub { text: Ui.hint; horizontal-alignment: center; }
+    }
+    if Ui.osd.title != "": Rectangle {
+        width: 288px; height: 76px; y: parent.height - self.height - 38px;
+        border-radius: 16px; border-color: #31405A; border-width: 1px;
+        background: rgba(14,19,29,0.94);
+        Rectangle { x: 15px; y: 1px; width: parent.width - 30px; height: 1px; background: #ffffff15; }
+        Rectangle { x: 16px; width: 4px; height: 40px; border-radius: 2px; background: P.tone(Ui.osd.tone); }
+        Heading { x: 35px; y: 15px; text: Ui.osd.title; color: #F1F5F9; font-size: 16px; }
+        Label { x: 35px; y: 41px; text: Ui.osd.value; color: #94A3B8; }
+        if Ui.osd.level >= 0: Rectangle {
+            x: 193px; width: 72px;
+            for n in 3: Rectangle { x: n * 25px; width: 20px; height: 6px; border-radius: 3px; background: n <= Ui.osd.level ? P.tone(Ui.osd.tone) : #31405A; }
+        }
+    }
+}
