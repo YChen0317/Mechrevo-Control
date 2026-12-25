@@ -7,17 +7,19 @@ This repository is maintained via **GitHub PRs and Cloud Codex** (with **GitHub 
 
 ---
 
-## 1. Current Production Architecture (`v1.1.0` Hybrid)
+## 1. Native Rust architecture (v2.0.0)
 
-| Directory | Component | Stack | Role |
+The installed service, tray and on-demand window run without a CLR. Keep their toolchains separate.
+
+| Directory | Product | Toolchain and dependencies | Responsibility |
 |---|---|---|---|
-| `backend/` | `MechrevoCheck.exe` (`MechrevoControl` Windows service) | `.NET Framework 4.8` C# 5.0 | Hardware WMI/ACPI/PDH telemetry, `balanced`/`performance` readback switching, Smart Policy, `DailySmooth` (`LATENCYHINTEPP` backup/restore), `OemWMIEvent` hotkey stream, Named Pipe IPC v1 (`\\.\pipe\Mechrevo.Control.v1`). |
-| `tray/` | `MechrevoTray.exe` (resident tray & OSD) | Rust (`std` + Win32 FFI, **0 external crates**) | Resident system tray (`~1.0–1.7 MB` private WS), click-through layered GDI OSD, dedicated `WH_KEYBOARD_LL` Win-key lock thread, IPC hotkey listener, single-instance `--open` forwarding & on-demand launcher for WPF. |
-| `frontend/` | `MechrevoControl.exe` (main window & standalone demo) | `.NET Framework 4.8` WPF C# 5.0 | Launched on demand (`--window-only` / auto-detected `HostReady`), exits completely (`0 MB`) when closed; 3-tab Simplified Chinese UI, Wi-Fi/Bluetooth WinRT `Radio` + `wlanapi`, CoreAudio, WMI brightness, display refresh rate, `--demo` mode. |
-| `installer/` | `Setup.cmd`/`Setup.ps1`, `Uninstall.cmd`/`Uninstall.ps1`, `InstallerCore.ps1`, `InstallerNative.cs`, `ReleaseFiles.cs` | PowerShell 5.1 + C# 5.0 | Two-stage UAC installer/updater/uninstaller (`0.3.1–0.6.0` / `1.0.0` / `1.1.0` in-place upgrade), 15-file `PayloadManifest.psd1` SHA-256 verification, TxF atomic release publish, `DailySmooth` restore guard before SCM delete. |
-| `contracts/v1.json` | IPC v1 schema | JSON | Authoritative contract for `\\.\pipe\Mechrevo.Control.v1`. |
-| `rust-proto/` | Read-only Rust backend prototype | Rust (`std` + Win32/COM/PDH FFI, **0 external crates**) | Reference benchmark & starting point for future Rust service rewrite (38/38 unit tests). |
-| `Build-Release.ps1` | Unified release & test runner | PowerShell 5.1 | Builds & tests all 4 production suites (**991/991** as of `v1.1.0`) and publishes 3 ZIPs atomically via NTFS TxF. |
+| `backend/` | `MechrevoCheck.exe` | `stable-x86_64-pc-windows-gnu`, **0 external crates**, std + Win32/COM/PDH/PowrProf FFI | SCM, IPC v1, telemetry, hotkeys, guarded mode, Smart and Daily Smooth. Supersedes the prototype. |
+| `tray/` | `MechrevoTray.exe` | `stable-x86_64-pc-windows-gnu`, **0 external crates**, std + Win32 FFI | Single-instance host, GDI OSD, keyboard hook, on-demand window launcher. |
+| `frontend/` | `MechrevoControl.exe` | `stable-x86_64-pc-windows-msvc`, Slint 1.19 (winit + **software renderer only**), serde/serde_json and windows | Simplified Chinese UI, isolated demo, session hardware, exits when the managed window closes. |
+| `installer/` | Setup and Uninstall | Windows PowerShell 5.1 + C# 5.0 | 15-file manifest, legacy upgrades, rollback, Daily Smooth restore before service deletion. |
+| `Build-Release.ps1` | Three versioned ZIPs | Windows PowerShell 5.1 | Four suites, native PE and version checks, SHA-256, CRC-32, TxF publish. |
+
+Measure private working set on Dove4 Rev05. Targets are 6.0–7.5 MB for the service (<250 handles, <12 threads), 1.0–1.7 MB for the tray (<220 handles) and 8–18 MB for the open window (<150 ms cold launch, zero resident after exit).
 
 ---
 
@@ -34,8 +36,8 @@ This repository is maintained via **GitHub PRs and Cloud Codex** (with **GitHub 
      - `WMAF` (fan control write).
    - Reference: `docs/research/dove4-aml-controls.md`, `docs/research/dove4-oem-il-controls.md`.
 2. **Verified Write Scope & No Auto-Retry**:
-   - Hardware power mode writes (`balanced` / `performance`) and `DailySmooth` writes are strictly gated to `VerifiedBios = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05"` and `InteractiveSid`.
-   - Every write must be serialized, readback-confirmed from firmware/OS state, and **NEVER auto-retried** on timeout or disconnect. (Read-only `getSnapshot` may retry initial `Busy` within its read budget.)
+   - Only `setPerformanceMode`, `setPerformancePolicy` and `setDailySmooth` may write. They are strictly gated to `VerifiedBios = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05"` and `InteractiveSid`.
+   - Every write must be serialized, rechecked immediately before execution, readback-confirmed from firmware/OS state, and **NEVER auto-retried** on timeout, disconnect or `ReadbackMismatch`. (Read-only `getSnapshot` may retry initial `Busy` within its read budget.)
 3. **Named Pipe Security & Contract-First IPC (`contracts/v1.json`)**:
    - Pipe: `\\.\pipe\Mechrevo.Control.v1`, UTF-8 without BOM, LF-terminated JSON Lines (`v: 1`, max request 4096 bytes).
    - Client access rights MUST stay `PipeAccessRights.ReadWrite | PipeAccessRights.Synchronize` (`0x0012019B`) with `TokenImpersonationLevel.Identification` (`SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION`).
@@ -49,60 +51,28 @@ This repository is maintained via **GitHub PRs and Cloud Codex** (with **GitHub 
 ## 3. Build, Compiler & Encoding Constraints
 
 1. **C# 5.0 Strict Compatibility (`.NET Framework 4.8`)**:
-   - `backend/`, `frontend/`, and `installer/*.cs` compile with Windows built-in `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` using `/langversion:5 /utf8output /codepage:65001 /warnaserror+` (**0 warnings**).
+   - Only the installer helpers and transport tests in `installer/*.cs` compile with Windows built-in `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe` using `/langversion:5 /utf8output /codepage:65001 /warnaserror+` (**0 warnings**).
    - **Forbidden syntax**: `$""` string interpolation, `?.` / `?[]`, `nameof`, `using var`, expression-bodied members (`=>`), inline `out var`, pattern matching, target-typed `new()`, `record`.
-2. **Rust Zero-Crate & Lean PE Discipline (`tray/` & `rust-proto/`)**:
-   - Toolchain: `stable-x86_64-pc-windows-gnu` (zero external crates — `Cargo.toml` `[dependencies]` MUST stay empty unless explicitly approved by the user).
+2. **Rust Zero-Crate & Lean PE Discipline (`tray/` & `backend/`)**:
+   - Toolchain: `stable-x86_64-pc-windows-gnu` (zero external crates — `Cargo.toml` `[dependencies]` MUST stay empty).
    - Must pass with `RUSTFLAGS="-D warnings"`, `cargo test --frozen`, `cargo clippy --all-targets --frozen -- -D warnings`, `cargo fmt --check`.
    - `tray/Build.ps1` enforces x64 Windows GUI PE subsystem, embedded `VS_VERSION_INFO`, zero CLR header, and **zero static imports** of `d3d*`, `dxgi`, `d2d*`, `direct2d`, `wbem*`, `wmi*`, `fastprox`, `pdh`, `clr`, `mscoree`, `mscorwks`, `webview2`.
+   - All three products must have native version resources, x64 PE headers, no CLR, and no static GPU or WebView2 imports. The MSVC window must embed the index-zero icon, asInvoker PerMonitorV2 manifest and display “Made with Slint”. Use a locked frontend dependency graph and disable Slint defaults.
 3. **PowerShell 5.1 & Line-Ending / BOM Rules**:
    - Every `.ps1` (except research scripts explicitly marked `#Requires -Version 7` in `analysis/`) must parse cleanly in **Windows PowerShell 5.1** (`installer/Test-Syntax.ps1`).
    - Any `.ps1` containing CJK characters MUST be saved as **UTF-8 with BOM** (`EF BB BF`).
    - Every `.cmd` file MUST use **CRLF** (`\r\n`) line endings.
 4. **Release ZIP Discipline**:
-   - Do **NOT** manually edit or commit regenerated `dist/*.zip`, `backend/dist/*.zip`, or `frontend/dist/*.zip` in ordinary feature/bugfix/UI PRs. Only update tracked release ZIPs and README SHA-256 tables when explicitly cutting a new versioned release via `Build-Release.ps1` on Windows.
+   - Never hand-create, modify or commit release archives. Keep all historical ZIPs byte-for-byte intact for upgrade tests. Only GitHub Actions `windows-latest` may generate v2 packages through `Build-Release.ps1`.
 
----
+## 4. Verification
 
-## 4. Working in Cloud Codex (Linux Container) + GitHub Actions Windows CI
+1. On Linux run `git diff --check`, check CMD/PS1 bytes, run portable tests and `cargo fmt --check` for every crate. Cross-check Windows code with `cargo check` and Clippy for the corresponding target. Do not link or package Windows executables here.
+2. Windows CI on PRs to main is authoritative. It runs PS 5.1 AST checks, builds, tests and lints all three crates, verifies PE resources, exercises the installer including 0.6.0, 1.0.0 and 1.1.0 upgrades and rollback, and uploads only the three current ZIPs and SHA256SUMS.txt.
+3. Keep the PR pending until Windows CI is green. Release automation must stop at a draft. Separate Linux results, Windows results and outstanding Dove4 Rev05 hardware checks in PR and release notes.
+4. Keep `--demo` isolated from real hardware and settings. Test new cases in the owning Rust crate or installer suite. Keep Smart thresholds covered and preserve the 1.1.0 Daily Smooth backup contract.
 
-Because Cloud Codex runs in a **Linux container** while this product targets **Windows**, follow this workflow strictly:
-
-1. **What to run locally in Cloud Codex (Linux)**:
-   - `git diff --check`
-   - Verify all `.cmd` files have CRLF and all CJK `.ps1` files start with UTF-8 BOM (`EF BB BF`) using Python.
-   - For Rust edits (`tray/`, `rust-proto/`): run `rustfmt --check` and, if `x86_64-pc-windows-gnu` is installed, `cargo check --target x86_64-pc-windows-gnu`; keep pure-logic unit tests portable where practical.
-   - Static audit of C# edits against C# 5.0 syntax rules and `contracts/v1.json`.
-2. **Authoritative Build & Test Gate — GitHub Actions (`Windows CI`)**:
-   - Every PR targeting `main` automatically runs `.github/workflows/ci.yml` on `windows-latest`:
-     - CRLF + UTF-8 BOM + Windows PowerShell 5.1 AST (`installer/Test-Syntax.ps1`),
-     - Full `Build-Release.ps1` (`backend/Test.ps1` + `frontend/Test.ps1` + `tray/Test.ps1` + `installer/Test-Installer.ps1` + TxF atomic packaging + PE checks),
-     - `rust-proto/` `cargo test`, `clippy`, `rustfmt`,
-     - Uploads ready-to-test Windows ZIP artifacts for the owner to download and verify on Dove4 Rev05.
-   - Wait for `Windows CI` to turn green before considering a PR ready for merge.
-3. **Strict Honesty in PR Descriptions**:
-   - Clearly separate **Cloud/Linux static checks**, **GitHub Actions `Windows CI` results**, and **Real-Hardware Dove4 Rev05 verification** (never claim live hardware testing was performed from a cloud container).
-
----
-
-## 5. Upcoming Workstreams for Cloud Codex
-
-When picking up future tasks from issues or user prompts, preserve the baseline architecture and follow these workstream notes:
-
-1. **Full / Incremental Rust Rewrite** (see `docs/research/rust-rewrite-feasibility.md` & `rust-proto/`):
-   - Note that COM WMI + PDH imposes a `~5.6 MB` native OS floor on the backend service, so prioritize stability, zero-regression IPC v1 compatibility, clean SCM lifecycle, and `DailySmooth` atomic backup safety before replacing `.NET 4.8` `MechrevoCheck.exe`.
-   - Any Rust UI / tray expansion must preserve the ultra-lean resident footprint (`< 2 MB` private WS idle) and zero forbidden GPU/CLR/WebView2 imports in `tray/`.
-2. **UI Visual & UX Polish (`frontend/` & `tray/`)**:
-   - Keep `frontend/` `MechrevoControl.exe` clean in `--window-only` mode (exits cleanly to `0 MB` on close) and `--demo` mode (no live service required for visual iteration).
-   - Maintain `RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly` in WPF unless an explicit benchmark proves GPU acceleration is worthwhile without bloating resident/peak RAM.
-   - Ensure all UI strings remain clean, natural Simplified Chinese matching the existing visual tone.
-3. **Bug Fixes, Smart Policy Tuning & Feature Updates**:
-   - Add regression tests in the corresponding suite (`backend/tests/`, `frontend/tests/ClientTests.cs`, `tray/src/`, `installer/Test-Installer.ps1`) for every fix or feature.
-   - For Smart Policy hysteresis/threshold tuning, keep thresholds configurable or cleanly isolated and verify against `docs/research/dove4-mode-measurements.md` before real-hardware dual-burn validation.
-
----
-
-## 6. Key Reference Docs
+## 5. Key Reference Docs
 
 - Protocol & Architecture: `contracts/v1.json`, `README.md`, `docs/collaboration-and-roadmap.md`
 - Component Guides: `backend/README.md`, `tray/README.md`, `frontend/README.md`
