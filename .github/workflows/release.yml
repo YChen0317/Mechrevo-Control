@@ -1,0 +1,42 @@
+name: Draft Windows Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: draft-mechrevo-v2.0.0
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  draft:
+    name: Verify Windows artifacts and prepare the owner-only draft
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          path: release-output
+      - name: Publish only to a draft and verify every attached byte
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\installer\New-Draft.ps1 -Root "$env:GITHUB_WORKSPACE\release-output"
