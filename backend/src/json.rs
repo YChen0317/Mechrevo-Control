@@ -1,7 +1,7 @@
 //! Small bounded JSON codec. Keep numeric tokens exact, including 0 vs 0.0.
 use std::fmt::{self, Write};
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Clone)]
 pub enum Json {
     Null,
     Bool(bool),
@@ -14,6 +14,32 @@ pub enum Json {
 impl Json {
     pub fn object<const N: usize>(fields: [(&str, Self); N]) -> Self {
         Self::Object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+    }
+
+    pub fn set(&mut self, name: &str, value: impl Into<Self>) {
+        let Self::Object(fields) = self else { return };
+        if let Some((_, field)) = fields.iter_mut().find(|(k, _)| k == name) {
+            *field = value.into();
+        } else {
+            fields.push((name.to_owned(), value.into()));
+        }
+    }
+    pub fn bool(&self) -> Option<bool> {
+        if let Self::Bool(b) = self {
+            Some(*b)
+        } else {
+            None
+        }
+    }
+    pub fn number<T: std::str::FromStr>(&self) -> Option<T> {
+        if let Self::Number(n) = self {
+            n.parse().ok()
+        } else {
+            None
+        }
+    }
+    pub fn has(&self, name: &str) -> bool {
+        matches!(self, Self::Object(fields) if fields.iter().any(|(k,_)| k==name))
     }
 
     pub fn get(&self, name: &str) -> &Self {

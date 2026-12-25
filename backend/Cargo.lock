@@ -3,5 +3,5 @@
 version = 4
 
 [[package]]
-name = "mechrevo-rust-proto"
-version = "0.1.0"
+name = "mechrevo-check"
+version = "2.0.0"

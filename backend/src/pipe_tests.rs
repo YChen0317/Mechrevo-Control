@@ -15,18 +15,15 @@ impl Fixture {
     }
     fn with_interval(allow: bool, interval: Duration) -> Self {
         let instance = win::instance().unwrap();
-        let name = format!("Mechrevo.Control.RustProto.Test.{instance}");
+        let name = format!("Mechrevo.Control.Native.Test.{instance}");
         let hub = Arc::new(Hub::new(instance).unwrap());
         let cfg = Config {
             pipe: name.clone(),
             allow_non_interactive: allow,
-            interval,
-            once: false,
         };
         let pipe = Pipe::create(&name, true).unwrap();
         let mut threads = vec![];
         let sampler = hub.clone();
-        let interval = cfg.interval;
         threads.push(thread::spawn(move || {
             sampler.sample_loop(interval, |id, rev| {
                 Some(Json::object([
@@ -162,7 +159,7 @@ fn disconnect_releases_status_without_a_new_snapshot() {
 #[test]
 fn busy_pipe_creation_recovers_and_first_instance_is_exclusive() {
     let id = win::instance().unwrap();
-    let name = format!("Mechrevo.Control.RustProto.Test.{id}");
+    let name = format!("Mechrevo.Control.Native.Test.{id}");
     let hub = Arc::new(Hub::new(id).unwrap());
     let mut pipes = vec![Pipe::create(&name, true).unwrap()];
     assert!(Pipe::create(&name, true).is_err());
@@ -191,13 +188,11 @@ fn busy_pipe_creation_recovers_and_first_instance_is_exclusive() {
 #[test]
 fn listener_recovers_after_early_client_disconnect() {
     let id = win::instance().unwrap();
-    let name = format!("Mechrevo.Control.RustProto.Test.{id}");
+    let name = format!("Mechrevo.Control.Native.Test.{id}");
     let hub = Arc::new(Hub::new(id).unwrap());
     let cfg = Config {
         pipe: name.clone(),
         allow_non_interactive: true,
-        interval: Duration::from_secs(1),
-        once: false,
     };
     let first = Pipe::create(&name, true).unwrap();
     let mut server = Fixture {
@@ -272,7 +267,7 @@ fn both_subscription_kinds_share_a_quota_and_leave_rpc_slots() {
 #[test]
 fn slow_frame_uses_one_deadline_across_reads() {
     let instance = win::instance().unwrap();
-    let name = format!("Mechrevo.Control.RustProto.Test.{instance}");
+    let name = format!("Mechrevo.Control.Native.Test.{instance}");
     let hub = Arc::new(Hub::new(instance).unwrap());
     let mut pipe = Pipe::create(&name, true).unwrap();
     let server = Fixture {
@@ -411,7 +406,7 @@ fn malformed_and_oversized_pipe_frames() {
     ] {
         assert_eq!(
             rpc.request(m).get("error").get("code").text(),
-            Some("CapabilityUnavailable")
+            Some("InvalidRequest")
         );
     }
     rpc.send(&[b' '; 4096]);
@@ -446,4 +441,136 @@ fn identification_uses_interactive_sid() {
     } else {
         assert_eq!(reply.get("error").get("code").text(), Some("AccessDenied"));
     }
+}
+
+#[test]
+fn private_pipe_refuses_every_valid_mutation() {
+    let svc = Fixture::start(true);
+    let mut c = svc.connect();
+    for (method, args) in [
+        ("setPerformanceMode", r#""mode":"performance""#),
+        (
+            "setPerformancePolicy",
+            r#""policy":"smart","smartOnBattery":true"#,
+        ),
+        ("setDailySmooth", r#""enabled":true"#),
+    ] {
+        c.send(
+            format!("{{\"v\":1,\"requestId\":\"x\",\"method\":\"{method}\",{args}}}\n").as_bytes(),
+        );
+        assert_eq!(
+            c.line().get("error").get("code").text(),
+            Some("CapabilityUnavailable")
+        );
+    }
+    assert!(svc.hub.state.lock().unwrap().pending.is_none());
+    assert_eq!(
+        c.request("getSnapshot").get("result").get("revision"),
+        &1u32.into()
+    );
+}
+#[test]
+fn hotkeys_are_live_not_replayed_and_end_removes_shadow() {
+    let svc = Fixture::start(true);
+    let t = {
+        let mut s = svc.hub.state.lock().unwrap();
+        s.verified = true;
+        let t = s.events.start();
+        s.events.ready(t);
+        t
+    };
+    svc.hub.received(t, 0x20);
+    let mut client = svc.connect();
+    client.request("subscribeHotkey");
+    let beat = client.line();
+    assert_eq!(beat.get("event").text(), Some("hotkeyHeartbeat"));
+    assert_eq!(beat.get("revision"), &1u32.into());
+    assert_eq!(beat.get("data").get("available").bool(), Some(true));
+    svc.hub.received(t, 0x22);
+    let key = (0..10)
+        .map(|_| client.line())
+        .find(|j| j.get("event").text() == Some("hotkey"))
+        .unwrap();
+    assert_eq!(key.get("revision"), &2u32.into());
+    assert_eq!(key.get("data").get("state").text(), Some("high"));
+    assert_eq!(key.get("data").get("code"), &0x22u32.into());
+    let mut rpc = svc.connect();
+    let read = |c: &mut Client| {
+        c.request("getSnapshot")
+            .get("result")
+            .get("keyboardBacklight")
+            .clone()
+    };
+    assert_eq!(read(&mut rpc), Json::from("high"));
+    svc.hub.ended(t);
+    svc.hub.received(t, 0x21);
+    assert_eq!(read(&mut rpc), Json::Null);
+    assert!(
+        (0..10)
+            .map(|_| client.line())
+            .any(|j| j.get("data").get("available").bool() == Some(false))
+    );
+}
+#[test]
+fn scm_power_transitions_retire_epoch_snapshot_and_pending_work() {
+    let h = Hub::service().unwrap();
+    let epoch = Arc::new(Event::new().unwrap());
+    let token = {
+        let mut s = h.state.lock().unwrap();
+        s.epoch = Some(epoch.clone());
+        s.verified = true;
+        let token = s.events.start();
+        s.events.ready(token);
+        s.publish(Json::object([("mode", "balanced".into())]));
+        token
+    };
+    h.received(token, 0x21);
+    h.received(token, 0x31);
+    for (i, suspended) in [true, false, false].into_iter().enumerate() {
+        h.invalidate(suspended);
+        h.received(token, 0x22);
+        let s = h.state.lock().unwrap();
+        assert_eq!(s.events.generation, i as u64 + 1);
+        assert!(epoch.signaled());
+        assert!(s.snapshot.is_none() && !s.verified && !s.events.live);
+        assert!(s.events.keyboard.is_none() && s.events.touch.is_none());
+        assert!(s.wake_sampler);
+    }
+}
+#[test]
+fn stop_interrupts_pending_accept_and_incomplete_frame() {
+    let svc = Fixture::start(true);
+    let mut c = svc.connect();
+    c.send(br#"{"v":1,"requestId":"partial"#);
+    let now = Instant::now();
+    drop(svc);
+    assert!(now.elapsed() < Duration::from_secs(3));
+}
+#[test]
+fn exact_4096_byte_frame_across_reads_and_following_request() {
+    let svc = Fixture::start(true);
+    let mut c = svc.connect();
+    let mut message = br#"{"v":1,"requestId":"boundary","method":"getSnapshot"}"#.to_vec();
+    message.resize(4096, b' ');
+    c.send(&message);
+    c.send(b"\n");
+    assert_eq!(c.line().get("requestId").text(), Some("boundary"));
+    assert!(c.request("getSnapshot").has("result"));
+}
+#[test]
+fn malformed_sensitive_fields_never_reach_device_worker() {
+    let svc = Fixture::start(true);
+    let mut c = svc.connect();
+    for bad in [
+        r#"{"v":1,"requestId":"1","method":"setDailySmooth","enabled":true,"enabled":false}"#,
+        r#"{"v":1,"requestId":"2","method":"setPerformanceMode","mode":"Performance"}"#,
+        r#"{"v":1,"requestId":"3","method":"setPerformancePolicy","policy":"smart","smartOnBattery":1}"#,
+    ] {
+        c.send(format!("{bad}\n").as_bytes());
+        assert_eq!(
+            c.line().get("error").get("code").text(),
+            Some("InvalidRequest")
+        );
+    }
+    assert!(svc.hub.state.lock().unwrap().pending.is_none());
 }

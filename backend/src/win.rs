@@ -21,7 +21,7 @@ pub fn wide(s: &str) -> Vec<u16> {
 }
 
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, PartialEq, Eq)]
 pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
 layout!(Guid, 16, 4, 0 = 0, 1 = 4, 2 = 6, 3 = 8);
 
@@ -70,10 +70,16 @@ pub fn instance() -> io::Result<String> {
     if unsafe { CoCreateGuid(&mut g) } < 0 {
         return Err(io::Error::other("CoCreateGuid failed"));
     }
-    let Guid(a, b, c, [d, e, f, h, i, j, k, l]) = g;
-    Ok(format!(
-        "{a:08x}-{b:04x}-{c:04x}-{d:02x}{e:02x}-{f:02x}{h:02x}{i:02x}{j:02x}{k:02x}{l:02x}"
-    ))
+    Ok(g.to_string())
+}
+impl std::fmt::Display for Guid {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Guid(a, b, c, [d, e, f, h, i, j, k, l]) = self;
+        write!(
+            out,
+            "{a:08x}-{b:04x}-{c:04x}-{d:02x}{e:02x}-{f:02x}{h:02x}{i:02x}{j:02x}{k:02x}{l:02x}"
+        )
+    }
 }
 
 pub fn timestamp() -> String {

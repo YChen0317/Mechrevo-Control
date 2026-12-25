@@ -1,6 +1,9 @@
 //! x64 WMI ABI. COM objects are apartment-local and never enter the IPC cache.
-use crate::pipe::Event;
+#[path = "sink.rs"]
+mod sink;
 use crate::win::{Guid, Ptr, layout, wide};
+use crate::{pipe::Event, policy::Mode};
+pub use sink::{EventTarget, Watcher};
 use std::cell::Cell;
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -10,7 +13,9 @@ const WBEM_S_FALSE: Hr = 1;
 const WBEM_S_TIMEDOUT: Hr = 0x40004;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_MS: i32 = 100;
-const BIOS: &str = "WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05";
+#[cfg(test)]
+use crate::sensors::BIOS;
+use crate::sensors::{channel, oem, rate, touch, verified};
 const CLSID: Guid = Guid(
     0x4590f811,
     0x1d3a,
@@ -172,9 +177,9 @@ impl Variant {
             data: Payload { ptr: p },
         })
     }
-    // Only the fixed read packet from analysis/Get-Dove4PowerMode.ps1.
-    // The WMBB getter touches CMS0/CMS1, so do not dispatch that method here.
-    fn mode_packet() -> Option<Self> {
+    // Only the three fixed, read-only OEM selectors. In particular, there
+    // is no keyboard backlight query (even its getter mutates the EC).
+    fn read_packet(selector: OemRead) -> Option<Self> {
         unsafe {
             let p = SafeArrayCreateVector(17, 0, 64);
             if p.is_null() {
@@ -186,7 +191,7 @@ impl Variant {
                 data: Payload { ptr: p },
             };
             let mut bytes = [0u8; 64];
-            bytes[..2].copy_from_slice(&[3, 9]);
+            bytes[..2].copy_from_slice(&[3, selector as u8]);
             for (i, b) in bytes.iter_mut().enumerate() {
                 if SafeArrayPutElement(p, &(i as i32), std::ptr::from_mut(b).cast()) < 0 {
                     return None;
@@ -195,7 +200,7 @@ impl Variant {
             Some(v)
         }
     }
-    fn mode(&self) -> Option<&'static str> {
+    fn response(&self) -> Option<u8> {
         if self.vt != 0x2011 {
             return None;
         }
@@ -208,7 +213,7 @@ impl Variant {
                 || SafeArrayGetLBound(p, 1, &mut lo) < 0
                 || SafeArrayGetUBound(p, 1, &mut hi) < 0
                 || lo != 0
-                || !(3..=63).contains(&hi)
+                || !(1..=63).contains(&hi)
             {
                 return None;
             }
@@ -218,11 +223,14 @@ impl Variant {
                     return None;
                 }
             }
-            match bytes {
-                [0, 1] => Some("balanced"),
-                [0, 2] => Some("performance"),
-                _ => None,
-            }
+            oem(&bytes)
+        }
+    }
+    fn mode(&self) -> Option<&'static str> {
+        match self.response()? {
+            1 => Some("balanced"),
+            2 => Some("performance"),
+            _ => None,
         }
     }
 }
@@ -241,11 +249,14 @@ struct Locator {
 #[repr(C)]
 struct Services {
     base: Unknown,
-    unused: [Ptr; 3],
+    open_namespace: Ptr,
+    cancel: unsafe extern "system" fn(Ptr, Ptr) -> Hr, // 4
+    query_sink: Ptr,
     get_object: unsafe extern "system" fn(Ptr, Str, i32, Ptr, Out, Out) -> Hr, // 6
     unused2: [Ptr; 13],
     query: unsafe extern "system" fn(Ptr, Str, Str, i32, Ptr, Out) -> Hr, // 20
-    unused3: [Ptr; 3],
+    unused3: [Ptr; 2],
+    notify: unsafe extern "system" fn(Ptr, Str, Str, i32, Ptr, Ptr) -> Hr, // 23
     exec: unsafe extern "system" fn(Ptr, Str, Str, i32, Ptr, Ptr, Out, Out) -> Hr, // 24
 }
 #[repr(C)]
@@ -272,7 +283,16 @@ struct CallResult {
 }
 layout!(Unknown, 24, 8, release = 16);
 layout!(Locator, 32, 8, connect = 24);
-layout!(Services, 200, 8, get_object = 48, query = 160, exec = 192);
+layout!(
+    Services,
+    200,
+    8,
+    cancel = 32,
+    get_object = 48,
+    query = 160,
+    notify = 184,
+    exec = 192
+);
 layout!(Enumerator, 40, 8, next = 32);
 layout!(
     Object,
@@ -389,12 +409,23 @@ impl Com<Object> {
     }
 }
 
-enum Getter {
+#[derive(Clone, Copy)]
+#[repr(u8)]
+enum OemRead {
+    Mode = 0x09,
+    Touchpad = 0x07,
+    FnLock = 0x03,
+}
+#[derive(Clone, Copy)]
+enum Operation<'a> {
     Fan1,
     Fan2,
     Temperature,
     Vbus,
-    Mode,
+    ChargeLimit,
+    ChargeMode,
+    Oem(OemRead),
+    ChangeMode(Mode, &'a dyn Fn() -> bool),
 }
 // A single absolute budget spans enumeration, class lookup and method result.
 // Broken sessions reject all later queries until the sampler rebuilds them.
@@ -525,13 +556,28 @@ impl Com<Services> {
 
     // The enum is the entire firmware API. No IPC string is ever used as a
     // class, method, object path, selector, or input buffer.
-    fn read(&self, q: &Query, getter: Getter) -> Option<Variant> {
-        let (class, name, selector) = match getter {
-            Getter::Fan1 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(1)),
-            Getter::Fan2 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(2)),
-            Getter::Temperature => ("EmdAcpi_ECInformation", "GetCpuTemperature", Some(0x62)),
-            Getter::Vbus => ("EmdAcpi_GetTypeCVBUS", "GetTypeCVbus", Some(0)),
-            Getter::Mode => ("OemWMIMethod", "OemWMIfun", None),
+    fn invoke(&self, q: &Query, operation: Operation<'_>) -> Option<Variant> {
+        let (class, name, selector) = match operation {
+            Operation::Fan1 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(1)),
+            Operation::Fan2 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(2)),
+            Operation::Temperature => ("EmdAcpi_ECInformation", "GetCpuTemperature", Some(0x62)),
+            Operation::Vbus => ("EmdAcpi_GetTypeCVBUS", "GetTypeCVbus", Some(0)),
+            Operation::Oem(_) => ("OemWMIMethod", "OemWMIfun", None),
+            Operation::ChargeLimit => (
+                "EmdAcpi_BatteryChargeRationing",
+                "GetBatteryChargeRationing",
+                Some(0),
+            ),
+            Operation::ChargeMode => (
+                "EmdAcpi_Battery_Charge_Mode",
+                "Get_Battery_Charge_Mode",
+                Some(0),
+            ),
+            Operation::ChangeMode(mode, _) => (
+                "EmdAcpi_PowerPlanMode",
+                "SetPowerPlanMode",
+                Some(mode.selector()),
+            ),
         };
         let row = self.row(q, &format!("SELECT * FROM {class} WHERE Active=TRUE"), true)?;
         if !row.get("Active")?.flag()? {
@@ -546,7 +592,12 @@ impl Com<Services> {
         let name = Bstr::new(name)?;
         let (key, mut value, field) = match selector {
             Some(n) => ("Data", Variant::input(n)?, "Data"),
-            None => ("u8Input", Variant::mode_packet()?, "u8Output"),
+            None => {
+                let Operation::Oem(selector) = operation else {
+                    return None;
+                };
+                ("u8Input", Variant::read_packet(selector)?, "u8Output")
+            }
         };
         let output = unsafe {
             let cls = q.result(q.begin(|out| {
@@ -565,6 +616,11 @@ impl Com<Services> {
             let input = Com::<Object>::out(|out| (sig.vt().spawn)(sig.ptr(), 0, out))?;
             // Put only fills the in-memory __PARAMETERS instance.
             if (input.vt().put)(input.ptr(), wide(key).as_ptr(), 0, &mut value, 0) < 0 {
+                return None;
+            }
+            if let Operation::ChangeMode(_, valid) = operation
+                && !valid()
+            {
                 return None;
             }
             let call = q.begin(|out| {
@@ -596,6 +652,14 @@ pub struct Raw {
     pub vbus: Option<u32>,
     pub mode: Option<&'static str>,
 }
+#[derive(Default, Clone, Copy)]
+pub struct Slow {
+    pub minimum: Option<u32>,
+    pub maximum: Option<u32>,
+    pub charging_mode: Option<u32>,
+    pub touch: Option<bool>,
+    pub fn_lock: Option<u32>,
+}
 pub struct Wmi<'a> {
     service: Com<Services>,
     stop: &'a Event,
@@ -605,13 +669,6 @@ pub struct Wmi<'a> {
     // Field order releases the service before CoUninitialize.
     _apt: Apartment,
 }
-fn channel(data: u64, mask: u32) -> Option<u32> {
-    (data & 255 == 0).then_some((data >> 16) as u32 & mask)
-}
-fn verified(model: Option<&str>, bios: Option<&str>) -> bool {
-    model.is_some_and(|s| !s.trim().is_empty()) && bios == Some(BIOS)
-}
-
 impl<'a> Wmi<'a> {
     pub fn start(stop: &'a Event) -> Option<Self> {
         if stop.signaled() {
@@ -684,32 +741,71 @@ impl<'a> Wmi<'a> {
         )?;
         let charging = row.get("Charging")?.flag()?;
         let discharging = row.get("Discharging")?.flag()?;
-        let (key, sign) = if charging {
-            ("ChargeRate", 1.)
-        } else if discharging {
-            ("DischargeRate", -1.)
-        } else {
-            return Some(0.);
-        };
-        let n = row.get(key)?.number()?;
-        (n < u32::MAX as u64).then_some(sign * n as f64 / 1000.)
+        rate(charging, discharging, |key| row.get(key)?.number())
     }
 
+    pub fn verified(&self) -> bool {
+        !self.stop.signaled()
+            && !self.broken.get()
+            && verified(self.model.as_deref(), self.bios.as_deref())
+    }
+    pub fn mode(&self) -> Option<&'static str> {
+        if !self.verified() {
+            return None;
+        }
+        self.service
+            .invoke(&self.query(), Operation::Oem(OemRead::Mode))?
+            .mode()
+    }
+    pub fn set_once(&self, mode: Mode, valid: &dyn Fn() -> bool) {
+        if self.verified() && valid() {
+            let _ = self
+                .service
+                .invoke(&self.query(), Operation::ChangeMode(mode, valid));
+        }
+    }
+    pub fn slow(&self) -> Slow {
+        if !self.verified() {
+            return Slow::default();
+        }
+        let command = |selector| {
+            self.service
+                .invoke(&self.query(), Operation::Oem(selector))?
+                .response()
+        };
+        let limit = self
+            .service
+            .invoke(&self.query(), Operation::ChargeLimit)
+            .and_then(|v| channel(v.number()?, 0xffff));
+        let charging_mode = self
+            .service
+            .invoke(&self.query(), Operation::ChargeMode)
+            .and_then(|v| channel(v.number()?, 255));
+        let touch = touch(command(OemRead::Touchpad));
+        let fn_lock = command(OemRead::FnLock).map(u32::from);
+        if !self.verified() {
+            return Slow::default();
+        }
+        Slow {
+            minimum: limit.map(|n| n & 255),
+            maximum: limit.map(|n| n >> 8),
+            charging_mode,
+            touch,
+            fn_lock,
+        }
+    }
     pub fn dove4(&self) -> Raw {
         if !verified(self.model.as_deref(), self.bios.as_deref()) || self.broken.get() {
             return Raw::default();
         }
         let read =
-            |getter, mask| channel(self.service.read(&self.query(), getter)?.number()?, mask);
+            |getter, mask| channel(self.service.invoke(&self.query(), getter)?.number()?, mask);
         let raw = Raw {
-            fan1: read(Getter::Fan1, 0xffff),
-            fan2: read(Getter::Fan2, 0xffff),
-            ec: read(Getter::Temperature, 255),
-            vbus: read(Getter::Vbus, 255),
-            mode: self
-                .service
-                .read(&self.query(), Getter::Mode)
-                .and_then(|v| v.mode()),
+            fan1: read(Operation::Fan1, 0xffff),
+            fan2: read(Operation::Fan2, 0xffff),
+            ec: read(Operation::Temperature, 255),
+            vbus: read(Operation::Vbus, 255),
+            mode: self.mode(),
         };
         if self.broken.get() {
             Raw::default()
@@ -894,7 +990,7 @@ mod tests {
     #[test]
     fn automation_types() {
         assert_eq!(Variant::input(0x62).unwrap().number(), Some(98));
-        let v = Variant::mode_packet().unwrap();
+        let v = Variant::read_packet(OemRead::Mode).unwrap();
         assert_eq!(v.mode(), None);
         let mut bytes = [0u8, 2];
         for (i, b) in bytes.iter_mut().enumerate() {

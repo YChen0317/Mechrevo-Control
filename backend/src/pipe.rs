@@ -173,16 +173,18 @@ impl Drop for ImpersonationGuard {
 }
 
 pub struct Pipe {
-    file: OwnedHandle,
+    file: Arc<OwnedHandle>,
     done: Event,
 }
 impl Pipe {
     pub fn create(name: &str, first: bool) -> io::Result<Self> {
         // Deny network. SYSTEM and owner can create additional instances.
         // IU, LOCAL and BA get ReadWrite|Synchronize, excluding FILE_CREATE_PIPE_INSTANCE.
-        let acl = wide(
-            "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x12019f;;;OW)(A;;0x12019b;;;IU)(A;;0x12019b;;;S-1-2-0)(A;;0x12019b;;;BA)",
-        );
+        let acl = wide(if name.eq_ignore_ascii_case(crate::protocol::PRODUCTION) {
+            "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x0012019b;;;IU)"
+        } else {
+            "D:P(D;;GA;;;NU)(A;;GA;;;SY)(A;;0x12019f;;;OW)(A;;0x12019b;;;IU)(A;;0x12019b;;;S-1-2-0)(A;;0x12019b;;;BA)"
+        });
         let mut sa = Security {
             len: size_of::<Security>() as u32,
             descriptor: null_mut(),
@@ -215,7 +217,7 @@ impl Pipe {
             file?
         };
         Ok(Self {
-            file,
+            file: Arc::new(file),
             done: Event::new()?,
         })
     }
@@ -294,30 +296,23 @@ impl Pipe {
         }
         Ok(n)
     }
-    pub fn subscription_open(&self) -> bool {
-        // Status is one-way after the ack. Queued input can otherwise hide
-        // EOF even after the client has closed its handle.
-        let mut available = 0;
-        unsafe {
-            PeekNamedPipe(
-                self.file.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                &mut available,
-                null_mut(),
-            ) != 0
-                && available == 0
-        }
+    pub fn link(&self) -> Link {
+        Link(self.file.clone())
     }
-    // The subscribed client sends no more requests. Notice its disconnect
-    // without keeping a worker alive until the next heartbeat.
-    pub fn heartbeat_due(&mut self, stop: &Event, ms: u32) -> bool {
-        let mut byte = 0;
-        let result = self.io(stop, ms, |h, p| unsafe {
-            ReadFile(h, &mut byte, 1, null_mut(), p)
-        });
-        matches!(result, Err(e) if e.kind() == io::ErrorKind::TimedOut)
+    pub fn subscription_open(&self) -> bool {
+        self.link().open()
+    }
+    pub fn client() -> io::Result<Self> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .access_mode(0x0012019b)
+            .security_qos_flags(0x00100000 | 0x00010000)
+            .custom_flags(0x40000000)
+            .open(format!(r"\\.\pipe\{}", crate::protocol::PRODUCTION))?;
+        Ok(Self {
+            file: Arc::new(file.into()),
+            done: Event::new()?,
+        })
     }
     pub fn line(&mut self, stop: &Event, s: String) -> io::Result<()> {
         self.line_with_timeout(stop, s, 6000)
@@ -356,6 +351,26 @@ impl Pipe {
                 &mut member,
             ) != 0
                 && member != 0)
+        }
+    }
+}
+
+// Keep the client alive while the hardware thread checks cancellation.
+// Additional queued input is disallowed during a write or subscription.
+pub struct Link(Arc<OwnedHandle>);
+impl Link {
+    pub fn open(&self) -> bool {
+        let mut available = 0;
+        unsafe {
+            PeekNamedPipe(
+                self.0.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            ) != 0
+                && available == 0
         }
     }
 }

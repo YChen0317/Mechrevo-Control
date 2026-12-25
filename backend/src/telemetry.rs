@@ -1,9 +1,12 @@
+use crate::sensors::{PACKAGE, average, convert, fields, health};
 use crate::{
+    engine::Firmware,
     json::Json,
     pipe::Event,
+    policy::Mode,
     protocol::VERSION,
     win::{self, Library, Ptr, layout, wide},
-    wmi::Wmi,
+    wmi::{Slow, Wmi},
 };
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
@@ -48,12 +51,7 @@ impl PowerStatus {
         s
     }
     fn fields(&self) -> (Option<bool>, Option<u32>, Option<bool>) {
-        let battery = self.flags != 255 && self.flags & 128 == 0;
-        (
-            (self.ac <= 1).then_some(self.ac == 1),
-            (battery && self.percent <= 100).then_some(self.percent as u32),
-            battery.then_some(self.flags & 8 != 0),
-        )
+        fields(self.ac, self.flags, self.percent)
     }
 }
 
@@ -101,28 +99,12 @@ fn frequency(lib: Option<&Library>) -> Option<u32> {
         return None;
     }
     let rows = &rows[..rows.iter().take_while(|r| r.number != u32::MAX).count()];
-    if rows.is_empty() {
-        return None;
-    }
-    Some(
-        (rows.iter().map(|r| r.current as f64).sum::<f64>() / rows.len() as f64).round_ties_even()
-            as u32,
-    )
-}
-
-fn tenth(v: f64) -> f64 {
-    (v * 10.).round_ties_even() / 10.
-}
-fn health(design: Option<u32>, full: Option<u32>) -> Option<f64> {
-    Some(tenth(
-        full? as f64 * 100.0 / design.filter(|&x| x != 0)? as f64,
-    ))
+    average(rows.iter().map(|r| r.current))
 }
 
 // One query, at most one live counter per channel. Some missing instances only
 // fail during formatting, after PdhAddEnglishCounterW has succeeded.
 const MIN_COLLECT: Duration = Duration::from_secs(1);
-const PACKAGE: usize = 1;
 const PATHS: [&[&str]; 3] = [
     &[
         r"\Processor Information(_Total)\% Processor Utility",
@@ -272,15 +254,6 @@ impl Counters {
         Some(result)
     }
 }
-fn convert(i: usize, alt: bool, v: f64) -> Option<f64> {
-    match i {
-        0 => Some(tenth(v.clamp(0., 100.))),
-        PACKAGE if !alt && v >= 0. => Some(v / 1000.),
-        2 => Some(tenth(v / if alt { 10. } else { 1. } - 273.15)),
-        _ => None,
-    }
-}
-
 // The timing gate outlives individual queries. Warmup, reconnects, fallback
 // paths and the first subscription wakeup all pass through this one gate.
 #[derive(Default)]
@@ -339,6 +312,7 @@ struct Battery {
     design: Option<u32>,
     full: Option<u32>,
     cycles: Option<u32>,
+    slow: Slow,
 }
 
 pub struct Telemetry<'a> {
@@ -348,6 +322,7 @@ pub struct Telemetry<'a> {
     wmi: Option<Wmi<'a>>,
     reconnect: Backoff,
     battery: Battery,
+    pub touch_sample: Option<Option<bool>>,
 }
 
 impl<'a> Telemetry<'a> {
@@ -361,6 +336,7 @@ impl<'a> Telemetry<'a> {
             wmi: None,
             reconnect: Backoff::default(),
             battery: Battery::default(),
+            touch_sample: None,
         }
     }
 
@@ -384,6 +360,7 @@ impl<'a> Telemetry<'a> {
         self.running()?;
         let freq = frequency(self.power.as_ref());
         self.running()?;
+        self.touch_sample = None;
         let wmi = self.wmi.as_ref();
         if let Some(wmi) = wmi
             && self
@@ -396,6 +373,8 @@ impl<'a> Telemetry<'a> {
             self.battery.full = wmi.battery("BatteryFullChargedCapacity", "FullChargedCapacity");
             self.running()?;
             self.battery.cycles = wmi.battery("BatteryCycleCount", "CycleCount");
+            self.battery.slow = wmi.slow();
+            self.touch_sample = Some(self.battery.slow.touch);
             self.battery.sampled = Some(Instant::now());
         }
         self.running()?;
@@ -420,6 +399,7 @@ impl<'a> Telemetry<'a> {
             design,
             full,
             cycles,
+            slow,
             ..
         } = self.battery;
         Some(Json::object([
@@ -429,7 +409,14 @@ impl<'a> Telemetry<'a> {
             ("timestamp", Json::Str(win::timestamp())),
             ("model", model.into()),
             ("mode", raw.mode.into()),
-            ("modeError", Json::Null),
+            (
+                "modeError",
+                if raw.mode.is_some() {
+                    Json::Null
+                } else {
+                    "Firmware mode unavailable".into()
+                },
+            ),
             ("ac", ac.into()),
             ("batteryPercent", percent.into()),
             ("charging", charging.into()),
@@ -449,16 +436,32 @@ impl<'a> Telemetry<'a> {
             ("policy", Json::Null),
             ("smartOnBattery", Json::Null),
             ("dailySmooth", Json::Null),
-            ("chargeLimitMin", Json::Null),
-            ("chargeLimitMax", Json::Null),
-            ("chargeMode", Json::Null),
-            ("touchpadEnabled", Json::Null),
-            ("fnLockRaw", Json::Null),
+            ("chargeLimitMin", slow.minimum.into()),
+            ("chargeLimitMax", slow.maximum.into()),
+            ("chargeMode", slow.charging_mode.into()),
+            ("touchpadEnabled", slow.touch.into()),
+            ("fnLockRaw", slow.fn_lock.into()),
             ("keyboardBacklight", Json::Null),
         ]))
     }
 }
 
+impl Firmware for Telemetry<'_> {
+    fn verified(&self) -> bool {
+        self.wmi.as_ref().is_some_and(Wmi::verified)
+    }
+    fn mode(&self) -> Option<Mode> {
+        Mode::parse(self.wmi.as_ref()?.mode())
+    }
+    fn set_once(&self, target: Mode, valid: &dyn Fn() -> bool) {
+        if let Some(wmi) = self.wmi.as_ref() {
+            wmi.set_once(target, valid)
+        }
+    }
+    fn pause(&self, delay: Duration) {
+        self.stop.wait_until(Instant::now() + delay);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
