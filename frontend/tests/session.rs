@@ -208,6 +208,7 @@ fn exclusive_lock_detects_parallel_writer() {
     let held = options.open(lock).unwrap();
     #[cfg(unix)]
     held.lock().unwrap();
+    assert!(prefs::load(tmp.path()).is_err());
     assert!(prefs::save(tmp.path(), Change::Osd(false)).is_err());
     drop(held);
     assert!(prefs::save(tmp.path(), Change::Osd(false)).is_ok());
@@ -245,6 +246,31 @@ fn rejects_nonregular_settings_artifacts() {
         fs::create_dir(tmp.path().with_extension(ext)).unwrap();
         assert!(prefs::save(tmp.path(), Change::Frequency(false)).is_err());
     }
+}
+#[test]
+fn hardlinked_data_backup_and_lock_are_never_replaced() {
+    for ext in ["json", "json.lock", "json.bak"] {
+        let tmp = Temp::new();
+        let target = tmp.path().with_extension("other");
+        let alias = tmp.path().with_extension(ext);
+        let original = br#"{"theme":"dark","osdEnabled":true}"#;
+        fs::write(&target, original).unwrap();
+        fs::hard_link(&target, &alias).unwrap();
+        assert!(prefs::save(tmp.path(), Change::Light(true)).is_err());
+        assert_eq!(fs::read(&target).unwrap(), original);
+        assert_eq!(fs::read(&alias).unwrap(), original);
+    }
+}
+#[test]
+fn corrupt_current_file_does_not_consume_the_last_good_backup() {
+    let tmp = Temp::new();
+    let backup = tmp.path().with_extension("json.bak");
+    let original = br#"{"theme":"light","showCpuFrequency":false}"#;
+    fs::write(&backup, original).unwrap();
+    fs::write(tmp.path(), b"{").unwrap();
+    assert!(prefs::save(tmp.path(), Change::Osd(false)).is_err());
+    assert_eq!(fs::read(&backup).unwrap(), original);
+    assert_eq!(fs::read(tmp.path()).unwrap(), b"{");
 }
 #[cfg(unix)]
 #[test]
@@ -290,13 +316,146 @@ fn slider_reordering_and_cancellation() {
     let writes = OrderedDeviceWrites::default();
     let first = writes.reserve();
     let next = writes.reserve();
+    let batch = Batch { epoch: 1, first };
     assert_eq!(
-        writes.run(first, || panic!("old slider replayed")),
-        None::<()>
+        writes.run(
+            first,
+            batch,
+            Command::Volume(10),
+            Session::default(),
+            |_| panic!("old slider replayed")
+        ),
+        None
     );
-    assert_eq!(writes.run(next, || 20), Some(20));
+    assert_eq!(
+        writes.run(
+            next,
+            batch,
+            Command::Volume(20),
+            Session::default(),
+            |_| Ok(())
+        ),
+        Some(Ok(()))
+    );
     writes.reserve();
     assert!(!writes.current(next));
+}
+#[test]
+fn late_readback_feeds_only_the_same_in_flight_gesture() {
+    for (initial, first, last) in [
+        (
+            Command::Brightness(0),
+            Command::Brightness(35),
+            Command::Brightness(100),
+        ),
+        (Command::Volume(80), Command::Volume(0), Command::Volume(19)),
+        (
+            Command::Display(60, None),
+            Command::Display(120, None),
+            Command::Display(60, None),
+        ),
+    ] {
+        let order = Arc::new(OrderedDeviceWrites::default());
+        let mut session = Session {
+            rates: vec![60, 120],
+            ..Default::default()
+        };
+        session.apply_confirmed(initial);
+        let batch = Batch {
+            epoch: 1,
+            first: order.reserve(),
+        };
+        let waiting = Arc::new(Barrier::new(2));
+        let arrived = waiting.clone();
+        let w = order.clone();
+        let s = session.clone();
+        let worker = thread::spawn(move || {
+            w.run(batch.first, batch, first, s, |expected| {
+                assert!(initial.matches(expected));
+                arrived.wait();
+                arrived.wait();
+                Ok(())
+            })
+        });
+        waiting.wait();
+        let seq = order.reserve();
+        waiting.wait();
+        let result = order.run(seq, batch, last, session.clone(), |expected| {
+            assert!(first.matches(expected));
+            Ok(())
+        });
+        assert_eq!(worker.join().unwrap(), Some(Ok(())));
+        assert_eq!(result, Some(Ok(())));
+        assert!(!order.current(batch.first));
+        let next = order.reserve();
+        session.apply_confirmed(first);
+        assert_eq!(
+            order.run(
+                next,
+                Batch {
+                    epoch: 1,
+                    first: next
+                },
+                last,
+                session,
+                |expected| {
+                    assert!(first.matches(expected));
+                    Ok(())
+                }
+            ),
+            Some(Ok(()))
+        );
+    }
+}
+#[test]
+fn uncertain_session_write_stops_the_gesture_without_retrying() {
+    for failure in ["Timeout", "Disconnected", "ReadbackMismatch"] {
+        let order = OrderedDeviceWrites::default();
+        let first = order.reserve();
+        let batch = Batch { epoch: 1, first };
+        let cmd = Command::Volume(19);
+        let s = Session {
+            volume: Some(37),
+            ..Default::default()
+        };
+        let result = order.run(first, batch, cmd, s.clone(), |_| Err(failure.into()));
+        assert_eq!(result, Some(Err(failure.into())));
+        assert!(
+            order
+                .run(order.reserve(), batch, cmd, s.clone(), |_| panic!(
+                    "unconfirmed setter repeated"
+                ))
+                .unwrap()
+                .is_err()
+        );
+        let reconnected = Batch { epoch: 2, first };
+        assert_eq!(
+            order.run(order.reserve(), reconnected, cmd, s, |expected| {
+                assert_eq!(expected.volume, Some(37));
+                Ok(())
+            }),
+            Some(Ok(()))
+        );
+    }
+}
+#[test]
+fn foreign_or_malformed_startup_registration_never_grants_permission() {
+    let wanted = r#""C:\Program Files\MechrevoControl\MechrevoTray.exe""#;
+    assert_eq!(startup_state(None, wanted), Some(false));
+    assert_eq!(
+        startup_state(Some(&wanted.to_lowercase()), wanted),
+        Some(true)
+    );
+    for s in [
+        "",
+        "  ",
+        "Other.exe",
+        "MechrevoTray.exe",
+        &format!("{wanted} --other"),
+        &format!("{wanted}\0extra"),
+    ] {
+        assert_eq!(startup_state(Some(s), wanted), None);
+    }
 }
 #[test]
 fn radio_cancellation_holds_per_kind_guard() {

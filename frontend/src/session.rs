@@ -86,6 +86,14 @@ pub enum Command {
     Set(Switch, bool),
 }
 impl Command {
+    pub fn slot(self) -> usize {
+        match self {
+            Self::Brightness(_) => 0,
+            Self::Volume(_) => 1,
+            Self::Display(..) => 2,
+            Self::Set(kind, _) => 3 + kind as usize,
+        }
+    }
     pub fn matches(self, s: &Session) -> bool {
         match self {
             Self::Set(kind, v) => s.toggled(kind) == Some(v),
@@ -110,10 +118,28 @@ pub fn clean_ssid(bytes: &[u8]) -> String {
 pub fn is_camera(name: &str) -> bool {
     !name.trim().is_empty() && !name.to_ascii_lowercase().contains("virtual")
 }
+/// A foreign command under the same registry value must never be overwritten
+/// or reported as a successful removal.
+pub fn startup_state(current: Option<&str>, wanted: &str) -> Option<bool> {
+    match current {
+        None => Some(false),
+        Some(s) if !s.is_empty() && s.eq_ignore_ascii_case(wanted) => Some(true),
+        Some(_) => None,
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Batch {
+    pub epoch: u64,
+    pub first: u64,
+}
+struct Completion {
+    batch: Batch,
+    confirmed: Option<Command>,
+}
 #[derive(Default)]
 pub struct OrderedDeviceWrites {
     sequence: AtomicU64,
-    gate: Mutex<()>,
+    gate: Mutex<Option<Completion>>,
 }
 impl OrderedDeviceWrites {
     pub fn reserve(&self) -> u64 {
@@ -122,9 +148,35 @@ impl OrderedDeviceWrites {
     pub fn current(&self, seq: u64) -> bool {
         self.sequence.load(Ordering::Acquire) == seq
     }
-    pub fn run<T>(&self, seq: u64, action: impl FnOnce() -> T) -> Option<T> {
-        let _guard = self.gate.lock().ok()?;
-        self.current(seq).then(action)
+    /// A second drag may arrive after the previous setter ran, but before its
+    /// readback reached the UI. Chain only an actual readback in this gesture.
+    /// Never reuse a cached result after a refresh, failure or reconnect.
+    pub fn run(
+        &self,
+        seq: u64,
+        batch: Batch,
+        cmd: Command,
+        mut expected: Session,
+        action: impl FnOnce(&Session) -> crate::protocol::Result<()>,
+    ) -> Option<crate::protocol::Result<()>> {
+        let Ok(mut last) = self.gate.lock() else {
+            return Some(Err("会话写入异常，已停止操作".into()));
+        };
+        if !self.current(seq) {
+            return None;
+        }
+        if let Some(prev) = last.as_ref().filter(|prev| prev.batch == batch) {
+            let Some(c) = prev.confirmed.filter(|c| c.slot() == cmd.slot()) else {
+                return Some(Err("上次操作未确认，请刷新后重新选择".into()));
+            };
+            expected.apply_confirmed(c);
+        }
+        let result = action(&expected);
+        *last = Some(Completion {
+            batch,
+            confirmed: result.is_ok().then_some(cmd),
+        });
+        Some(result)
     }
 }
 /// Non-queuing permits keep abandoned/late radio operations from being replayed.

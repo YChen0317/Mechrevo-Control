@@ -110,11 +110,44 @@ fn open(path: &Path, lock: bool) -> io::Result<File> {
         .share_mode(if lock { 0 } else { 1 | 4 });
     let file = options.open(path)?;
     check(&file.metadata()?, false)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::{
+            Foundation::HANDLE,
+            Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle},
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }
+            .map_err(io::Error::other)?;
+        if info.nNumberOfLinks != 1 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+    }
     #[cfg(unix)]
-    if lock {
-        file.try_lock().map_err(io::Error::from)?
+    {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata()?.nlink() != 1 {
+            return Err(ErrorKind::InvalidData.into());
+        }
+        if lock {
+            file.try_lock().map_err(io::Error::from)?
+        } else {
+            file.try_lock_shared().map_err(io::Error::from)?
+        }
     }
     Ok(file)
+}
+fn pin(parent: &Path) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // OPEN_REPARSE_POINT | BACKUP_SEMANTICS. Withhold FILE_SHARE_DELETE so
+    // the directory cannot be renamed between checking and replacing a file.
+    #[cfg(windows)]
+    options.custom_flags(0x0220_0000).share_mode(1 | 2);
+    let directory = options.open(parent)?;
+    check(&directory.metadata()?, true)?;
+    Ok(directory)
 }
 fn read(path: &Path) -> io::Result<Value> {
     if !exists(path, false)? {
@@ -144,6 +177,7 @@ pub fn load(path: &Path) -> io::Result<Preferences> {
     if !exists(parent, true)? {
         return Ok(Preferences::default());
     }
+    let _directory = pin(parent)?;
     let lock = parent.join("settings.json.lock");
     let _guard = if exists(&lock, false)? {
         Some(open(&lock, false)?)
@@ -189,6 +223,7 @@ pub fn save(path: &Path, change: Change) -> io::Result<Preferences> {
         fs::create_dir_all(parent)?;
     }
     check(&parent.symlink_metadata()?, true)?;
+    let _directory = pin(parent)?;
     let lock = parent.join("settings.json.lock");
     exists(&lock, false)?;
     let _guard = open(&lock, true)?;

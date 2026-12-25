@@ -155,14 +155,6 @@ pub fn osd(key: &Hotkey) -> Osd {
         tone: if state.is_none() { 0 } else { tone },
     }
 }
-pub fn slot(cmd: Command) -> usize {
-    match cmd {
-        Command::Brightness(_) => 0,
-        Command::Volume(_) => 1,
-        Command::Display(..) => 2,
-        Command::Set(kind, _) => 3 + kind as usize,
-    }
-}
 impl View {
     pub fn new(opt: Options) -> Self {
         let mut device = Device::default();
@@ -247,7 +239,7 @@ impl View {
                 Command::Set(kind, !s.toggled(kind)?)
             }
         };
-        (!self.busy[slot(c)]
+        (!self.busy[c.slot()]
             || matches!(
                 c,
                 Command::Brightness(_) | Command::Volume(_) | Command::Display(..)

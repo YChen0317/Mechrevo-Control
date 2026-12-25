@@ -33,7 +33,7 @@ enum Msg {
     Pair(u64, Result<(Box<Snapshot>, Caps)>),
     Confirmation(u64, Result<Box<Snapshot>>),
     Session(u64, bool, Result<Box<Session>>),
-    Done(Command, u64, Result<()>),
+    Done(Command, u64, u64, Result<()>),
     Notice(Notice),
 }
 #[derive(Clone)]
@@ -62,6 +62,7 @@ pub struct Live {
     session_again: Option<bool>,
     session_id: u64,
     requests: [Arc<OrderedDeviceWrites>; 9],
+    first: [u64; 9],
     radios: [Permit; 2],
     auto_ac: Option<bool>,
     ticks: u32,
@@ -86,6 +87,7 @@ impl Live {
             session_again: None,
             session_id: 0,
             requests: Default::default(),
+            first: Default::default(),
             radios: Default::default(),
             auto_ac: None,
             ticks: 0,
@@ -207,13 +209,14 @@ impl Live {
         if v.opt.isolated() || !v.enable() || !v.prefs.auto_hz || v.opt.hosted(v.session.tray) {
             return;
         }
-        if self.auto_ac == v.session.ac {
+        if v.session.ac.is_none() || self.auto_ac == v.session.ac {
             return;
         }
+        let (Some(target), Some(current)) = (v.session.auto_rate(), v.session.hz) else {
+            return;
+        };
         self.auto_ac = v.session.ac;
-        if let Some(target) = v.session.auto_rate()
-            && v.session.hz != Some(target)
-        {
+        if current != target {
             self.command(v, Command::Display(target, v.session.ac));
         }
     }
@@ -278,9 +281,12 @@ impl Live {
                 }
             }
         }
-        let slot = view::slot(cmd);
+        let slot = cmd.slot();
         let order = self.requests[slot].clone();
         let seq = order.reserve();
+        if !v.busy[slot] {
+            self.first[slot] = seq;
+        }
         self.session_id += 1;
         let expected = v.session.clone();
         let (opt, stop, mail, epoch) = (
@@ -290,6 +296,10 @@ impl Live {
             self.epoch.clone(),
         );
         let ticket = epoch.load(Ordering::Acquire);
+        let batch = Batch {
+            epoch: ticket,
+            first: self.first[slot],
+        };
         let slider = matches!(cmd, Command::Volume(_) | Command::Brightness(_));
         match cmd {
             Command::Brightness(n) => v.brightness = Some(n),
@@ -306,10 +316,10 @@ impl Live {
                 let valid = || {
                     !stop.wait(0) && order.current(seq) && ticket == epoch.load(Ordering::Acquire)
                 };
-                if let Some(result) = order.run(seq, || {
-                    native::write_session(&opt, cmd, &expected, consent, &stop, &valid)
+                if let Some(result) = order.run(seq, batch, cmd, expected, |before| {
+                    native::write_session(&opt, cmd, before, consent, &stop, &valid)
                 }) {
-                    mail.send(Msg::Done(cmd, seq, result));
+                    mail.send(Msg::Done(cmd, seq, ticket, result));
                 }
             });
         };
@@ -378,7 +388,10 @@ impl Live {
                 let identity = (s.instance_id.clone(), s.device_generation, s.revision);
                 let watts = s.package_w;
                 let update = v.device.observe(*s);
-                if update == Update::Refresh {
+                // Same-device status can coalesce several revisions while a
+                // write is in flight. A gap refreshes capabilities but does
+                // not invalidate a successful same-handle readback.
+                if update == Update::Refresh && (changed || !v.device.online()) {
                     self.epoch.fetch_add(1, Ordering::AcqRel);
                 }
                 if update != Update::Ignore
@@ -523,8 +536,8 @@ impl Live {
                 self.refresh(&v.opt);
             }
             Msg::Session(seq, details, result) => self.update_session(v, seq, details, result),
-            Msg::Done(cmd, seq, result) => {
-                let slot = view::slot(cmd);
+            Msg::Done(cmd, seq, ticket, result) => {
+                let slot = cmd.slot();
                 if !self.requests[slot].current(seq) {
                     return None;
                 }
@@ -536,11 +549,12 @@ impl Live {
                     _ => (),
                 }
                 v.message = match result {
-                    Ok(()) => {
+                    Ok(()) if ticket == self.epoch.load(Ordering::Acquire) && v.enable() => {
                         // Only a successful native readback reaches this branch.
                         v.session.apply_confirmed(cmd);
                         "已读回确认".into()
                     }
+                    Ok(()) => "连接已改变，请核对会话实态".into(),
                     Err(e) => e,
                 };
                 self.session(&v.opt, false);

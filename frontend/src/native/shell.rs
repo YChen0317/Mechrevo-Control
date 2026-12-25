@@ -1,5 +1,5 @@
 use super::kernel::err;
-use crate::{clock, protocol::Result};
+use crate::{clock, protocol::Result, session::startup_state};
 use std::{fs::File, io::Write, path::PathBuf};
 use windows::{
     Win32::{
@@ -48,18 +48,12 @@ fn run_value() -> Result<Option<String>> {
 }
 pub fn startup() -> Option<bool> {
     let expected = command().ok()?;
-    Some(
-        run_value()
-            .ok()?
-            .is_some_and(|s| s.eq_ignore_ascii_case(&expected)),
-    )
+    startup_state(run_value().ok()?.as_deref(), &expected)
 }
 pub fn set_startup(on: bool, expected: Option<bool>, valid: &dyn Fn() -> bool) -> Result<()> {
     let original = run_value()?;
     let wanted = command()?;
-    let active = original
-        .as_ref()
-        .is_some_and(|s| s.eq_ignore_ascii_case(&wanted));
+    let active = startup_state(original.as_deref(), &wanted).ok_or("同名自启项已被其他程序使用")?;
     if Some(active) != expected || !valid() {
         return Err("自启项已改变，请刷新".into());
     }
