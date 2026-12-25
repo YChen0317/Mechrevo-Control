@@ -22,6 +22,21 @@
 - [ ] 对照曜石与晨雾主题、不同 DPI、最小窗口、OSD、重复开关、断线重连和诊断报告。确认托管关窗后只剩服务和托盘。
 - [ ] 分开记录开窗与关窗静置状态，测专用工作集、句柄、线程及冷启动。保留原始样本、采样时间和测试条件。目标值列在[首页](../README.md#原生架构)。
 
+### 采集 v2.0.0 资源样本
+
+在源码根目录用普通权限 64 位 Windows PowerShell 5.1 运行 [Measure-Native.ps1](../analysis/Measure-Native.ps1)。先登录并确认托盘已就绪，主窗尚未启动。每次运行采集 5 组样本，间隔 2 秒。选择新的 CSV 文件名可以保留前一轮原始记录。
+
+```powershell
+.\analysis\Measure-Native.ps1 -Phase Idle | Export-Csv .\idle.csv -NoTypeInformation -NoClobber
+.\analysis\Measure-Native.ps1 -OpenWindow | Export-Csv .\open.csv -NoTypeInformation -NoClobber
+# 手动关闭主窗口，静置至少 30 秒后再执行下一行
+.\analysis\Measure-Native.ps1 -Phase Closed | Export-Csv .\closed.csv -NoTypeInformation -NoClobber
+```
+
+脚本通过服务进程 ID 与当前登录会话匹配三个组件，并读取 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`。记录原始字节、MiB、句柄、线程和 UTC 时间。`Absent` 表示未发现进程，`NoCounter` 表示有进程但没有有效计数器。缺失的数值留空。关闭后应检查每组窗口行均为 `Absent`，并核对服务和托盘的进程 ID 未变。
+
+只有 `-OpenWindow` 会启动程序。它要求安装版本、托盘路径与生产 HostReady 信号匹配，且没有原有主窗。`LaunchToOpenedMs` 测量从启动新进程到该次 `Opened` 可见窗口确认所用的时间，包含 Win32 启动开销。脚本不会清理系统缓存、终止进程或自动重试。冷启动应在重新登录或重启后单独记录首次结果，后续重复结果另列。CI 中的隔离演示进程仅用于验证采样与退出检查。
+
 ---
 
 ## 历史协作记录（截至 2026-12-13）

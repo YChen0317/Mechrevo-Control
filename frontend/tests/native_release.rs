@@ -150,7 +150,40 @@ fn stamped_software_window_activates_and_exits_without_a_resident_copy() {
     // from a visible, restored real HWND in the first Slint event loop.
     start().exited_successfully();
     window.alive();
+    measure_demo(window.0.id(), true);
     assert!(signal(&opt.frontend("Exit")));
     window.exited_successfully();
+    measure_demo(window.0.id(), false);
     assert!(Event::open(&opt.frontend("V11"), false).is_none());
+}
+
+// Validate the owner's read-only sampler against a known, isolated PID. A
+// hosted Server demo observation is not a Dove4 memory or launch assertion.
+fn measure_demo(pid: u32, running: bool) {
+    let script = r#"
+        $ErrorActionPreference = 'Stop'
+        $rows = @(& .\analysis\Measure-Native.ps1 -Samples 1)
+        $demo = @($rows | Where-Object { $_.Component -eq 'Window' -and $_.ProcessId -eq [int]$env:DEMO_TEST_PID })
+        if ($env:DEMO_TEST_RUNNING -eq 'true') {
+            if ($demo.Count -ne 1 -or $demo[0].Status -ne 'Running' -or
+                $demo[0].PrivateWorkingSetBytes -le 0 -or $demo[0].Threads -le 0 -or
+                $demo[0].Handles -le 0 -or $null -ne $demo[0].LaunchToOpenedMs) { throw 'Missing demo counters' }
+            Write-Host ('CI isolated demo only (not Dove4): ' + ($demo[0] | ConvertTo-Json -Compress))
+        } elseif ($demo.Count -ne 0) { throw 'The demo PID was still present after exit.' }
+    "#;
+    let exit = Command::new("powershell.exe")
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap())
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            script,
+        ])
+        .env("DEMO_TEST_PID", pid.to_string())
+        .env("DEMO_TEST_RUNNING", running.to_string())
+        .status()
+        .unwrap();
+    assert!(exit.success(), "PowerShell process sampler failed: {exit}");
 }

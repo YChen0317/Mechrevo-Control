@@ -24,6 +24,8 @@
 | [MechrevoTray.exe](tray/README.md) | stable-x86_64-pc-windows-gnu，零外部 crate | 1.0–1.7 MB，句柄 <220 |
 | [MechrevoControl.exe](frontend/README.md) | stable-x86_64-pc-windows-msvc，Slint 1.19、serde、serde_json、windows | 8–18 MB，冷启动 <150 ms，托管关窗后进程退出 |
 
+在目标机上可按[采样步骤](docs/collaboration-and-roadmap.md#采集-v200-资源样本)运行 `analysis/Measure-Native.ps1`，分别记录静置、首次开窗和关窗后的数据。脚本默认只读取进程计数器。
+
 主窗采用 winit 与 Slint CPU 软件渲染，默认曜石暗色，可切换晨雾浅色。控制台显示最近 60 个采样、供电状态和会话控件。传感页提供电池、只读寄存器和 OSD 设置。诊断页显示能力原因、偏好和报告导出。**Made with [Slint](https://slint.dev/)**。
 
 ## 控制边界
