@@ -30,14 +30,18 @@ pub fn write(
         return Err("当前能力不允许此操作".into());
     }
     let ack = pipe.call(Call::Write(control))?;
+    if !valid() {
+        return Err("连接已改变，写入结果未知".into());
+    }
     if !control.confirmed(&ack) {
         return Err("ReadbackMismatch · 写入回复与请求不符".into());
     }
     let after = Snapshot::parse(pipe.call(Call::Snapshot)?)?;
-    if !after.same_device(&before)
+    if !valid()
+        || !after.same_device(&before)
         || after.revision < before.revision
         || (after.revision == before.revision && !after.same_controls(&before))
-        || !control.read_back(&after)
+        || !control.read_back(&before, &after, &ack)
     {
         return Err("ReadbackMismatch · 未确认目标状态，请核对实态".into());
     }
@@ -134,8 +138,36 @@ impl Device {
     }
     pub fn disconnected(&mut self, reason: String) {
         self.hotkeys = false;
+        if !self.failed {
+            self.feedback.clear();
+        }
         self.stale = Some(reason);
         self.caps.clear()
+    }
+    /// A disconnect, resume or independent control change can race UI delivery.
+    pub fn complete_write(&mut self, result: Result<Box<Snapshot>>, current: bool) {
+        self.pending = false;
+        let checked = result.and_then(|s| {
+            if !current
+                || !self.online()
+                || self.snapshot.as_ref().is_none_or(|latest| {
+                    !s.same_device(latest)
+                        || (s.revision <= latest.revision && !s.same_controls(latest))
+                })
+            {
+                return Err("连接或设备状态已改变，请核对实态".into());
+            }
+            self.observe(*s);
+            Ok(())
+        });
+        self.failed = checked.is_err();
+        self.feedback = match checked {
+            Ok(()) => "已完成 · 控制状态已读回确认".into(),
+            Err(reason) => {
+                self.caps.clear();
+                format!("未确认 · {reason} · 未重试")
+            }
+        };
     }
     pub fn confirm(&mut self, s: Snapshot, caps: Caps) -> bool {
         let fresh = self.tracker.status(&s, true) != Update::Ignore;
@@ -149,10 +181,18 @@ impl Device {
                 self.hotkeys = false;
             }
             self.snapshot = Some(s);
-        } else if self.snapshot.as_ref().is_none_or(|old| {
-            !old.same_device(&s) || (old.revision == s.revision && !old.same_controls(&s))
-        }) {
-            return false;
+        } else {
+            let Some(old) = self.snapshot.as_ref() else {
+                return false;
+            };
+            if !old.same_device(&s) || old.revision != s.revision {
+                // A late RPC must not unlock a newer, unconfirmed snapshot.
+                return false;
+            }
+            if !old.same_controls(&s) {
+                self.disconnected("同一修订的控制状态冲突，等待重新确认".into());
+                return false;
+            }
         }
         self.caps = caps;
         self.stale = None;
@@ -161,6 +201,12 @@ impl Device {
     pub fn observe(&mut self, s: Snapshot) -> Update {
         let result = self.tracker.status(&s, false);
         if result == Update::Ignore {
+            if self.snapshot.as_ref().is_some_and(|old| {
+                old.same_device(&s) && old.revision == s.revision && !old.same_controls(&s)
+            }) {
+                self.disconnected("同一修订的控制状态冲突，等待重新确认".into());
+                return Update::Refresh;
+            }
             return result;
         }
         if self
@@ -178,6 +224,14 @@ impl Device {
         {
             self.last_key = None;
             self.hotkeys = false;
+        }
+        if !self.failed
+            && self
+                .snapshot
+                .as_ref()
+                .is_some_and(|old| !old.same_controls(&s))
+        {
+            self.feedback.clear();
         }
         self.snapshot = Some(s);
         if result == Update::Refresh || self.stale.is_some() {

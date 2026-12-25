@@ -27,6 +27,9 @@ component Nav inherits Hit {
     tap => { Ui.page = root.index; }
 }
 component Rail inherits Rectangle {
+    // Limit idle software compositing to ten small updates per second.
+    private property <int> pulse: 0;
+    Timer { interval: 100ms; running: true; triggered => { root.pulse = root.pulse < 19 ? root.pulse + 1 : 0; } }
     background: P.rail;
     Rectangle { x: parent.width - 1px; width: 1px; background: P.line; }
     Well {
@@ -43,7 +46,7 @@ component Rail inherits Rectangle {
         Dot {
             x: 12px;
             background: Ui.status.stale ? P.amber : Ui.status.online ? P.emerald : P.rose;
-            opacity: 0.72 + 0.28 * Math.cos(animation-tick() / 2000ms * 360deg);
+            opacity: 0.72 + 0.28 * Math.cos(root.pulse * 18deg);
         }
         Label { x: 28px; width: parent.width - 62px; text: Ui.status.connection; font-size: 11px; font-weight: 600; }
         Refresh { x: parent.width - 34px; tap => { Ui.action(Action.refresh,0); } }

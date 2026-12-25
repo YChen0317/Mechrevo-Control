@@ -196,16 +196,20 @@ impl Control {
             Self::Daily(on) => result["dailySmooth"] == on,
         }
     }
-    pub fn read_back(self, s: &Snapshot) -> bool {
+    pub fn read_back(self, before: &Snapshot, s: &Snapshot, ack: &Value) -> bool {
         match self {
             Self::Mode(m) => {
-                s.mode == Some(m) && s.policy != Some(Policy::Smart) && s.daily_smooth != Some(true)
+                // A 0.3.1 server never reports these controls. Never silently
+                // downgrade a modern response to the legacy contract.
+                s.mode == Some(m)
+                    && s.policy == before.policy.map(|_| Policy::Manual)
+                    && s.daily_smooth == before.daily_smooth.map(|_| false)
             }
             Self::Policy(p, b) => {
                 s.policy == Some(p)
                     && s.smart_on_battery == Some(b)
                     && s.daily_smooth == Some(false)
-                    && s.mode.is_some()
+                    && s.mode.is_some_and(|mode| ack["mode"] == mode.token())
             }
             Self::Daily(on) => {
                 s.daily_smooth == Some(on) && (!on || s.policy == Some(Policy::Manual))
@@ -373,7 +377,11 @@ impl Frame {
             .ok_or_else(invalid)?
             .to_owned();
         let rev = value["revision"].as_u64().ok_or_else(invalid)?;
-        if value["v"] != 1 || value.get("requestId").is_some() {
+        if value["v"] != 1
+            || ["requestId", "result", "error"]
+                .iter()
+                .any(|k| value.get(*k).is_some())
+        {
             return Err(invalid());
         }
         let data = value["data"].take();

@@ -31,7 +31,7 @@ use std::{
 enum Msg {
     Stream(Stream),
     Pair(u64, Result<(Box<Snapshot>, Caps)>),
-    Confirmation(Result<Box<Snapshot>>),
+    Confirmation(u64, Result<Box<Snapshot>>),
     Session(u64, bool, Result<Box<Session>>),
     Done(Command, u64, Result<()>),
     Notice(Notice),
@@ -66,7 +66,7 @@ pub struct Live {
     auto_ac: Option<bool>,
     ticks: u32,
     last_pair: Instant,
-    hot_connected: bool,
+    hot_instance: Option<String>,
 }
 impl Live {
     pub fn new(app: &Dashboard, instance: Arc<Instance>) -> Result<Self> {
@@ -90,7 +90,7 @@ impl Live {
             auto_ac: None,
             ticks: 0,
             last_pair: Instant::now(),
-            hot_connected: false,
+            hot_instance: None,
         })
     }
     pub fn stop(&self) {
@@ -175,6 +175,7 @@ impl Live {
         let ticket = epoch.load(Ordering::Acquire);
         thread::spawn(move || {
             mail.send(Msg::Confirmation(
+                ticket,
                 pipe::write(&opt, &stop, c, &s, &epoch, ticket).map(Box::new),
             ));
         });
@@ -376,19 +377,22 @@ impl Live {
                         .snapshot
                         .as_ref()
                         .is_none_or(|old| old.timestamp != s.timestamp);
-                let revision = s.revision;
+                let identity = (s.instance_id.clone(), s.device_generation, s.revision);
                 let watts = s.package_w;
                 let update = v.device.observe(*s);
+                if update == Update::Refresh {
+                    self.epoch.fetch_add(1, Ordering::AcqRel);
+                }
                 if update != Update::Ignore
                     && sample
-                    && v.device
-                        .snapshot
-                        .as_ref()
-                        .is_some_and(|s| s.revision == revision)
+                    && v.device.snapshot.as_ref().is_some_and(|s| {
+                        s.instance_id == identity.0
+                            && s.device_generation == identity.1
+                            && s.revision == identity.2
+                    })
                 {
                     if changed {
                         v.history = Default::default();
-                        self.epoch.fetch_add(1, Ordering::AcqRel);
                     }
                     v.history.push(watts);
                 }
@@ -398,7 +402,11 @@ impl Live {
                 }
                 update
             }
-            Frame::Heartbeat(id, yes) => v.device.heartbeat(&id, yes),
+            Frame::Heartbeat(id, yes) => {
+                let update = v.device.heartbeat(&id, yes);
+                self.hot_instance = yes.then_some(id);
+                update
+            }
             Frame::Hotkey(id, rev, key) => {
                 let previous = v.device.last_key.as_ref().map(|k| k.id.clone());
                 let update = v.device.key(&id, rev, key, SystemTime::now());
@@ -408,6 +416,7 @@ impl Live {
                 if let Some(key) = &v.device.last_key
                     && previous.as_ref() != Some(&key.id)
                 {
+                    self.hot_instance = Some(id);
                     if matches!(key.code, 0xa1 | 0xa2) {
                         self.session(&v.opt, false)
                     }
@@ -435,6 +444,9 @@ impl Live {
                 }
             }
             Msg::Notice(Notice::TrayChanged) => {
+                if v.opt.isolated() {
+                    return None;
+                }
                 v.session.tray = kernel::ready(&v.opt);
                 v.session.win_locked = kernel::win_key(&v.opt);
                 if let Some(path) = prefs::path()
@@ -472,7 +484,9 @@ impl Live {
                                 }
                                 v.history.push(watts);
                             }
-                            v.device.hotkeys = self.hot_connected && v.device.online();
+                            v.device.hotkeys = v.device.online()
+                                && self.hot_instance.as_deref()
+                                    == v.device.snapshot.as_ref().map(|s| s.instance_id.as_str());
                             self.last_pair = Instant::now();
                             self.auto(v);
                         }
@@ -489,37 +503,24 @@ impl Live {
             Msg::Stream(Stream::Data(frame)) => return self.frame(v, frame),
             Msg::Stream(Stream::Ready(hot)) => {
                 if hot {
-                    self.hot_connected = true;
-                    v.device.hotkeys = v.device.online()
+                    self.hot_instance = None;
+                    v.device.hotkeys = false;
                 }
                 self.refresh(&v.opt);
             }
             Msg::Stream(Stream::Disconnected(hot, e)) => {
                 if hot {
-                    self.hot_connected = false;
+                    self.hot_instance = None;
                     v.device.hotkeys = false;
                 } else {
                     self.invalidate(v, e)
                 }
             }
-            Msg::Confirmation(result) => {
-                v.device.pending = false;
-                v.device.failed = result.is_err();
-                match result {
-                    Ok(s) => {
-                        let update = v.device.observe(*s);
-                        v.device.feedback = if update == Update::Ignore && !v.device.online() {
-                            "连接已改变，请刷新"
-                        } else {
-                            "已完成 · 控制状态已读回确认"
-                        }
-                        .into();
-                    }
-                    Err(e) => {
-                        v.device.feedback = format!("未确认 · {e} · 未重试");
-                        v.device.caps.clear();
-                        self.epoch.fetch_add(1, Ordering::AcqRel);
-                    }
+            Msg::Confirmation(ticket, result) => {
+                v.device
+                    .complete_write(result, ticket == self.epoch.load(Ordering::Acquire));
+                if v.device.failed {
+                    self.epoch.fetch_add(1, Ordering::AcqRel);
                 }
                 self.refresh(&v.opt);
             }

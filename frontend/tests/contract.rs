@@ -475,3 +475,169 @@ fn expected_policy_and_daily_fields() {
         assert_eq!(m.log[2], Call::Write(c));
     }
 }
+
+#[test]
+fn stale_refresh_never_unlocks_a_newer_stream_revision() {
+    let mut d = Device::default();
+    d.confirm(sample(), capabilities(caps()).unwrap());
+    d.disconnected("断线".into());
+    let mut newer = sample();
+    newer.revision = 4;
+    newer.mode = Some(Mode::Performance);
+    assert_eq!(d.observe(newer.clone()), Update::Refresh);
+    assert!(!d.confirm(sample(), capabilities(caps()).unwrap()));
+    assert!(!d.online());
+    assert!(d.caps.is_empty());
+    assert_eq!(d.snapshot.as_ref(), Some(&newer));
+    d.confirm(newer.clone(), capabilities(caps()).unwrap());
+    assert!(d.can_write(Control::Daily(true)));
+    let mut inconsistent = newer.clone();
+    inconsistent.daily_smooth = Some(true);
+    assert_eq!(d.observe(inconsistent), Update::Refresh);
+    assert!(!d.online());
+    assert_eq!(d.snapshot, Some(newer));
+}
+
+#[test]
+fn a_late_write_reply_cannot_confirm_a_new_device_or_overwrite_newer_controls() {
+    for cause in 0..5 {
+        let mut d = Device::default();
+        d.confirm(sample(), capabilities(caps()).unwrap());
+        d.pending = true;
+        let mut after = sample();
+        after.mode = Some(Mode::Performance);
+        after.revision = 2;
+        let mut live = sample();
+        match cause {
+            0 => d.disconnected("离线".into()),
+            1 => live.device_generation = Some(1),
+            2 => live.instance_id = NEW.into(),
+            3 => live.revision = 3,
+            _ => (),
+        };
+        if cause != 0 {
+            d.confirm(live.clone(), capabilities(caps()).unwrap());
+        }
+        d.complete_write(Ok(Box::new(after)), cause != 4);
+        assert!(d.failed && !d.pending && d.caps.is_empty());
+        assert_eq!(d.snapshot, Some(live));
+        assert!(d.feedback.contains("未确认"));
+    }
+}
+
+#[test]
+fn a_confirmed_stream_update_can_arrive_before_the_write_reply() {
+    let mut d = Device::default();
+    d.confirm(sample(), capabilities(caps()).unwrap());
+    let mut after = sample();
+    after.mode = Some(Mode::Performance);
+    after.revision = 2;
+    assert_eq!(d.observe(after.clone()), Update::Apply);
+    d.complete_write(Ok(Box::new(after.clone())), true);
+    assert!(!d.failed && !d.pending);
+    assert_eq!(d.snapshot, Some(after));
+}
+
+#[test]
+fn modern_readback_must_not_silently_downgrade_to_legacy() {
+    for field in ["policy", "dailySmooth"] {
+        for omit in [false, true] {
+            let mut m = mock();
+            let data = m.results[3].as_mut().unwrap();
+            if omit {
+                data.as_object_mut().unwrap().remove(field);
+            } else {
+                data[field] = Value::Null;
+            }
+            assert!(device::write(&mut m, &sample(), MODE, || true).is_err());
+            assert_eq!(m.log.len(), 4);
+        }
+    }
+    let mut m = mock();
+    m.results[0] = Ok(json!({"mode":caps()["mode"]}));
+    for i in [1, 3] {
+        let row = m.results[i].as_mut().unwrap().as_object_mut().unwrap();
+        for key in ["policy", "smartOnBattery", "dailySmooth"] {
+            row.remove(key);
+        }
+    }
+    let before = Snapshot::parse(m.results[1].clone().unwrap()).unwrap();
+    assert!(device::write(&mut m, &before, MODE, || true).is_ok());
+}
+
+#[test]
+fn every_mutating_rpc_stops_at_the_first_error_without_replay() {
+    for (control, ack) in [
+        (MODE, json!({"mode":"performance"})),
+        (
+            Control::Policy(Policy::Smart, true),
+            json!({"policy":"smart","smartOnBattery":true,"mode":"balanced"}),
+        ),
+        (Control::Daily(true), json!({"dailySmooth":true})),
+    ] {
+        for stage in 0..4 {
+            for error in [
+                "Busy",
+                "Timeout",
+                "ServiceOffline",
+                "ReadbackMismatch",
+                "AccessDenied",
+                "InvalidRequest",
+            ] {
+                let mut m = mock();
+                m.results[2] = Ok(ack.clone());
+                m.results[stage] = Err(error.into());
+                assert_eq!(
+                    device::write(&mut m, &sample(), control, || true).unwrap_err(),
+                    error
+                );
+                assert_eq!(m.log.len(), stage + 1);
+                assert_eq!(
+                    m.log.iter().filter(|c| **c == Call::Write(control)).count(),
+                    usize::from(stage >= 2)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cancel_after_send_and_after_readback_is_never_success() {
+    for allowed in [2, 3] {
+        let checks = Cell::new(0);
+        let mut m = mock();
+        assert!(
+            device::write(&mut m, &sample(), MODE, || {
+                checks.set(checks.get() + 1);
+                checks.get() <= allowed
+            })
+            .is_err()
+        );
+        assert_eq!(m.log.len(), allowed + 1);
+        assert_eq!(m.log.iter().filter(|c| **c == Call::Write(MODE)).count(), 1);
+    }
+}
+
+#[test]
+fn policy_ack_and_readback_mode_must_agree() {
+    let mut m = mock();
+    let c = Control::Policy(Policy::Smart, true);
+    let mut after = snapshot();
+    after["revision"] = json!(2);
+    after["policy"] = json!("smart");
+    after["smartOnBattery"] = json!(true);
+    m.results[2] = Ok(after.clone());
+    after["mode"] = json!("performance");
+    m.results[3] = Ok(after);
+    assert!(device::write(&mut m, &sample(), c, || true).is_err());
+    assert_eq!(m.log.len(), 4);
+}
+
+#[test]
+fn subscription_events_cannot_also_be_rpc_replies() {
+    for field in ["result", "error", "requestId"] {
+        let mut f = event(0x30, "touchpad", Some("off"));
+        f[field] = Value::Null;
+        assert!(Frame::parse(f).is_err());
+    }
+}

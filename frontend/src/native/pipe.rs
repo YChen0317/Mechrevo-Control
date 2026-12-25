@@ -201,13 +201,11 @@ pub fn listen(opt: Options, stop: Arc<Event>, hot: bool, notify: impl Fn(Stream)
                 if hot == matches!(frame, Frame::Status(_)) {
                     return Err("订阅类型不匹配".into());
                 }
-                let unavailable = matches!(frame, Frame::Heartbeat(_, false));
                 if !notify(Stream::Data(frame)) {
                     return Ok(());
                 }
-                if unavailable {
-                    return Err("热键监听暂时不可用".into());
-                }
+                // A live subscription can report an unavailable WMI source.
+                // Keep it open for the next heartbeat instead of reconnecting.
             }
         };
         match run() {
