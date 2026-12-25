@@ -65,6 +65,11 @@ jobs:
         run: |
           & .\installer\Verify-Packages.ps1 -Root (Get-Location).Path
 
+      - name: Test installed service, 1.1.0 rollback, upgrade and uninstall on a fresh hosted VM
+        timeout-minutes: 7
+        run: |
+          & .\installer\Test-HostedUpgrade.ps1
+
       - name: Upload Windows acceptance packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:

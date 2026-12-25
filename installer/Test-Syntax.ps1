@@ -5,7 +5,8 @@ $research = @('analysis\Read-OemIl.ps1','analysis\Get-Dove4PowerMode.ps1')
 $utf8 = [Text.UTF8Encoding]::new($false,$true)
 $required = @('Build-Release.ps1','tray\Build.ps1','tray\Test.ps1','tray\Cargo.ps1','tray\Measure-Idle.ps1',
     'backend\Build.ps1','backend\Test.ps1','frontend\Build.ps1','frontend\Test.ps1','frontend\Cargo.ps1',
-    'installer\Test-Pe.ps1','installer\Cargo-Gnu.ps1',
+    'installer\Test-Pe.ps1','installer\Cargo-Gnu.ps1','installer\Test-HostedUpgrade.ps1',
+    'installer\New-Draft.ps1','installer\Verify-Packages.ps1','analysis\Measure-Native.ps1',
     'installer\InstallerCore.ps1','installer\Setup.ps1','installer\Uninstall.ps1','installer\Test-Installer.ps1')
 foreach ($cmd in Get-ChildItem -LiteralPath $Root -Recurse -File -Filter '*.cmd') {
     if ([IO.File]::ReadAllText($cmd.FullName) -match '(?<!\r)\n|\r(?!\n)') { throw "Invalid CMD line endings: $cmd" }

@@ -24,7 +24,7 @@
 ## 验证边界
 
 - **Linux 开发环境**　静态检查、Rust 可移植测试、Slint 无窗口软件渲染和 Windows 目标类型检查。具体结果见对应 PR。Linux 未生成 Windows EXE 或发行 ZIP。
-- **GitHub Actions Windows**　[构建及全套回归](@@WINDOWS_RUN@@)，提交 `@@COMMIT@@`。本次 Windows 构建通过 PowerShell 5.1、编码、GNU/MSVC、Clippy、格式、原生 PE、安装器升级回滚与压缩包校验后才会进入草稿步骤。硬件和故障回归含模拟适配器。
+- **GitHub Actions Windows**　[构建及全套回归](@@WINDOWS_RUN@@)，提交 `@@COMMIT@@`。构建通过 PowerShell 5.1、编码、GNU/MSVC、Clippy、格式、原生 PE 和压缩包校验后，在一次性 Windows Server 实际安装 1.1.0，测试失败回滚、升级、SCM 服务重启及卸载。硬件和普通用户交接回归含模拟适配器。
 - **实机验收**　以下项目仍需在零原厂 App 的 Dove4 Rev05 上验证。历史版本数据不代表本版结果。
 
 ## 发布前实机清单
