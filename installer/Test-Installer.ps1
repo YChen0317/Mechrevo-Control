@@ -840,6 +840,7 @@ try {
             $schedulerOps.DesktopCleanup={ Invoke-TestDesktopFailure $code }
             $state.Admin=$true
             try {
+                Expect-Failure { Invoke-TestDesktopFailure 25 3>$null } 'UserCleanupStage 25' 'An elevated desktop token is reported separately from a generic task failure'
                 foreach ($code in 23,24) {
                     $notice=@(& {
                         try { Invoke-UninstallStages $uninstaller $target $schedulerOps }
@@ -1025,6 +1026,18 @@ function Read-Host { 'y' }
             }
             $fixtureAdmin=$true
             $testPowerOps.BackupPresent={ $false }
+            $stderr=[Console]::Error; $printed=[IO.StringWriter]::new()
+            $savedCwd=[Environment]::CurrentDirectory
+            Push-Location
+            try {
+                [Console]::SetError($printed)
+                & "$fixture\Uninstall.ps1" -InstallDir $target -Unattended -UserCleanupStage
+                Check ($LASTEXITCODE -eq 25 -and $printed.ToString().Contains('桌面令牌仍有管理员权限')) 'An elevated desktop stage never touches profile entries or requests a power change'
+            } finally {
+                [Console]::SetError($stderr); $printed.Dispose()
+                Pop-Location
+                [Environment]::CurrentDirectory=$savedCwd
+            }
             $testPowerOps.DesktopCleanup={ Invoke-TestDesktopFailure $desktopCode }
             foreach ($desktopCode in 23,24) {
                 $stderr=[Console]::Error; $printed=[IO.StringWriter]::new()

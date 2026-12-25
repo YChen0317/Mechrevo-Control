@@ -44,6 +44,21 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 . "$candidateDir\InstallerCore.ps1"
 Import-InstallerNative $candidateDir
 
+function Assert-NoProfileEntries {
+    if (Test-Path -LiteralPath $RunKey) {
+        $reg = Get-Item -LiteralPath $RunKey
+        try {
+            if ($reg.GetValueNames() -contains 'MechrevoControl') { throw 'Unexpected per-user startup entry' }
+        } finally { $reg.Dispose() }
+    }
+    foreach ($folder in 'Programs','DesktopDirectory','CommonPrograms','CommonDesktopDirectory') {
+        $location = [Environment]::GetFolderPath($folder)
+        if ($location -and (Test-Path -LiteralPath (Join-Path $location "$ProductName.lnk"))) {
+            throw "Unexpected product shortcut in $folder"
+        }
+    }
+}
+
 function Install-HostedPackage($Package) {
     & "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$Package\Setup.ps1" `
         -Unattended -NoShortcuts -NoDesktopShortcut -NoStartup -NoLaunch
@@ -64,6 +79,7 @@ function Assert-InstalledPackage($Package,$Version) {
     if ((Test-Path -LiteralPath "$storePath\tx.json") -or (Test-Path -LiteralPath "$storePath\daily-smooth-backup.json")) {
         throw 'Unexpected transaction journal or power backup'
     }
+    Assert-NoProfileEntries
     Write-Host "Verified installed $Version, all 16 file digests, running SCM process and ARP."
 }
 function Read-HostedSnapshot {
@@ -133,6 +149,7 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
     }
 }
 
+Assert-NoProfileEntries
 Install-HostedPackage $legacyDir
 Assert-InstalledPackage $legacyDir '1.1.0'
 $recovery = [Mechrevo.Installer.Recovery]::Capture()
@@ -198,10 +215,19 @@ try {
 } finally { $controller.Dispose() }
 
 Test-DesktopHandoff '2.0.0' {
-    & "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended
+    $lua = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA).EnableLUA
+    Write-Host "Hosted server policy EnableLUA=$lua"
+    $notice = @(& "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended)
+    $notice | Out-Host
     if ($LASTEXITCODE) { throw "Hosted Uninstall.ps1 failed ($LASTEXITCODE)" }
+    $output = ($notice -join '') -replace '\s',''
+    if ($output.Contains('[UserCleanupStage]')) {
+        if (!$output.Contains('[UserCleanupStage25]')) { throw 'Unexpected desktop cleanup failure' }
+        Write-Host 'The desktop token was elevated. Verified that installer policy rejected profile changes.'
+    }
 }
 Assert-CleanMachine
+Assert-NoProfileEntries
 if ((Test-Path -LiteralPath "$storePath\tx.json") -or (Test-Path -LiteralPath "$storePath\daily-smooth-backup.json")) {
     throw 'Unexpected uninstall journal or power backup'
 }

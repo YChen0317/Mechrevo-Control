@@ -52,7 +52,12 @@ try {
     Assert-ProtectedLocation (Join-Path $PSScriptRoot 'InstallerNative.dll')
     Import-InstallerNative $PSScriptRoot
     if ($UserCleanupStage) {
-        if ($admin) { throw '需要普通用户令牌。' }
+        # With UAC disabled even TASK_RUNLEVEL_LUA may receive an elevated
+        # interactive token. Never use it to change a profile.
+        if ($admin) {
+            [Console]::Error.WriteLine('桌面令牌仍有管理员权限，未执行用户清理。')
+            exit 25
+        }
         try { & $ops.ExitSession $dir $false $true } catch { [Console]::Error.WriteLine($_); exit 24 }
         try { Confirm-UninstallPower $ops } catch { [Console]::Error.WriteLine($_); exit 23 }
         Uninstall-User $dir $ops -RemoveUserData:$RemoveUserData

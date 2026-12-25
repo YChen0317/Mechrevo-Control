@@ -571,6 +571,7 @@ function Invoke-DesktopTask($Task,$Folder,$Name,$Session) {
         }
         if ($task.LastTaskResult -eq 23) { throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认，请先恢复服务并关闭日用流畅。') }
         if ($task.LastTaskResult -eq 24) { throw [OperationCanceledException]::new('请从托盘退出旧版控制台后重试卸载。') }
+        if ($task.LastTaskResult -eq 25) { throw '[UserCleanupStage 25] 桌面令牌仍有管理员权限，未更改个人配置。' }
         if ($task.LastTaskResult -ne 0) { throw "桌面用户阶段失败（$($task.LastTaskResult)）。" }
     } finally {
         try { $folder.DeleteTask($name, 0) }
@@ -688,7 +689,7 @@ function Invoke-UninstallStages($ScriptPath, $Dir, $Ops, [switch]$RemoveUserData
                 catch [IO.InvalidDataException] { throw }
                 catch [OperationCanceledException] { throw }
                 catch {
-                    Write-Warning "用户阶段未完成：$_。请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。"
+                    Write-Warning "[UserCleanupStage] 用户阶段未完成。$_ 请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。"
                     return $false
                 }
             }
