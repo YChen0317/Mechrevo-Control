@@ -24,7 +24,7 @@ jobs:
       run:
         shell: powershell
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           fetch-depth: 2
           persist-credentials: false
@@ -47,7 +47,7 @@ jobs:
           }
 
       - name: Cache Slint dependency builds
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: frontend -> target
           cache-on-failure: true
@@ -66,7 +66,7 @@ jobs:
           & .\installer\Verify-Packages.ps1 -Root (Get-Location).Path
 
       - name: Upload Windows acceptance packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: mechrevo-windows-2.0.0-${{ github.run_id }}
           if-no-files-found: error

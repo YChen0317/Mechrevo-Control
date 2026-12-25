@@ -67,7 +67,7 @@
 
 [Windows CI](.github/workflows/ci.yml) 在 `windows-latest` 安装两套稳定版 Rust、Clippy 和 rustfmt，运行编码与 PowerShell 5.1 AST 检查，再由 `Build-Release.ps1` 依次构建服务、主窗与托盘。组件脚本检查 PE32+ 子系统、版本、静态导入与 CLR 头，主窗额外核验图标和清单。四套回归覆盖 Rust 逻辑、私有管道和安装器模拟系统。安装器以真实历史归档重建旧版目录并验证服务复用、双进程交接及失败回滚。
 
-三份 Windows 包经过逐文件 SHA-256 与 CRC-32 核验、四套测试和 NTFS TxF 原子发布，再复查公开路径的摘要。Actions 保存 ZIP 与 `SHA256SUMS.txt`。[发布工作流](.github/workflows/release.yml) 复用同一构建，核对附件后保留为草稿，等待实机验收。请勿手工提交发行包。不同运行的产物可能因时间戳而具有不同的摘要。
+三份 Windows 包经过逐文件 SHA-256 与 CRC-32 核验、四套测试和 NTFS TxF 原子发布，再复查公开路径的摘要。Actions 保存 ZIP 与 `SHA256SUMS.txt`。[发布工作流](.github/workflows/release.yml) 复用同一构建，支持版本标签、手动触发或推送到专用候选分支 `release/v2.0.0`。分支入口允许在合并和正式打标签前生成指向完整提交 SHA 的草稿。工作流核对附件后保留为草稿，等待实机验收。请勿手工提交发行包。不同运行的产物可能因时间戳而具有不同的摘要。
 
 ## 历史 1.1.0 归档
 

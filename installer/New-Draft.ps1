@@ -28,6 +28,13 @@ function Invoke-GitHub([string[]]$Arguments) {
     if ($LASTEXITCODE) { throw "GitHub CLI failed ($LASTEXITCODE) for $($Arguments[0])" }
     $output
 }
+# A branch-based draft should never point at a different existing public tag.
+$refs = Invoke-GitHub @('api',"repos/$env:GITHUB_REPOSITORY/git/matching-refs/tags/$tag")
+$tagRef = @(ConvertFrom-Json ($refs -join [Environment]::NewLine) | ForEach-Object { $_ } | Where-Object { $_.ref -ceq "refs/tags/$tag" })
+if ($tagRef.Count) {
+    $commit = Invoke-GitHub @('api',"repos/$env:GITHUB_REPOSITORY/commits/$tag",'--jq','.sha')
+    if ($commit -cne $env:GITHUB_SHA) { throw "Tag $tag belongs to another commit" }
+}
 # The releases list includes drafts with this job's write-scoped token.
 $all = Invoke-GitHub @('api','--paginate','--slurp',"repos/$env:GITHUB_REPOSITORY/releases?per_page=100")
 $matchesForTag = @(foreach ($page in (ConvertFrom-Json ($all -join [Environment]::NewLine))) {
@@ -45,10 +52,14 @@ if ($matchesForTag.Count) {
 } else {
     Invoke-GitHub (@('release','create',$tag,'--draft','--target',$env:GITHUB_SHA,'--title',$title,'--notes-file',$body) + $files)
 }
-$info = Invoke-GitHub @('release','view',$tag,'--json','isDraft,assets,tagName,url')
+$info = Invoke-GitHub @('release','view',$tag,'--json','isDraft,assets,tagName,url,targetCommitish,body')
 $published = ConvertFrom-Json ($info -join [Environment]::NewLine)
 if ($published.isDraft -ne $true -or $published.tagName -cne $tag -or $published.assets.Count -ne 4) {
     throw 'Expected a draft with four attachments'
+}
+if ($published.targetCommitish -cne $env:GITHUB_SHA -or !$published.body.Contains($env:GITHUB_SHA) -or
+    !$published.body.Contains($run) -or $published.body.Contains('@@')) {
+    throw 'Draft commit or verification notes do not match the build'
 }
 $verify = Join-Path $env:RUNNER_TEMP ('verify-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($verify)
@@ -60,3 +71,7 @@ foreach ($file in $files) {
     }
 }
 Write-Host "Verified draft and four attachments at $($published.url)"
+if ($env:GITHUB_STEP_SUMMARY) {
+    $line = "Verified the [v2.0.0 draft]($($published.url)) and all four attachments for $env:GITHUB_SHA."
+    [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY,$line,[Text.UTF8Encoding]::new($false))
+}
