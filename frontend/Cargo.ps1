@@ -1,4 +1,4 @@
-param([switch]$Tests)
+param([switch]$Tests, [switch]$ReleaseTests)
 $ErrorActionPreference = 'Stop'
 $original = @{}
 foreach ($key in 'RUSTUP_TOOLCHAIN','CARGO_TARGET_DIR','RUSTFLAGS','CARGO_ENCODED_RUSTFLAGS') {
@@ -13,9 +13,11 @@ try {
     $env:RUSTFLAGS = '-D warnings -C target-feature=+crt-static'
     # Pass the target explicitly so host proc macros are built with the host CRT.
     if ($Tests) {
-        & cargo.exe test --target $target --locked
+        $features = @()
+        if ($ReleaseTests) { $features = @('--features','release-tests') }
+        & cargo.exe test --target $target --locked @features
         if ($LASTEXITCODE) { throw "cargo test failed ($LASTEXITCODE)" }
-        & cargo.exe clippy --target $target --all-targets --locked -- -D warnings
+        & cargo.exe clippy --target $target --all-targets --locked @features -- -D warnings
         if ($LASTEXITCODE) { throw "cargo clippy failed ($LASTEXITCODE)" }
         & cargo.exe fmt --check
         if ($LASTEXITCODE) { throw "cargo fmt failed ($LASTEXITCODE)" }

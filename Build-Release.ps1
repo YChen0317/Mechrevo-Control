@@ -113,7 +113,7 @@ try {
         Write-Host "Verified file SHA-256 and CRC: $zip"
     }
     & (Join-Path $root 'backend\Test.ps1')
-    & (Join-Path $root 'frontend\Test.ps1')
+    & (Join-Path $root 'frontend\Test.ps1') -ReleaseTests
     & (Join-Path $root 'tray\Test.ps1')
     & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work "MechrevoControl-$InstallerVersion")
     if ($LASTEXITCODE) { throw 'Installer tests failed' }

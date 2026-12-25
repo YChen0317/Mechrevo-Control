@@ -15,3 +15,5 @@
 Windows PowerShell 5.1 下执行 `./Build.ps1` 编译到 `build/MechrevoControl.exe`，校验原生版本、图标索引 0、清单、PE 子系统和静态导入。运行 `./Test.ps1` 执行锁定依赖的测试、Clippy 和格式检查。发行包仅由根构建脚本生成。
 
 Linux 可执行 `cargo test --locked` 验证纯逻辑和无窗口软件渲染，设置 `MECHREVO_RENDER_DIR` 可留存布局测试的 PPM。Windows 专属测试包含私有管道、托管事件与设置。DPI、多显示器、设备权限、刷新率、音量、亮度、OSD 和冷启动耗时需在目标 Windows 机器验收。
+
+`Build-Release.ps1` 还会调用 `frontend/Test.ps1 -ReleaseTests`。测试在随机私有管道上连接本次构建的 MechrevoCheck.exe，逐项核对 24 个能力键、只读属性、状态流和热键心跳。随后以隔离的只读演示参数启动已嵌入资源的 MechrevoControl.exe，通过第二次启动验证真实窗口激活，并核对退出事件、进程和实例标记的清理。

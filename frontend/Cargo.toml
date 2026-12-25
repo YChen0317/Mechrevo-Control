@@ -8,6 +8,15 @@ publish = false
 name = "MechrevoControl"
 path = "src/main.rs"
 
+[features]
+# Opt in only when the release builder has stamped both native executables.
+release-tests = []
+
+[[test]]
+name = "native_release"
+path = "tests/native_release.rs"
+required-features = ["release-tests"]
+
 [dependencies]
 slint = { version = "1.19", default-features = false, features = [
     "std", "compat-1-2", "backend-winit", "renderer-software",
