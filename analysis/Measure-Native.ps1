@@ -95,19 +95,32 @@ for ($i = 1; $i -le $Samples; $i++) {
             $stat = $counters[$number]
             $recorded = $stat -and $null -ne $stat.WorkingSetPrivate
             $measured = $launch -and $number -eq $launch.Number -and $i -eq 1 -and $role -eq 'Window'
-            [pscustomobject][ordered]@{
+            # Windows PowerShell 5.1 serializes an empty subexpression as
+            # {}. Explicit nulls keep missing counters distinct from zero.
+            $sample = [pscustomobject][ordered]@{
                 TimestampUtc = $at
                 Phase = $Phase
                 Sample = $i
                 Component = $role
                 Status = $(if (!$number) { 'Absent' } elseif (!$recorded) { 'NoCounter' } else { 'Running' })
-                ProcessId = $(if ($number) { $number })
-                PrivateWorkingSetBytes = $(if ($recorded) { [long]$stat.WorkingSetPrivate })
-                PrivateWorkingSetMiB = $(if ($recorded) { [Math]::Round(([double]$stat.WorkingSetPrivate / 1MB),3) })
-                Handles = $(if ($stat) { $stat.HandleCount })
-                Threads = $(if ($stat) { $stat.ThreadCount })
-                LaunchToOpenedMs = $(if ($measured) { $launch.Milliseconds })
+                ProcessId = $null
+                PrivateWorkingSetBytes = $null
+                PrivateWorkingSetMiB = $null
+                Handles = $null
+                Threads = $null
+                LaunchToOpenedMs = $null
             }
+            if ($number) { $sample.ProcessId = $number }
+            if ($recorded) {
+                $sample.PrivateWorkingSetBytes = [long]$stat.WorkingSetPrivate
+                $sample.PrivateWorkingSetMiB = [Math]::Round(($sample.PrivateWorkingSetBytes / 1MB),3)
+            }
+            if ($stat) {
+                $sample.Handles = $stat.HandleCount
+                $sample.Threads = $stat.ThreadCount
+            }
+            if ($measured) { $sample.LaunchToOpenedMs = $launch.Milliseconds }
+            $sample
         }
     }
     if ($i -lt $Samples) { Start-Sleep -Milliseconds $IntervalMs }

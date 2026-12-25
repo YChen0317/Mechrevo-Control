@@ -168,7 +168,9 @@ fn measure_demo(pid: u32, running: bool) {
             if ($demo.Count -ne 1 -or $demo[0].Status -ne 'Running' -or
                 $demo[0].PrivateWorkingSetBytes -le 0 -or $demo[0].Threads -le 0 -or
                 $demo[0].Handles -le 0 -or $null -ne $demo[0].LaunchToOpenedMs) { throw 'Missing demo counters' }
-            Write-Host ('CI isolated demo only (not Dove4): ' + ($demo[0] | ConvertTo-Json -Compress))
+            $observed = $demo[0] | ConvertTo-Json -Compress
+            if (!$observed.Contains('"LaunchToOpenedMs":null')) { throw 'Unavailable launch time must be JSON null' }
+            Write-Host ('CI isolated demo only (not Dove4): ' + $observed)
         } elseif ($demo.Count -ne 0) { throw 'The demo PID was still present after exit.' }
     "#;
     let exit = Command::new("powershell.exe")
