@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# This is a CI-only, machine-level test. No desktop launch or write RPC.
+# CI-only machine test. Both desktop processes run as read-only observers.
 [CmdletBinding()]
 param()
 $ErrorActionPreference = 'Stop'
@@ -76,6 +76,63 @@ function Read-HostedSnapshot {
     $row.instanceId
 }
 
+function Test-ExitEndpoint($Name) {
+    try { $event = [Threading.EventWaitHandle]::OpenExisting($Name,[Security.AccessControl.EventWaitHandleRights]::Modify) }
+    catch [Threading.WaitHandleCannotBeOpenedException] { return $false }
+    $event.Dispose()
+    return $true
+}
+
+function Test-DesktopHandoff($Version,[scriptblock]$Action) {
+    # The private name isolates both processes from the production service.
+    # --allow-elevated disables writes and prevents the tray opening any EXE.
+    $key = 'hosted.' + [guid]::NewGuid().ToString('N')
+    $exitNames = @("Local\MechrevoControl.Tray.Exit.$key","Local\MechrevoControl.Frontend.Exit.DemoDiagnostic_$key")
+    $children = @()
+    try {
+        foreach ($exe in 'MechrevoTray.exe','MechrevoControl.exe') {
+            $preview = if ($exe -eq 'MechrevoTray.exe') { '--demo-osd' } else { '--demo' }
+            $child = Start-Process -FilePath "$target\$exe" -WorkingDirectory $target -PassThru `
+                -ArgumentList @('--allow-elevated',"--pipe=$key",$preview)
+            $children += $child
+            [void]$child.Handle
+        }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        do {
+            foreach ($child in $children) {
+                $child.Refresh()
+                if ($child.HasExited) { throw "Early exit from a $Version observer ($($child.ExitCode))" }
+            }
+            if ($children[1].MainWindowHandle -ne [IntPtr]::Zero -and
+                (Test-ExitEndpoint $exitNames[0]) -and (Test-ExitEndpoint $exitNames[1])) { break }
+            if ($clock.Elapsed.TotalSeconds -ge 20) { throw "No $Version window or exit endpoint" }
+            Start-Sleep -Milliseconds 100
+        } while ($true)
+        if ($Version -eq '2.0.0') {
+            $samples = @(& "$repo\analysis\Measure-Native.ps1" -Phase Open -Samples 1)
+            $expected = @{ Service=(Get-ProductService).ProcessId; Tray=$children[0].Id; Window=$children[1].Id }
+            foreach ($component in $expected.Keys) {
+                $sample = @($samples | Where-Object { $_.Component -ceq $component -and $_.ProcessId -eq $expected[$component] })
+                if ($sample.Count -ne 1 -or $sample[0].Status -cne 'Running') { throw "Could not sample $component" }
+                Write-Host ('Hosted Windows Server diagnostic only (not Dove4): ' + ($sample[0] | ConvertTo-Json -Compress))
+            }
+        }
+        & $Action
+        foreach ($child in $children) {
+            if (!$child.WaitForExit(5000) -or $child.ExitCode -ne 0) { throw "Unclean $Version exit for PID $($child.Id)" }
+        }
+        foreach ($name in $exitNames) {
+            if (Test-ExitEndpoint $name) { throw "Exit endpoint was retained: $name" }
+        }
+        Write-Host "Verified $Version tray and visible window exited normally during machine handoff."
+    } finally {
+        for ($i=0; $i -lt $children.Count; $i++) {
+            if (!$children[$i].HasExited) { Send-SessionExit $exitNames[$i] }
+            $children[$i].Dispose()
+        }
+    }
+}
+
 Install-HostedPackage $legacyDir
 Assert-InstalledPackage $legacyDir '1.1.0'
 $recovery = [Mechrevo.Installer.Recovery]::Capture()
@@ -104,7 +161,7 @@ try {
         Assert-InstalledPackage $legacyDir '1.1.0'
         if ([Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'Recovery actions changed during rollback' }
         Write-Host 'Verified rollback after the native service had started.'
-        Install-HostedPackage $candidateDir
+        Test-DesktopHandoff '1.1.0' { Install-HostedPackage $candidateDir }
         Assert-InstalledPackage $candidateDir '2.0.0'
         if ($registration.IsInvalid -or $registration.IsClosed -or
             [Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'The upgrade did not preserve the service' }
@@ -140,8 +197,10 @@ try {
     Write-Host 'Verified native SCM stop and restart.'
 } finally { $controller.Dispose() }
 
-& "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended
-if ($LASTEXITCODE) { throw "Hosted Uninstall.ps1 failed ($LASTEXITCODE)" }
+Test-DesktopHandoff '2.0.0' {
+    & "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended
+    if ($LASTEXITCODE) { throw "Hosted Uninstall.ps1 failed ($LASTEXITCODE)" }
+}
 Assert-CleanMachine
 if ((Test-Path -LiteralPath "$storePath\tx.json") -or (Test-Path -LiteralPath "$storePath\daily-smooth-backup.json")) {
     throw 'Unexpected uninstall journal or power backup'
