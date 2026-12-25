@@ -136,7 +136,7 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
 Install-HostedPackage $legacyDir
 Assert-InstalledPackage $legacyDir '1.1.0'
 $recovery = [Mechrevo.Installer.Recovery]::Capture()
-$controller = [ServiceProcess.ServiceController]::new('MechrevoControl')
+$controller = Get-Service -Name MechrevoControl -ErrorAction Stop
 try {
     # Windows cannot delete and re-create this registration while it is open.
     $registration = $controller.ServiceHandle
