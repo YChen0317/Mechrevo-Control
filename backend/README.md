@@ -18,7 +18,7 @@
 
 Smart 按不短于 1.8 秒的步长计算。插电或允许离电时，CPU ≥55% 或封装 ≥15 W 连续 5 步升档。禁止离电升档时，离电连续 3 步降档。CPU ≤25% 且封装 ≤9 W 连续 12 步降档，单个计量器缺失时按 v1 语义只看可用项，全部缺失时不判空闲。结果未知立即转手动。读回不符时锁住本次持续需求，需求解除再出现才重新计数，三次独立失败转手动。
 
-日用流畅直接调用 PowrProf。备份位于 `%ProgramData%\MechrevoControl\daily-smooth-backup.json`，兼容 1.1.0 的 scheme、setting、ac、dc。按 LATENCYHINTEPP、PERFLATENCYHINT、PERFEPP 顺序探测，第二项的 Windows 别名为 LATENCYHINTPERF。目标分别为 0、1、0。开启前固定受保护目录、拒绝重解析点和硬链接，刷新并复读临时文件，再原子发布。写后双侧读回。补偿或恢复未确认时保留备份，手动核查后再关闭。测试用 powercfg /aliases 核对三个 GUID，服务不创建 powercfg 进程。
+日用流畅直接调用 PowrProf。备份位于 `%ProgramData%\MechrevoControl\daily-smooth-backup.json`，兼容 1.1.0 的 scheme、setting、ac、dc。按 LATENCYHINTEPP、PERFLATENCYHINT、PERFEPP 顺序探测，第二项的 Windows 别名为 LATENCYHINTPERF。目标分别为 0、1、0。开启前固定受保护目录、拒绝重解析点和硬链接，刷新并复读临时文件，再原子发布。写后双侧读回。补偿或恢复未确认时保留备份，手动核查后再关闭。测试先用 powercfg /aliases 核对处理器组和可见别名，再用 /qh SCHEME_CURRENT SUB_PROCESSOR 对照包括隐藏设置在内的三个 GUID，服务不创建 powercfg 进程。
 
 热键通过 `OemWMIEvent` 异步接收，断流后清除背光并退避 3 秒。每个订阅者有独立的 32 项队列和 8 秒空闲心跳。背光只来自事件，风扇、EC 和 VBUS 保留 raw。阶段四固件控制遵守 KEEP_READ_ONLY。
 

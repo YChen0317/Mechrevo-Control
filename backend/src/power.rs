@@ -124,31 +124,66 @@ mod tests {
         assert_eq!(d, [0x96, 0xc1, 0x47, 0xb6, 0x0b, 0x74, 0x0d, 0x00]);
         assert!(guid("invalid").is_err());
     }
+    fn powercfg(args: &[&str]) -> String {
+        // Tests only. Do not invoke a shell or change a runner's power profile.
+        assert!(matches!(args.first(), Some(&"/aliases" | &"/qh")));
+        let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join("System32")
+            .join("powercfg.exe");
+        let output = std::process::Command::new(exe).args(args).output().unwrap();
+        assert!(output.status.success(), "powercfg {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .replace('\0', "")
+            .to_ascii_lowercase()
+    }
+    fn alias_ids<'a>(output: &'a str, alias: &str) -> Vec<&'a str> {
+        // /aliases puts the symbol on the same line as the GUID. /qh prints
+        // a localized heading, then a separate GUID Alias line. Match whole
+        // tokens only, so the efficiency-class variants (e.g. PERFEPP1)
+        // cannot satisfy a check for the base setting.
+        let mut found = Vec::new();
+        let mut id = None;
+        for token in output.split_whitespace() {
+            if valid_guid(token) {
+                id = Some(token);
+            }
+            if token == alias {
+                found.push(id.expect("alias without a preceding power setting GUID"));
+            }
+        }
+        found
+    }
+    #[test]
+    fn alias_reader_distinguishes_hidden_and_per_core_settings() {
+        let input = "54533251-82be-4824-96c1-47b60b740d00  sub_processor\r\n\
+            setting: 36687f9e-e3a5-4dbf-b1dc-15eb381c6863 (processor)\r\n  alias: perfepp\r\n\
+            setting: 36687f9e-e3a5-4dbf-b1dc-15eb381c6864 (processor)\r\n  alias: perfepp1";
+        assert_eq!(alias_ids(input, "sub_processor"), [SUB_PROCESSOR]);
+        assert_eq!(alias_ids(input, "perfepp"), [Setting::Epp.guid()]);
+        assert!(alias_ids(input, "latencyhintepp").is_empty());
+    }
     #[test]
     fn windows_aliases_match_native_guids() {
-        // Read-only integration check. This external utility does not appear
-        // in the shipping service and never changes the runner's power plan.
-        let system =
-            std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-        let output = std::process::Command::new(system.join("powercfg.exe"))
-            .arg("/aliases")
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        let aliases = String::from_utf8_lossy(&output.stdout)
-            .replace('\0', "")
-            .to_ascii_lowercase();
+        let public = powercfg(&["/aliases"]);
+        assert_eq!(alias_ids(&public, "sub_processor"), [SUB_PROCESSOR]);
+        // Windows Server's /aliases lists only visible settings. Read the
+        // unmodified hidden processor definitions via /qh as a second source.
+        let hidden = powercfg(&["/qh", "scheme_current", "sub_processor"]);
         for (alias, id) in [
-            ("sub_processor", SUB_PROCESSOR),
             ("latencyhintepp", Setting::LatencyEpp.guid()),
             ("latencyhintperf", Setting::LatencyPerf.guid()),
             ("perfepp", Setting::Epp.guid()),
         ] {
-            let line = aliases
-                .lines()
-                .find(|l| l.split_whitespace().any(|s| s == alias))
-                .unwrap_or_else(|| panic!("Missing Windows alias {alias} in {aliases}"));
-            assert!(line.contains(id), "Expected {id} for {alias}, found {line}");
+            let visible = alias_ids(&public, alias);
+            let all = alias_ids(&hidden, alias);
+            if !visible.is_empty() {
+                assert_eq!(visible, [id], "powercfg /aliases {alias}");
+            }
+            assert_eq!(
+                all,
+                [id],
+                "powercfg /qh {alias}, processor definitions: {hidden}"
+            );
         }
     }
     #[test]
