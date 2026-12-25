@@ -107,7 +107,10 @@ pub fn ac() -> Option<bool> {
 }
 
 pub fn select_auto(ac: bool, current: Option<u32>, supported: &[u32]) -> Option<u32> {
-    let rates = supported.iter().copied().filter(|&hz| hz >= 60);
+    let rates = supported
+        .iter()
+        .copied()
+        .filter(|&hz| (60..=1000).contains(&hz));
     let (lo, hi) = (rates.clone().min()?, rates.max()?);
     let target = if ac { hi } else { lo };
     (lo < hi && Some(target) != current).then_some(target)
@@ -130,9 +133,9 @@ impl Display {
             return Self::default();
         };
         let mut rates = Vec::new();
-        for i in 0..u32::MAX {
+        for i in 0..4096 {
             let Some(m) = mode(i) else { break };
-            if (m.width, m.height) == (current.width, current.height) && m.hz >= 60 {
+            if same_output(&m, &current) && (60..=1000).contains(&m.hz) {
                 rates.push(m.hz);
             }
         }
@@ -154,40 +157,6 @@ enum Target {
 struct Request {
     seq: u64,
     target: Target,
-}
-
-#[derive(Default)]
-struct Power {
-    observed: Option<bool>,
-    applied: Option<bool>,
-    retry: bool,
-}
-impl Power {
-    fn observe(&mut self, ac: bool) -> bool {
-        // The first valid sample is a baseline, even if startup returned unknown.
-        let Some(previous) = self.observed.replace(ac) else {
-            return false;
-        };
-        if previous != ac {
-            self.retry = false;
-            return true;
-        }
-        self.retry
-    }
-    fn complete(&mut self, target: Target, ok: bool) {
-        match target {
-            Target::Auto(ac) => {
-                self.retry = !ok;
-                if ok {
-                    self.applied = Some(ac);
-                }
-            }
-            Target::Manual(_) => {
-                self.applied = None;
-                self.retry = false;
-            }
-        }
-    }
 }
 
 // All changes are serialized off the hook thread. The shared ticket invalidates
@@ -214,7 +183,7 @@ pub struct Rates {
     queue: Arc<Queue>,
     tx: Option<mpsc::Sender<Request>>,
     thread: Option<thread::JoinHandle<()>>,
-    power: Power,
+    observed: Option<bool>,
     auto_pending: bool,
 }
 impl Rates {
@@ -240,16 +209,15 @@ impl Rates {
             queue,
             tx: Some(tx),
             thread: Some(worker),
-            power: Power::default(),
+            observed: None,
             auto_pending: false,
         })
     }
     fn submit(&mut self, target: Target) {
         self.auto_pending = matches!(target, Target::Auto(_));
-        self.power.retry = false;
         let r = self.queue.next(target);
         if self.tx.as_ref().unwrap().send(r).is_err() {
-            self.power.complete(target, false);
+            self.auto_pending = false;
         }
     }
     pub fn manual(&mut self, hz: u32) {
@@ -263,14 +231,16 @@ impl Rates {
     }
     pub fn set_auto(&mut self, enabled: bool, source: impl FnOnce() -> Option<bool>) {
         self.cancel_auto();
-        self.power = Power::default();
+        self.observed = None;
         if enabled && let Some(ac) = source() {
-            self.power.observed = Some(ac);
+            self.observed = Some(ac);
             self.submit(Target::Auto(ac));
         }
     }
     pub fn observe(&mut self, ac: bool) {
-        if self.power.observe(ac) {
+        // Consume an AC transition once, even when the driver or readback
+        // fails. A repeated notification never authorizes another write.
+        if self.observed.replace(ac).is_some_and(|prev| prev != ac) {
             self.submit(Target::Auto(ac));
         }
     }
@@ -280,7 +250,6 @@ impl Rates {
             return None;
         }
         self.auto_pending = false;
-        self.power.complete(r.target, result.is_ok());
         match result {
             Ok(Some(hz)) => Some(format!("{hz} Hz")),
             Ok(None) => None,
@@ -336,6 +305,10 @@ fn apply_request(queue: &Queue, r: Request) -> Result<Option<u32>, ()> {
     }
 }
 
+fn same_output(a: &DevMode, b: &DevMode) -> bool {
+    a.name == b.name && a.bits == b.bits && a.width == b.width && a.height == b.height
+}
+
 fn change(
     target: u32,
     rates: &[u32],
@@ -343,18 +316,24 @@ fn change(
     mut read: impl FnMut(u32) -> Option<DevMode>,
     mut apply: impl FnMut(&mut DevMode, u32) -> bool,
 ) -> bool {
-    if target < 60 || !rates.contains(&target) || !current() {
+    if !(60..=1000).contains(&target) || !rates.contains(&target) || !current() {
         return false;
     }
     let Some(mut dm) = read(u32::MAX) else {
         return false;
     };
-    let resolution = (dm.width, dm.height);
+    if dm.hz <= 1 {
+        return false;
+    }
+    if target == dm.hz {
+        return current();
+    }
+    let before = dm;
     // The screen might have changed since the menu was built, or even since
     // auto selection. Re-enumerate the current resolution immediately before use.
-    if !(0..u32::MAX)
+    if !(0..4096)
         .map_while(&mut read)
-        .any(|m| (m.width, m.height) == resolution && m.hz == target)
+        .any(|m| same_output(&before, &m) && m.hz == target)
     {
         return false;
     }
@@ -363,10 +342,10 @@ fn change(
     let mut test = dm;
     current()
         && apply(&mut test, 2)
-        && read(u32::MAX).is_some_and(|m| (m.width, m.height) == resolution)
+        && read(u32::MAX).is_some_and(|m| same_output(&before, &m) && m.hz == before.hz)
         && current()
         && apply(&mut dm, 0)
-        && read(u32::MAX).is_some_and(|m| (m.width, m.height) == resolution && m.hz == target)
+        && read(u32::MAX).is_some_and(|m| same_output(&before, &m) && m.hz == target)
 }
 
 fn win_key(vk: u32) -> bool {
@@ -515,7 +494,7 @@ mod tests {
             queue: Arc::new(Queue::default()),
             tx: Some(tx),
             thread: None,
-            power: Power::default(),
+            observed: None,
             auto_pending: false,
         };
         rates.set_auto(true, || Some(false));
@@ -558,11 +537,18 @@ mod tests {
             (None, 120, true, vec![2, 0]),
         ] {
             let mut flags = vec![];
+            let mut reads = 0;
             let ok = change(
                 120,
                 &[60, 120],
                 || true,
-                |index| Some(fake(if index == u32::MAX { actual } else { 120 })),
+                |index| {
+                    if index != u32::MAX {
+                        return Some(fake(120));
+                    }
+                    reads += 1;
+                    Some(fake(if reads <= 2 { 60 } else { actual }))
+                },
                 |dm, f| {
                     assert_eq!((dm.fields, dm.hz), (0x400000, 120));
                     flags.push(f);
@@ -599,7 +585,7 @@ mod tests {
                 reads += 1;
                 Some(DevMode {
                     width: if reads == 3 { 2560 } else { 1920 },
-                    ..fake(120)
+                    ..fake(if reads == 2 { 120 } else { 60 })
                 })
             },
             |_, flags| {
@@ -621,7 +607,7 @@ mod tests {
                 120,
                 &[120],
                 || q.current(r),
-                |_| Some(fake(120)),
+                |index| Some(fake(if index == u32::MAX { 60 } else { 120 })),
                 |_, flags| {
                     calls += 1;
                     assert_eq!(flags, 2);
@@ -634,24 +620,81 @@ mod tests {
         }
     }
     #[test]
-    fn first_valid_power_is_baseline_failures_can_retry_and_manual_wins() {
-        let mut p = Power::default();
-        assert!(!p.observe(false));
-        assert!(!p.observe(false));
-        assert!(p.observe(true));
-        p.complete(Target::Auto(true), false);
-        assert_eq!(p.applied, None);
-        assert!(p.observe(true));
-        p.complete(Target::Auto(true), true);
-        assert_eq!(p.applied, Some(true));
-        assert!(!p.observe(true));
-        assert!(p.observe(false));
-        p.complete(Target::Auto(false), false);
-        assert_eq!(p.applied, Some(true));
-        assert!(p.observe(false));
-        p.complete(Target::Manual(90), true);
-        assert!(!p.observe(false));
-        assert!(p.observe(true));
+    fn first_valid_power_is_baseline_and_failures_do_not_replay() {
+        let (tx, rx) = mpsc::channel();
+        let mut rates = Rates {
+            queue: Arc::new(Queue::default()),
+            tx: Some(tx),
+            thread: None,
+            observed: None,
+            auto_pending: false,
+        };
+        rates.set_auto(true, || None);
+        rates.observe(false);
+        assert!(rx.try_recv().is_err());
+        for ac in [true, false, true] {
+            rates.observe(ac);
+            let req = rx.try_recv().unwrap();
+            assert_eq!(req.target, Target::Auto(ac));
+            *rates.queue.result.lock().unwrap() = Some((req, Err(())));
+            assert!(rates.result().is_some());
+            for _ in 0..32 {
+                rates.observe(ac);
+            }
+            assert!(
+                rx.try_recv().is_err(),
+                "replayed unconfirmed display change"
+            );
+        }
+        rates.manual(90);
+        assert_eq!(rx.try_recv().unwrap().target, Target::Manual(90));
+        rates.observe(true);
+        assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn changed_monitor_depth_or_refresh_during_test_prevents_commit() {
+        for drift in 0..3 {
+            let mut calls = Vec::new();
+            let mut reads = 0;
+            assert!(!change(
+                120,
+                &[60, 120],
+                || true,
+                |index| {
+                    if index != u32::MAX {
+                        return Some(fake(120));
+                    }
+                    reads += 1;
+                    let mut dm = fake(60);
+                    if reads > 1 {
+                        match drift {
+                            0 => dm.name[0] = 70,
+                            1 => dm.bits = 32,
+                            _ => dm.hz = 90,
+                        }
+                    }
+                    Some(dm)
+                },
+                |_, flags| {
+                    calls.push(flags);
+                    true
+                }
+            ));
+            assert_eq!(calls, [2]);
+        }
+    }
+    #[test]
+    fn identical_rate_is_read_only_and_unknown_rate_fails_closed() {
+        for hz in [0, 1, 120] {
+            let ok = change(
+                120,
+                &[60, 120],
+                || true,
+                |_| Some(fake(hz)),
+                |_, _| panic!("unchanged or unknown frequency reached driver"),
+            );
+            assert_eq!(ok, hz == 120);
+        }
     }
     #[test]
     fn dedicated_hook_thread_is_idempotent_and_reports_unhook_failures() {

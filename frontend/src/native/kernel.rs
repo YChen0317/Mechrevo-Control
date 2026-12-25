@@ -116,7 +116,12 @@ pub fn request_key(opt: &Options, target: bool, stop: &Event) -> Result<()> {
         return Err(fail());
     }
     let ack = Event::open(&opt.tray("WinKeyAck"), true).ok_or_else(fail)?;
-    if !ack.reset() || !signal(&opt.tray(if target { "WinKeyOn" } else { "WinKeyOff" })) {
+    let request = Event::open(
+        &opt.tray(if target { "WinKeyOn" } else { "WinKeyOff" }),
+        true,
+    )
+    .ok_or_else(fail)?;
+    if !ack.reset() || stop.wait(0) || win_key(opt) != Some(!target) || !request.set() {
         return Err(fail());
     }
     let deadline = Instant::now() + Duration::from_millis(1800);
@@ -129,10 +134,13 @@ pub fn request_key(opt: &Options, target: bool, stop: &Event) -> Result<()> {
         {
             break;
         }
-        if win_key(opt) == Some(target) {
+        if !stop.wait(0) && win_key(opt) == Some(target) {
             return Ok(());
         }
     }
+    // Withdraw an unconsumed event so a temporarily hung tray cannot
+    // later execute an operation the window has reported as unconfirmed.
+    request.reset();
     Err(fail())
 }
 
@@ -192,7 +200,11 @@ impl Instance {
                         &HSTRING::from(format!("{prefix}{old}")),
                     )
                 };
-                let Ok(h) = h else { break };
+                let h = match h {
+                    Ok(h) => h,
+                    Err(e) if e.code() == ERROR_FILE_NOT_FOUND.to_hresult() => break,
+                    Err(_) => return Err("无法核对旧版主窗口实例".into()),
+                };
                 drop(own(h));
                 if Event::open(&format!("{prefix}V11.{old}"), false).is_some() {
                     break;
@@ -241,8 +253,17 @@ impl Instance {
             ) && !end.wait(0)
                 && ack.reset()
                 && signal(&opt.frontend("Activate"))
-                && unsafe { WaitForMultipleObjects(&[end.handle(), ack.handle()], false, 500) }.0
-                    == 1
+                && unsafe {
+                    WaitForMultipleObjects(
+                        &[end.handle(), ack.handle()],
+                        false,
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .min(500) as u32,
+                    )
+                }
+                .0 == 1
                 && !end.wait(0)
             {
                 return Ok(None);

@@ -41,7 +41,7 @@
 3. 升级旧版时请先关闭检测工具。向导支持 `0.3.1`–`0.6.0` 单文件服务、`1.0.0` 统一版和 `1.1.0` 混合版。它会核对并复用原服务、备份原目录。机器阶段的文件替换、服务启动或卸载项写入失败时，向导会恢复旧文件、服务配置与卸载项。
 4. 卸载时，在 Windows「已安装的应用」中选择「机械革命控制台」，或普通双击安装目录中的 `Uninstall.cmd`。向导会清理服务、安装目录、卸载项及指向该目录的新版或旧版快捷方式和自启项。默认保留 `%APPDATA%\MechrevoControl\settings.json`，可按提示删除。
 
-**启动方式**　开始菜单和桌面快捷方式都执行 `MechrevoTray.exe --open`，沿用 `MechrevoControl.exe` 的蓝色 M 图标。首次启动会显示托盘和主窗口，重复启动会唤醒已有窗口。关闭窗口后 主窗进程退出，托盘继续处理热键、OSD 和会话操作。登录时，当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MechrevoControl` 只运行带引号的托盘完整路径，不弹出窗口。独立前端包仍可单独运行。
+**启动方式**　开始菜单和桌面快捷方式都执行 `MechrevoTray.exe --open`，沿用 `MechrevoControl.exe` 的蓝色 M 图标。首次启动会显示托盘和主窗口，重复启动会唤醒已有窗口。关闭窗口后，主窗进程退出，托盘继续处理热键、OSD 和会话操作。登录时，当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MechrevoControl` 只运行带引号的托盘完整路径，不弹出窗口。独立前端包仍可单独运行。
 
 静默安装和卸载均需在 64 位管理员终端中运行。权限或进程位数不符合要求时，命令立即报错退出。无人值守安装使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1 -Unattended`。可组合 `-NoShortcuts`、`-NoDesktopShortcut`、`-NoStartup`、`-NoLaunch` 和 `-InstallDir "D:\Apps\MechrevoControl"`。自定义位置须由管理员控制。若安装目录含额外个人文件，请先移出。直接以管理员身份运行时，向导按选项创建公共快捷方式，跳过当前用户的自启配置和程序启动。安装后请普通双击快捷方式，再按需在前端设置中开启自启。静默卸载使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1 -Unattended`，加 `-RemoveUserData` 可删除当前桌面用户的设置。
 

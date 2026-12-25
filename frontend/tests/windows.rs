@@ -262,3 +262,86 @@ fn other_endpoint_cannot_queue_a_write() {
         .join()
         .unwrap();
 }
+
+#[test]
+fn legacy_hosted_handoff_waits_for_the_old_owner_to_release_its_marker() {
+    let mut opt = options();
+    opt.window_only = true;
+    let old = opt.legacy_suffix().unwrap();
+    let marker = Lock::acquire(&format!(r"Local\MechrevoControl.Frontend.{old}"), 0).unwrap();
+    let exit = Event::new(
+        false,
+        Some(&format!(r"Local\MechrevoControl.Frontend.Exit.{old}")),
+    )
+    .unwrap();
+    let next = opt.clone();
+    let worker = thread::spawn(move || Instance::claim(&next).unwrap());
+    assert!(exit.wait(2000));
+    assert!(Event::open(&opt.frontend("V11"), false).is_none());
+    drop(marker);
+    let owner = worker.join().unwrap().unwrap();
+    assert!(Event::open(&opt.frontend("V11"), false).unwrap().wait(0));
+    assert!(!exit.wait(0));
+    drop(owner);
+}
+#[test]
+fn closing_wins_over_a_stale_activation_acknowledgement() {
+    let opt = options();
+    let owner = Instance::claim(&opt).unwrap().unwrap();
+    let next = opt.clone();
+    let worker = thread::spawn(move || Instance::claim(&next).unwrap());
+    assert!(owner.activate.wait(2000));
+    owner.closing.set();
+    owner.activated.set();
+    drop(owner);
+    let replacement = worker
+        .join()
+        .unwrap()
+        .expect("closing window cannot confirm a launch");
+    assert!(!replacement.closing.wait(0));
+}
+#[test]
+fn late_win_key_request_is_withdrawn_when_the_tray_does_not_acknowledge() {
+    let opt = options();
+    let make = |name: &str, manual| Event::new(manual, Some(&opt.tray(name))).unwrap();
+    let ready = make("HostReady", true);
+    let active = make("WinKeyActive", true);
+    let ack = make("WinKeyAck", false);
+    let on = make("WinKeyOn", false);
+    let stop = Event::new(true, None).unwrap();
+    ready.set();
+    // An old ack alone is never enough. No tray is consuming the request.
+    ack.set();
+    let start = std::time::Instant::now();
+    assert!(kernel::request_key(&opt, true, &stop).is_err());
+    assert!(start.elapsed() >= Duration::from_millis(1700));
+    assert!(!on.wait(0) && !ack.wait(0) && !active.wait(0));
+    stop.set();
+    assert!(kernel::request_key(&opt, true, &stop).is_err());
+    assert!(!on.wait(0));
+}
+#[test]
+fn host_discovery_reports_changes_without_crossing_private_pipe_names() {
+    let opt = options();
+    let other = options();
+    let ready = Event::new(true, Some(&opt.tray("HostReady"))).unwrap();
+    assert!(!kernel::ready(&opt));
+    ready.set();
+    assert!(kernel::ready(&opt) && !kernel::ready(&other));
+    let host = Instance::claim(&opt).unwrap().unwrap();
+    let stop = Event::new(true, None).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let worker = thread::spawn(move || host.listen(&stop, |event| tx.send(event).unwrap()));
+    assert!(!kernel::signal(&other.frontend("TrayChanged")));
+    assert!(kernel::signal(&opt.frontend("TrayChanged")));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        kernel::Notice::TrayChanged
+    );
+    assert!(kernel::signal(&opt.frontend("Exit")));
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+        kernel::Notice::Exit
+    );
+    worker.join().unwrap();
+}

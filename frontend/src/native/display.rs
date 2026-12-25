@@ -90,7 +90,12 @@ pub fn set(
         return Err("刷新率切换失败或请求已撤销".into());
     }
     let after = available()?;
-    if after.dmDisplayFrequency != hz || resolution(&after) != resolution(&before) {
+    if after.dmDisplayFrequency != hz
+        || resolution(&after) != resolution(&before)
+        || after.dmDeviceName != before.dmDeviceName
+        || after.dmBitsPerPel != before.dmBitsPerPel
+        || auto.is_some_and(|a| ac() != Some(a))
+    {
         return Err("刷新率读回不符".into());
     }
     Ok(())
