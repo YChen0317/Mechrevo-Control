@@ -46,7 +46,7 @@ The signatures in the last six rows return Int32. Their bodies reveal no payload
 
 ## Sensor units
 
-The service requests a UInt64 `Data` and checks WMI `ReturnValue` and firmware status `(Data & 0xff) == 0`. In the repository's `backend/MechrevoCheck.exe`, `SensorMath::Word` and `::Byte` use `IL_0002 ldc.i4.s 10`, `0004 shr.un`, then `0005 ldc.i4 FF-FF-00-00` or `FF-00-00-00`, respectively. `::HighByte` uses `0002 ldc.i4.s 18` and the byte mask. All three use `000a conv.i8 / 000b and / 000c conv.i4`. These shifts extract bytes from a little-endian reply. Successful zero is a value, and an unavailable reading is `null`. [Service source](../../backend/ControlService.cs) · [Rev05 sensor branches](dove4-validation.md)
+The service requests a UInt64 `Data` and checks WMI `ReturnValue` and firmware status `(Data & 0xff) == 0`. In the repository's `backend/MechrevoCheck.exe`, `SensorMath::Word` and `::Byte` use `IL_0002 ldc.i4.s 10`, `0004 shr.un`, then `0005 ldc.i4 FF-FF-00-00` or `FF-00-00-00`, respectively. `::HighByte` uses `0002 ldc.i4.s 18` and the byte mask. All three use `000a conv.i8 / 000b and / 000c conv.i4`. These shifts extract bytes from a little-endian reply. Successful zero is a value, and an unavailable reading is `null`. [Service source](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/backend/ControlService.cs) · [Rev05 sensor branches](dove4-validation.md)
 
 | Service field and dedicated getter | Firmware and OEM evidence | Physical unit |
 |---|---|---|

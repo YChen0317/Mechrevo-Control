@@ -1,5 +1,7 @@
 # Dove4 控制台实现底稿
 
+> 历史设计与研究记录。v2.0.0 的运行方式、支持范围和验收入口见[当前说明](../README.md)。
+
 适用机器为无界 14 MAX、Intel Core Ultra 7 256V、Dove4 Lunar Lake，已验证 BIOS 为 WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05。原厂控制中心 5.56.1.24，EmOSDFunction 1.0.0.10。此页供后续设计 UI 和设备后端参考。
 
 | 功能 | 可用依据 | 后续实现需要的验证 |

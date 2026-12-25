@@ -1,10 +1,12 @@
 # Rust 原生重写能否继续降低常驻开销
 
+> 历史设计与研究记录。v2.0.0 的运行方式、支持范围和验收入口见[当前说明](../../README.md)。
+
 2026-12-12 · `exp/rust-backend-proto` · 本地 `main` 同一基线 `6add434` · 产品版本 `v1.0.0`
 
 **建议继续只读对照，暂缓替换生产服务和全量 GUI。** 在当前 26.19 MB 长运行基线上，即使后端内存全部消失，保留的 WPF 进程仍有 13.02 MB。最值得先验证的两个问题是，等权限、等采样频率、等字段下 Rust 能省多少，以及把主窗口彻底移出常驻进程能省多少。两项可以独立测量，不需要先迁移硬件写入。
 
-实验对象为机械革命无界 14 MAX，Dove4 Lunar Lake，Core Ultra 7 256V，BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05`。依据为[生产服务](../../backend/ControlService.cs)、[前端](../../frontend/src/)、[安装器](../../installer/)、[IPC v1](../../contracts/v1.json)、[发布与协作记录](../collaboration-and-roadmap.md)及本次提供的实机记录。以下区分历史测量、本次隔离验证和规划估算。
+实验对象为机械革命无界 14 MAX，Dove4 Lunar Lake，Core Ultra 7 256V，BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05`。依据为[生产服务](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/backend/ControlService.cs)、[前端](../../frontend/src/)、[安装器](../../installer/)、[IPC v1](../../contracts/v1.json)、[发布与协作记录](../collaboration-and-roadmap.md)及本次提供的实机记录。以下区分历史测量、本次隔离验证和规划估算。
 
 ## 1. 已经省下多少，还能从哪里省
 
@@ -28,9 +30,9 @@
 
 ### WPF 和用户会话
 
-- [App.cs](../../frontend/src/App.cs) 在创建 Application 前设置 `SoftwareOnly`，避开该机已知的硬件渲染驱动负担。Dispatcher、布局和依赖属性、字体与字形缓存、WPF 合成资源和软件位图仍有成本。主窗口按需构建，关闭到托盘会清空窗口引用并停掉状态订阅。
-- [TrayManager.cs](../../frontend/src/TrayManager.cs) 的 WinForms `NotifyIcon`、菜单、图标与 WPF 共用进程。[OsdWindow.cs](../../frontend/src/OsdWindow.cs) 的透明浮窗和定时器、[WinKeyLocker.cs](../../frontend/src/WinKeyLocker.cs) 的低级键盘钩子、供电变化通知、无线与显示查询、单实例互斥量和命名事件都可能跨关窗存活。USER/GDI 对象需另计，不能用内核句柄总数替代。
-- [Theme.TrimWorkingSet](../../frontend/src/Theme.cs) 会主动 GC、等待终结并裁剪工作集。裁剪后的低值可能伴随下次开窗的重新缺页。要同步看 Private Bytes、缺页、重新开窗时间和 5 分钟后的回升。关闭最后一个 WPF 窗口后，`OnExplicitShutdown` 仍保留进程与 CLR。
+- [App.cs](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/App.cs) 在创建 Application 前设置 `SoftwareOnly`，避开该机已知的硬件渲染驱动负担。Dispatcher、布局和依赖属性、字体与字形缓存、WPF 合成资源和软件位图仍有成本。主窗口按需构建，关闭到托盘会清空窗口引用并停掉状态订阅。
+- [TrayManager.cs](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/TrayManager.cs) 的 WinForms `NotifyIcon`、菜单、图标与 WPF 共用进程。[OsdWindow.cs](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/OsdWindow.cs) 的透明浮窗和定时器、[WinKeyLocker.cs](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/WinKeyLocker.cs) 的低级键盘钩子、供电变化通知、无线与显示查询、单实例互斥量和命名事件都可能跨关窗存活。USER/GDI 对象需另计，不能用内核句柄总数替代。
+- [Theme.TrimWorkingSet](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/Theme.cs) 会主动 GC、等待终结并裁剪工作集。裁剪后的低值可能伴随下次开窗的重新缺页。要同步看 Private Bytes、缺页、重新开窗时间和 5 分钟后的回升。关闭最后一个 WPF 窗口后，`OnExplicitShutdown` 仍保留进程与 CLR。
 
 ## 2. 服务迁移清单
 
@@ -73,7 +75,7 @@
 
 **路线 2 的进程边界。** “双进程”只指用户会话。SCM 服务仍在 Session 0。普通权限守护进程独占 Shell_NotifyIcon、Explorer 重启重挂、热键订阅、穿透 OSD、Win 键锁和供电刷新率逻辑。主窗口只在打开时启动，直接订阅状态，关闭时退出，保留用户设置与单实例激活。托盘使用当前会话受限的激活与设置通知通道，禁止两个进程重复挂钩或重复执行刷新率动作。窗口退出只保证该进程不再占用内存，守护进程、服务、系统缓存仍需计量。
 
-目前 [App.cs](../../frontend/src/App.cs) 已按需创建窗口、关窗停止状态订阅。拆分的增量价值主要是让 WPF、CLR、字体与图形资源随窗口进程退出。若常驻足够低且用户频繁开窗，冷启动代价可能超过收益。路线 3 仅在确认开窗态本身是瓶颈后再评估。
+目前 [App.cs](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/App.cs) 已按需创建窗口、关窗停止状态订阅。拆分的增量价值主要是让 WPF、CLR、字体与图形资源随窗口进程退出。若常驻足够低且用户频繁开窗，冷启动代价可能超过收益。路线 3 仅在确认开窗态本身是瓶颈后再评估。
 
 ## 4. 构建、安装与交付
 
@@ -83,7 +85,7 @@
 | `x86_64-pc-windows-gnu` | 约 400 MB 为初步获取预算，免装 VS Build Tools。本机安装目录文件逻辑长度合计 **1,615.2 MiB**，含 rust-docs、Clippy、rustfmt，share 约 721.6 MiB。两种口径不可混用 | 本次使用自带 MinGW 和导入库。目标机无需 Rust。需固定版本并审计 PE 导入，调试符号、栈回溯及系统 API 缺失时的退化要单测 |
 | `x86_64-pc-windows-msvc` | VS Build Tools + Windows SDK 预留约 4–5 GB，具体依组件而变。另计 Rust 工具链 | PDB 和 Windows 原生调试工具更好衔接。需确定 CRT 链接策略、运行库依赖与离线缓存。暂不为这个原型引入 |
 
-**离线单文件的边界。** [Cargo.toml](../../rust-proto/Cargo.toml) 的 dependencies 为空，[Cargo.lock](../../rust-proto/Cargo.lock) 只有自身。使用 std 与系统 FFI，pdh.dll 和 powrprof.dll 通过系统目录绝对路径 LoadLibraryW + GetProcAddress 获取，句柄生命周期覆盖最后一次调用。最终 PE 静态导入表仅见 ADVAPI32、KERNEL32、msvcrt、ntdll、ole32、OLEAUT32 和 api-ms-win-core-synch-l1-2-0。无需外带 Rust DLL 或 GNU 运行库，仍依赖目标 Windows 组件。
+**离线单文件的边界。** [Cargo.toml](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/Cargo.toml) 的 dependencies 为空，[Cargo.lock](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/Cargo.lock) 只有自身。使用 std 与系统 FFI，pdh.dll 和 powrprof.dll 通过系统目录绝对路径 LoadLibraryW + GetProcAddress 获取，句柄生命周期覆盖最后一次调用。最终 PE 静态导入表仅见 ADVAPI32、KERNEL32、msvcrt、ntdll、ole32、OLEAUT32 和 api-ms-win-core-synch-l1-2-0。无需外带 Rust DLL 或 GNU 运行库，仍依赖目标 Windows 组件。
 
 **不能直接换名覆盖生产文件。** [InstallerCore.ps1](../../installer/InstallerCore.ps1) 固定了 `MechrevoCheck.exe service`、载荷白名单、普通用户探针与 serviceVersion 校验。安装还涉及 [InstallerNative.cs](../../installer/InstallerNative.cs) 的受保护操作、[ReleaseFiles.cs](../../installer/ReleaseFiles.cs) 和 [Build-Release.ps1](../../Build-Release.ps1) 的发布事务。未来替换服务或拆托盘时要同步处理载荷哈希、权限分离、SCM 命令、运行中升级、ProgramData 备份、用户自启与卸载回滚。本次原型版本刻意不同，不参加三包构建。
 
@@ -91,14 +93,14 @@
 
 ### 5.1 运行边界
 
-- [入口](../../rust-proto/src/main.rs)默认仅监听 `\\.\pipe\Mechrevo.Control.RustProto.v1`。自定义名称限制为 1–240 个 ASCII 字母、数字、点、下划线或连字符，拒绝路径和大小写变体的生产名称，首实例已存在时启动失败。`--once` 不建管道，标准输出恰好一行 JSON。无子进程、SCM 注册、固件写、电源写或配置落盘。
-- [管道](../../rust-proto/src/pipe.rs)拒绝远程，交互、本地登录与管理员的客户端掩码为 `0x12019b`，即 ReadWrite 与 Synchronize。SYSTEM 和所有者可建附加实例。默认逐次读取后核对客户端启用的 S-1-5-4，`--allow-non-interactive` 仅供隔离自动化跳过此项，不解除 DACL 或远程限制。模拟身份由作用域守卫管理，恢复身份失败立即终止进程。校验失败时不等 LF，用 100 ms 写超时返回 AccessDenied 并关闭。参见[命名管道访问控制](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)和[令牌组校验](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-checktokenmembership)。
-- [协议](../../rust-proto/src/protocol.rs)与[编解码器](../../rust-proto/src/json.rs)使用无 BOM UTF-8、LF、整数 v=1，requestId 按 C# 的 1–128 个 UTF-16 代码单元校验。按服务端口径，行体最多 4,096 字节，C# 客户端发送预算另将 LF 计入。超长返回 InvalidRequest 并断开。非法 UTF-8、重复键、坏转义、嵌套超过 32 层及未知方法均拒绝。错误版本返回 VersionMismatch。24 项能力全部 writable=false。三个写方法统一返回 CapabilityUnavailable，消息为 `Read-only Rust prototype`。
-- [服务循环](../../rust-proto/src/server.rs)的管道实例和工作线程上限均为 32。两类订阅合计最多 24 个，为普通 RPC 留出 8 个名额。超额订阅返回 Busy。接受或创建时遇到可恢复错误，从 20 ms 起退避，单次最长 1 秒。空闲读超时 60 秒，从帧首字节起限 10 秒收齐，后续分片不延长时限。
+- [入口](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/main.rs)默认仅监听 `\\.\pipe\Mechrevo.Control.RustProto.v1`。自定义名称限制为 1–240 个 ASCII 字母、数字、点、下划线或连字符，拒绝路径和大小写变体的生产名称，首实例已存在时启动失败。`--once` 不建管道，标准输出恰好一行 JSON。无子进程、SCM 注册、固件写、电源写或配置落盘。
+- [管道](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/pipe.rs)拒绝远程，交互、本地登录与管理员的客户端掩码为 `0x12019b`，即 ReadWrite 与 Synchronize。SYSTEM 和所有者可建附加实例。默认逐次读取后核对客户端启用的 S-1-5-4，`--allow-non-interactive` 仅供隔离自动化跳过此项，不解除 DACL 或远程限制。模拟身份由作用域守卫管理，恢复身份失败立即终止进程。校验失败时不等 LF，用 100 ms 写超时返回 AccessDenied 并关闭。参见[命名管道访问控制](https://learn.microsoft.com/en-us/windows/win32/ipc/named-pipe-security-and-access-rights)和[令牌组校验](https://learn.microsoft.com/en-us/windows/win32/api/securitybaseapi/nf-securitybaseapi-checktokenmembership)。
+- [协议](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/protocol.rs)与[编解码器](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/json.rs)使用无 BOM UTF-8、LF、整数 v=1，requestId 按 C# 的 1–128 个 UTF-16 代码单元校验。按服务端口径，行体最多 4,096 字节，C# 客户端发送预算另将 LF 计入。超长返回 InvalidRequest 并断开。非法 UTF-8、重复键、坏转义、嵌套超过 32 层及未知方法均拒绝。错误版本返回 VersionMismatch。24 项能力全部 writable=false。三个写方法统一返回 CapabilityUnavailable，消息为 `Read-only Rust prototype`。
+- [服务循环](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/server.rs)的管道实例和工作线程上限均为 32。两类订阅合计最多 24 个，为普通 RPC 留出 8 个名额。超额订阅返回 Busy。接受或创建时遇到可恢复错误，从 20 ms 起退避，单次最长 1 秒。空闲读超时 60 秒，从帧首字节起限 10 秒收齐，后续分片不延长时限。
 - 首次采样完成前 RPC 可返回 Busy。状态订阅先确认，再发同一实例、同一修订号的完整快照。无新快照时每秒用 PeekNamedPipe 检查连接，最后一个状态订阅退出后恢复 20,000 ms 空闲间隔。首个订阅唤醒采样，活跃间隔默认 1,000 ms，`--interval-ms` 仅允许 1,000–60,000。用 `--interval-ms=2000` 可对齐 C# 手动模式。**生产 NextSampleIntervalMs 在有订阅或 smart 时为 2,000 ms**。这些都是采集后的等待时长，实际周期还含采集耗时。
-- 热键流在确认后立即发 available=false，连接保持时每 8 秒重发，独立 revision 为 0。现有 [NamedPipeDeviceClient](../../frontend/src/NamedPipeDeviceClient.cs) 在确认后短暂标记已连接，收到不可用心跳便断开并退避重连。原型会及时结束已断开的工作线程。测量时区分纯空闲和这一重连负载，不能把心跳当作真实热键。停止时发事件唤醒等待者，用 [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex) 后等待 I/O 完成，最后 join 并释放句柄。
-- [遥测](../../rust-proto/src/telemetry.rs)优先 Processor Utility，Time 兜底。**packageW 只使用 `\Energy Meter(RAPL_Package0_PKG)\Power`**，mW 除以 1,000。合法的 0.0 W 原样保留，添加或格式化失败返回 null，按 2、4、8、16、32、60 秒退避重试，成功后重置。PDH 两次采集至少间隔 1,000 ms，预热、订阅唤醒和重试同样受限。TZ00 的 Temperature 用 K 减 273.15，生产使用的 High Precision Temperature 则先除以 10，均保留一位小数。
-- [WMI](../../rust-proto/src/wmi.rs)会话失效或机型、BIOS 缺失时按相同退避序列重建。每次重建丢弃旧身份和电池缓存，ROOT\WMI 失败不影响普通电源和 PDH。枚举同时核对 HRESULT、数量和指针，并释放所有已取得的引用。布尔字段仅接受 VT_BOOL 的 0 和 −1。VariantClear 失败写入标准错误，避免重复释放载荷。电池健康为 full/design × 100，设计容量为零时为 null，满充为零时允许 0.0。电池速率区分充、放和空闲。机型非空、BIOS 精确匹配 Rev05 且对应类恰好有一个活动实例时才查询两路风扇原始字、TSR4 与 VBUS 原始字节，不推断 RPM、°C 或 V。按[固件映射](dove4-wmi-map.md)，WMBB 档位 getter 会写 CMS0/CMS1，故使用仓库[只读档位脚本](../../analysis/Get-Dove4PowerMode.ps1)的固定 64 字节 `03 09` 请求，仅接受成功状态及 1/2 两档。未实现的限充、触控板、Fn、背光与策略字段保持 null。遵循[固件审计](dove4-aml-controls.md)，不调用有副作用的背光 getter。
+- 热键流在确认后立即发 available=false，连接保持时每 8 秒重发，独立 revision 为 0。现有 [NamedPipeDeviceClient](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/frontend/src/NamedPipeDeviceClient.cs) 在确认后短暂标记已连接，收到不可用心跳便断开并退避重连。原型会及时结束已断开的工作线程。测量时区分纯空闲和这一重连负载，不能把心跳当作真实热键。停止时发事件唤醒等待者，用 [CancelIoEx](https://learn.microsoft.com/en-us/windows/win32/api/ioapiset/nf-ioapiset-cancelioex) 后等待 I/O 完成，最后 join 并释放句柄。
+- [遥测](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/telemetry.rs)优先 Processor Utility，Time 兜底。**packageW 只使用 `\Energy Meter(RAPL_Package0_PKG)\Power`**，mW 除以 1,000。合法的 0.0 W 原样保留，添加或格式化失败返回 null，按 2、4、8、16、32、60 秒退避重试，成功后重置。PDH 两次采集至少间隔 1,000 ms，预热、订阅唤醒和重试同样受限。TZ00 的 Temperature 用 K 减 273.15，生产使用的 High Precision Temperature 则先除以 10，均保留一位小数。
+- [WMI](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/wmi.rs)会话失效或机型、BIOS 缺失时按相同退避序列重建。每次重建丢弃旧身份和电池缓存，ROOT\WMI 失败不影响普通电源和 PDH。枚举同时核对 HRESULT、数量和指针，并释放所有已取得的引用。布尔字段仅接受 VT_BOOL 的 0 和 −1。VariantClear 失败写入标准错误，避免重复释放载荷。电池健康为 full/design × 100，设计容量为零时为 null，满充为零时允许 0.0。电池速率区分充、放和空闲。机型非空、BIOS 精确匹配 Rev05 且对应类恰好有一个活动实例时才查询两路风扇原始字、TSR4 与 VBUS 原始字节，不推断 RPM、°C 或 V。按[固件映射](dove4-wmi-map.md)，WMBB 档位 getter 会写 CMS0/CMS1，故使用仓库[只读档位脚本](../../analysis/Get-Dove4PowerMode.ps1)的固定 64 字节 `03 09` 请求，仅接受成功状态及 1/2 两档。未实现的限充、触控板、Fn、背光与策略字段保持 null。遵循[固件审计](dove4-aml-controls.md)，不调用有副作用的背光 getter。
 
 ### 5.2 可复现构建
 
@@ -130,7 +132,7 @@ Get-FileHash .\target\release\mechrevo-rust-proto.exe -Algorithm SHA256
 | EXE | `target\release\mechrevo-rust-proto.exe`，344,064 字节，即 336 KiB |
 | 本次 EXE SHA-256 | `D7234486D98502B8E6A001F94ED79AB893BB49A87091547034962F742A077147` |
 | 测试 | 38 通过，0 失败，0 忽略。测试目标编译 3.33 s，运行 1.03 s。测试和 Release 构建均启用 `-D warnings`，`cargo clippy --all-targets`、`cargo fmt --check` 通过 |
-| 隔离测试 | [私有管道](../../rust-proto/src/pipe_tests.rs)覆盖慢帧、无 LF 拒绝、32 个并发连接、订阅配额、断线退订与重新唤醒、监听恢复和在途停止。另测 JSON 深度 32/33、WMI 枚举与轮询、PDH 间隔、计数器失效及零值，编译期核对 x64 结构体及 COM 槽位布局 |
+| 隔离测试 | [私有管道](https://github.com/YChen0317/Mechrevo-Control/blob/cc201fc60874dc8e8579720710543bf0c85a6656/rust-proto/src/pipe_tests.rs)覆盖慢帧、无 LF 拒绝、32 个并发连接、订阅配额、断线退订与重新唤醒、监听恢复和在途停止。另测 JSON 深度 32/33、WMI 枚举与轮询、PDH 间隔、计数器失效及零值，编译期核对 x64 结构体及 COM 槽位布局 |
 | 修复前的前端冒烟 | 沙箱内仅加载已构建的 1.0.0 客户端类，指定随机测试管道，未启动前端应用。默认身份校验下读到原型版本、状态 revision 3 → 4、档位不可写、热键不可用。实际 Ctrl+C 返回 0 |
 
 `--once` 标准输出已逐字节检查 UTF-8、无 BOM、单 LF、实例 UUID、UTC 时间和快照字段。一次样本节选如下。
@@ -178,7 +180,7 @@ Get-FileHash .\target\release\mechrevo-rust-proto.exe -Algorithm SHA256
 
 ### 6.2 Rust 原生轻量托盘原型实机实测（2026-12-12，Dove4 Rev05 直连在线 1.0.0 服务）
 
-随后在分支 `exp/rust-tray-proto` 落地了零外部 crate、纯 Win32/GDI 的轻量托盘守护原型 [rust-tray-proto/](../../rust-tray-proto/)（`mechrevo-rust-tray.exe`，Windows GUI 子系统，`405,504` 字节 / `396 KiB`，SHA-256 `9A4CA7EE6D393F5C91805538F83C0FD0BD5AA74713D3FFB130191F10B4CFB207`，`cargo test` **58/58 通过**，经独立只读审计 0 项 `[P0]` 并修净全部 6 项 `[P1]` + 16 项 `[P2]`）。
+随后在分支 `exp/rust-tray-proto` 落地了零外部 crate、纯 Win32/GDI 的轻量托盘守护原型 [rust-tray-proto/](https://github.com/YChen0317/Mechrevo-Control/tree/4b65c2219c88d3b05f08fb3a9fdd0f3c2d70a05b/rust-tray-proto/)（`mechrevo-rust-tray.exe`，Windows GUI 子系统，`405,504` 字节 / `396 KiB`，SHA-256 `9A4CA7EE6D393F5C91805538F83C0FD0BD5AA74713D3FFB130191F10B4CFB207`，`cargo test` **58/58 通过**，经独立只读审计 0 项 `[P0]` 并修净全部 6 项 `[P1]` + 16 项 `[P2]`）。
 
 在 Dove4 Rev05 实机环境执行验证：
 1. **默认提权拒跑实测**：在管理员终端不带参数启动 `mechrevo-rust-tray.exe`，UAC 令牌检查立即拒绝并以退出码 `3` 退出。

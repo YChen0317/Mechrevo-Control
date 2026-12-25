@@ -15,7 +15,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 
 ## 与主窗口配套运行
 
-2.0.0 统一包 的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
+2.0.0 统一包的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
 
 ## 测量独立托盘
 
