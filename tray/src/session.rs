@@ -302,7 +302,7 @@ impl Drop for Rates {
 }
 
 fn apply_request(queue: &Queue, r: Request) -> Result<Option<u32>, ()> {
-    // The WPF manual control uses the same session-wide guard. Never queue
+    // The frontend manual control uses the same session-wide guard. Never queue
     // a stale change behind another process's driver transaction.
     let _guard = crate::acquire(r"Local\MechrevoControl.DisplayChange")
         .map_err(|_| ())?

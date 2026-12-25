@@ -1,6 +1,6 @@
-# MechrevoTray 1.1.0
+# MechrevoTray 2.0.0
 
-Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理托盘菜单、GDI OSD 和供电通知。后台线程负责 IPC，可写模式另有显示设置线程。启用 Win 键锁时，独立线程安装低级钩子并用 GetMessageW 接收回调和卸载请求。WPF 主窗口按需启动，关闭后常驻进程只保留原生托盘。
+Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理托盘菜单、GDI OSD 和供电通知。后台线程负责 IPC，可写模式另有显示设置线程。启用 Win 键锁时，独立线程安装低级钩子并用 GetMessageW 接收回调和卸载请求。Slint 主窗口按需启动，关闭后常驻进程只保留原生托盘。
 
 ## 离线构建与测试
 
@@ -15,7 +15,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 
 ## 与主窗口配套运行
 
-[1.1.0 统一包](../dist/MechrevoControl-1.1.0.zip) 的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
+2.0.0 统一包 的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
 
 ## 测量独立托盘
 
@@ -26,7 +26,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 .\Measure-Idle.ps1 -DemoOsd | Format-List
 ~~~
 
-脚本启用 `--no-writes`，提供随机的本地模拟管道和不存在的主程序路径。它检查首轮快照和能力请求是否共用连接、大小写不同的重复启动、待机时的额外连接和退出事件。`GetGuiResources` 返回零时，根据同次调用的 Win32 错误码区分零个对象与采样失败。采样包括私有驻留字节数、进程句柄数、GDI 和 USER 对象数，以及采样瞬间可见的禁用模块。私有工作集按 `K32QueryWorkingSet` 返回的非共享页统计，无主动裁剪。采样结果只涵盖托盘进程，不含 PowerShell、WPF 或服务。目标为私有工作集 1–2.5 MB，句柄少于 100。静态导入检查不能证明某个 DLL 从未在运行期加载。
+脚本启用 `--no-writes`，提供随机的本地模拟管道和不存在的主程序路径。它检查首轮快照和能力请求是否共用连接、大小写不同的重复启动、待机时的额外连接和退出事件。`GetGuiResources` 返回零时，根据同次调用的 Win32 错误码区分零个对象与采样失败。采样包括私有驻留字节数、进程句柄数、GDI 和 USER 对象数，以及采样瞬间可见的禁用模块。私有工作集按 `K32QueryWorkingSet` 返回的非共享页统计，无主动裁剪。采样结果只涵盖托盘进程，不含 PowerShell、Slint 或服务。目标为私有工作集 1.0–1.7 MB，句柄少于 220。静态导入检查不能证明某个 DLL 从未在运行期加载。
 
 ## 启动参数
 
@@ -58,7 +58,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 | `WinKeyAck.<key>` | 自动重置。托盘发布实际状态后确认本次请求。 |
 | `WinKeyActive.<key>` | 手动重置，反映实际钩子状态。 |
 
-WPF 持有 `Local\MechrevoControl.Frontend.TrayChanged.<key>` 自动重置事件。托盘启动、退出、更新 OSD 设置或切换 Win 键锁后发信号，窗口据此读回状态。两端用 `Local\MechrevoControl.WinKeyHook` 和 `Local\MechrevoControl.DisplayChange` 分别保护会话内的单个低级钩子与显示切换操作。托管时只有托盘处理供电变化和显示 OSD。Win 键锁只拦截左右 Win 键，退出时释放。阶段四所有固件项目保持 `KEEP_READ_ONLY`。
+Slint 持有 `Local\MechrevoControl.Frontend.TrayChanged.<key>` 自动重置事件。托盘启动、退出、更新 OSD 设置或切换 Win 键锁后发信号，窗口据此读回状态。两端用 `Local\MechrevoControl.WinKeyHook` 和 `Local\MechrevoControl.DisplayChange` 分别保护会话内的单个低级钩子与显示切换操作。托管时只有托盘处理供电变化和显示 OSD。Win 键锁只拦截左右 Win 键，退出时释放。阶段四所有固件项目保持 `KEEP_READ_ONLY`。
 
 两端共享 `%APPDATA%\MechrevoControl\settings.json`。托盘限制读取 64 KiB，默认开启 OSD、显示 1800 ms，接受 600–5000 ms。两端校验目录与文件类型，拒绝重解析点。写入时独占打开持久文件 `settings.json.lock`，关闭句柄即释放。持锁后合并最新 JSON，再用同目录临时文件原子替换。托盘只改 `osdEnabled`，保留其他键。文件损坏或被占用时放弃变更。重载失败时先撤销待提交的自动刷新率操作，按 60、120、240、480、960 毫秒退避重读，耗尽后提示用户。只读模式仅在内存中切换 OSD。测试通过函数参数注入临时路径。
 
@@ -77,3 +77,7 @@ $key = 'Mechrevo.Control.v1'.ToLowerInvariant()
 $event = [Threading.EventWaitHandle]::OpenExisting("Local\MechrevoControl.Tray.Exit.$key")
 try { [void]$event.Set() } finally { $event.Dispose() }
 ~~~
+
+## OSD 表面
+
+GDI 只绘制灰度字形蒙版。CPU 以预乘 BGRA 合成 288×76 逻辑像素的分层窗口，16 像素圆角、#0E131D 底色、240 透明度、#31405A 描边和顶沿高光。左侧 4×40 强调条与主窗共用平衡青、性能琥珀、开启翠绿和日用流畅靛蓝。背光状态仅来自热键流，以三个 20×6 圆角段显示。静态期间无绘制定时循环，最后 180 ms 淡出。
