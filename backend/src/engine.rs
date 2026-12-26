@@ -119,13 +119,16 @@ impl<P: Power, S: Store> Engine<P, S> {
     pub fn execute(
         &mut self,
         cmd: Command,
-        access: Access,
+        mut access: Access,
         row: &mut Json,
         device: &impl Firmware,
         valid: &dyn Fn() -> bool,
     ) -> Result<Json> {
+        access.verified &= device.verified();
         access.authorize(cmd, row)?;
-        if !device.verified() {
+        // Only a restore can pass authorization without verified firmware.
+        // Recheck the protected record before trusting a queued snapshot.
+        if !access.verified && self.daily.store.load()?.is_none() {
             return Err(Fault::Unavailable);
         }
         if !valid() {

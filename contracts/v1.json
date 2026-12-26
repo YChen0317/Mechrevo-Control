@@ -23,7 +23,7 @@
       "smart"
     ],
     "smartOnBattery": "optional boolean; default false",
-    "enabled": "boolean for setDailySmooth"
+    "enabled": "boolean for setDailySmooth. After a BIOS change dailySmooth.writable may permit only false to restore a valid existing Windows power backup. Enabling still requires verified firmware."
   },
   "response": "{v,requestId,result} or {v,requestId,error:{code,message}}",
   "snapshot": {
