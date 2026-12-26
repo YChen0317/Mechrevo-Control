@@ -35,9 +35,9 @@ function Start-MeasuredWindow {
     $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
     $entry = Get-ItemProperty -LiteralPath $key -Name DisplayVersion,InstallLocation
     $dir = [IO.Path]::GetFullPath($entry.InstallLocation)
-    if ($entry.DisplayVersion -cne '2.0.0' -or $dir.StartsWith('\\') -or
+    if ($entry.DisplayVersion -cne '2.1.0' -or $dir.StartsWith('\\') -or
         $tray[0].ExecutablePath -ne (Join-Path $dir 'MechrevoTray.exe')) {
-        throw 'The running tray must match the local v2.0.0 installation.'
+        throw 'The running tray must match the local v2.1.0 installation.'
     }
     $hostReady = [Threading.EventWaitHandle]::OpenExisting('Local\MechrevoControl.Tray.HostReady.mechrevo.control.v1')
     try {

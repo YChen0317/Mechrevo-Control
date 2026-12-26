@@ -1,4 +1,4 @@
-# 机械革命控制台主窗 2.0.0
+# 机械革命控制台主窗 2.1.0
 
 `MechrevoControl.exe` 使用 x64 MSVC、Slint 1.19、winit 和 CPU 软件渲染。Made with Slint。窗口使用 PerMonitorV2、系统标题栏和跟随主题的 DWM 边框。默认尺寸 960 × 680，最小尺寸 780 × 560，单位为逻辑像素。
 

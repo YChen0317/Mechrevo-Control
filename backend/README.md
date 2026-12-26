@@ -1,4 +1,4 @@
-# MechrevoCheck 2.0.0
+# MechrevoCheck 2.1.0
 
 服务、交互诊断和私有管道测试共用一个 x64 原生 Rust 程序。原有 rust-proto 的受限 JSON 编解码器、重叠管道、WMI 和 PDH 已合入本目录。使用 stable-x86_64-pc-windows-gnu，第三方 crate 数量为零。
 

@@ -61,7 +61,7 @@ jobs:
           & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\Build-Release.ps1
           if ($LASTEXITCODE) { throw "Build-Release.ps1 failed ($LASTEXITCODE)" }
 
-      - name: Verify all three SHA-256 entries against the published ZIPs
+      - name: Verify the single-file installer and three ZIP checksums
         run: |
           & .\installer\Verify-Packages.ps1 -Root (Get-Location).Path
 
@@ -73,13 +73,14 @@ jobs:
       - name: Upload Windows acceptance packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          name: mechrevo-windows-2.1.0-${{ github.run_id }}
           if-no-files-found: error
           overwrite: true
           retention-days: 14
           compression-level: 0
           path: |
-            dist/MechrevoControl-2.0.0.zip
-            backend/dist/Mechrevo-2.0.0.zip
-            frontend/dist/MechrevoControl-Frontend-2.0.0.zip
+            dist/MechrevoControl-Setup-2.1.0.exe
+            dist/MechrevoControl-2.1.0.zip
+            backend/dist/Mechrevo-2.1.0.zip
+            frontend/dist/MechrevoControl-Frontend-2.1.0.zip
             SHA256SUMS.txt

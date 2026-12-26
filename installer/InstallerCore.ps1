@@ -1,5 +1,5 @@
 ﻿# Shared by the extracted package, installed uninstaller and offline tests.
-$InstallerVersion = '2.0.0'
+$InstallerVersion = '2.1.0'
 $ProductName = '机械革命控制台'
 $ArpSubKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'

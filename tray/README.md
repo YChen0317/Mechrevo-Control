@@ -1,4 +1,4 @@
-# MechrevoTray 2.0.0
+# MechrevoTray 2.1.0
 
 Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理原生菜单、屏幕提示和供电通知。后台线程负责 IPC，可写模式另有显示设置线程。启用 Win 键锁时，独立线程安装低级钩子并用 GetMessageW 接收回调和卸载请求。Slint 主窗与 OSD 渲染进程分别按需启动，托管关窗后主窗进程退出。
 
@@ -15,7 +15,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 
 ## 与主窗口配套运行
 
-2.0.0 统一包的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
+单文件安装器 `MechrevoControl-Setup-2.1.0.exe` 和统一 ZIP 中的 `Setup.cmd` 都将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
 
 ## 测量独立托盘
 

@@ -35,13 +35,16 @@ if ((Get-FileHash -LiteralPath $oldZip).Hash -cne '5EAD39CAF2D990C3BCA6637A948FD
     throw 'The archived installer is not the approved 1.1.0 package'
 }
 & "$PSScriptRoot\Verify-Packages.ps1" -Root $repo
+$candidateVersion = '2.1.0'
 $stageBase = Join-Path $env:RUNNER_TEMP ('hosted-upgrade-' + [guid]::NewGuid().ToString('N'))
 $legacyDir = Join-Path $stageBase 'legacy'
 $candidateDir = Join-Path $stageBase 'candidate'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($oldZip,$legacyDir)
-[IO.Compression.ZipFile]::ExtractToDirectory("$repo\dist\MechrevoControl-2.0.0.zip",$candidateDir)
+# Only the rollback test and the independent manifest checks use the expanded ZIP.
+[IO.Compression.ZipFile]::ExtractToDirectory("$repo\dist\MechrevoControl-$candidateVersion.zip",$candidateDir)
 . "$candidateDir\InstallerCore.ps1"
+if ($InstallerVersion -cne $candidateVersion) { throw 'Unexpected candidate installer version' }
 Import-InstallerNative $candidateDir
 
 function Assert-NoProfileEntries {
@@ -59,10 +62,27 @@ function Assert-NoProfileEntries {
     }
 }
 
-function Install-HostedPackage($Package) {
-    & "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$Package\Setup.ps1" `
+function Install-LegacyPackage {
+    & "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$legacyDir\Setup.ps1" `
         -Unattended -NoShortcuts -NoDesktopShortcut -NoStartup -NoLaunch
     if ($LASTEXITCODE) { throw "Hosted Setup.ps1 failed ($LASTEXITCODE)" }
+}
+function Install-StandaloneBundle {
+    # Simulate a download into an otherwise empty folder. No sibling ZIP or scripts.
+    $folder = Join-Path $stageBase 'Single file setup'
+    [void][IO.Directory]::CreateDirectory($folder)
+    $name = "MechrevoControl-Setup-$candidateVersion.exe"
+    $source = Join-Path "$repo\dist" $name
+    $bundle = Join-Path $folder $name
+    [IO.File]::Copy($source,$bundle)
+    if ((Get-FileHash -LiteralPath $bundle).Hash -cne (Get-FileHash -LiteralPath $source).Hash) {
+        throw 'Standalone installer copy mismatch'
+    }
+    Push-Location -LiteralPath $folder
+    try {
+        & $bundle --unattended --no-shortcuts --no-desktop-shortcut --no-startup --no-launch
+        if ($LASTEXITCODE) { throw "Hosted single-file setup failed ($LASTEXITCODE)" }
+    } finally { Pop-Location }
 }
 function Assert-InstalledPackage($Package,$Version) {
     $product = Get-ProductService
@@ -85,7 +105,7 @@ function Assert-InstalledPackage($Package,$Version) {
 function Read-HostedSnapshot {
     $json = [Mechrevo.Installer.Transport]::Request('Mechrevo.Control.v1',$false,12000)
     $row = ConvertFrom-Json $json
-    if ($row.serviceVersion -cne '2.0.0' -or !$row.instanceId -or $row.revision -lt 1 -or
+    if ($row.serviceVersion -cne $candidateVersion -or !$row.instanceId -or $row.revision -lt 1 -or
         $row.dailySmooth -ne $false -or $row.policy -cne 'manual') {
         throw 'Unexpected first snapshot on the hosted server'
     }
@@ -124,7 +144,7 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
             if ($clock.Elapsed.TotalSeconds -ge 20) { throw "No $Version window or exit endpoint" }
             Start-Sleep -Milliseconds 100
         } while ($true)
-        if ($Version -eq '2.0.0') {
+        if ($Version -eq $candidateVersion) {
             $samples = @(& "$repo\analysis\Measure-Native.ps1" -Phase Open -Samples 1)
             $expected = @{ Service=(Get-ProductService).ProcessId; Tray=$children[0].Id; Window=$children[1].Id }
             foreach ($component in $expected.Keys) {
@@ -150,7 +170,7 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
 }
 
 Assert-NoProfileEntries
-Install-HostedPackage $legacyDir
+Install-LegacyPackage
 Assert-InstalledPackage $legacyDir '1.1.0'
 $recovery = [Mechrevo.Installer.Recovery]::Capture()
 $controller = Get-Service -Name MechrevoControl -ErrorAction Stop
@@ -164,7 +184,7 @@ try {
         $ops.ManifestHash = (Get-FileHash -LiteralPath "$candidateDir\PayloadManifest.psd1").Hash
         $ops.WriteArp = {
             if ((Get-ProductService).State -cne 'Running' -or
-                [Diagnostics.FileVersionInfo]::GetVersionInfo("$target\MechrevoCheck.exe").FileVersion -cne '2.0.0') {
+                [Diagnostics.FileVersionInfo]::GetVersionInfo("$target\MechrevoCheck.exe").FileVersion -cne $candidateVersion) {
                 throw 'The new service did not start before the rollback test'
             }
             throw 'CI injected ARP failure'
@@ -178,11 +198,11 @@ try {
         Assert-InstalledPackage $legacyDir '1.1.0'
         if ([Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'Recovery actions changed during rollback' }
         Write-Host 'Verified rollback after the native service had started.'
-        Test-DesktopHandoff '1.1.0' { Install-HostedPackage $candidateDir }
-        Assert-InstalledPackage $candidateDir '2.0.0'
+        Test-DesktopHandoff '1.1.0' { Install-StandaloneBundle }
+        Assert-InstalledPackage $candidateDir $candidateVersion
         if ($registration.IsInvalid -or $registration.IsClosed -or
             [Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'The upgrade did not preserve the service' }
-        Write-Host 'Verified 1.1.0 to 2.0.0 in-place upgrade with the same service and recovery policy.'
+        Write-Host "Verified single-file 1.1.0 to $candidateVersion upgrade with the same service and recovery policy."
     } finally { if ($registration) { $registration.Dispose() } }
 
     # Exercise the production ACL unchanged. A non-interactive runner must
@@ -210,11 +230,11 @@ try {
     $controller.Start()
     $controller.WaitForStatus('Running',[TimeSpan]::FromSeconds(20))
     if ($canConnect -and (Read-HostedSnapshot) -eq $before) { throw 'Restart did not change the service instance' }
-    Assert-InstalledPackage $candidateDir '2.0.0'
+    Assert-InstalledPackage $candidateDir $candidateVersion
     Write-Host 'Verified native SCM stop and restart.'
 } finally { $controller.Dispose() }
 
-Test-DesktopHandoff '2.0.0' {
+Test-DesktopHandoff $candidateVersion {
     $lua = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA).EnableLUA
     Write-Host "Hosted server policy EnableLUA=$lua"
     $notice = @(& "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended)

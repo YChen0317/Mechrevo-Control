@@ -101,7 +101,7 @@ public static class ReleaseFiles
 
     public static void Publish(string[] from, string[] to, string[] expected)
     {
-        if (from.Length != 3 || to.Length != 3 || expected.Length != 3) throw new ArgumentException();
+        if (from.Length != 4 || to.Length != from.Length || expected.Length != from.Length) throw new ArgumentException();
         using (var tx = CreateTransaction(IntPtr.Zero, IntPtr.Zero, 0, 0, 0, 0, "Mechrevo release"))
         {
             if (tx.IsInvalid) throw new Win32Exception();
@@ -116,7 +116,7 @@ public static class ReleaseFiles
             catch (Exception error)
             {
                 if (!RollbackTransaction(tx))
-                    throw new IOException("Release failed, rollback unconfirmed. Check all three packages. " +
+                    throw new IOException("Release failed, rollback unconfirmed. Check all four packages. " +
                         new Win32Exception().Message, error);
                 throw new IOException("Release transaction failed and rolled back. Original packages unchanged. " +
                     error.Message, error);

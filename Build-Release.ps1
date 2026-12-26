@@ -43,6 +43,7 @@ $work = Join-Path $dist ('release-' + [guid]::NewGuid().ToString('N'))
 $back = Join-Path $work "Mechrevo-$InstallerVersion.zip"
 $front = Join-Path $work "MechrevoControl-Frontend-$InstallerVersion.zip"
 $tray = Join-Path $work 'MechrevoTray.exe'
+$bundle = Join-Path $work "MechrevoControl-Setup-$InstallerVersion.exe"
 $package = Join-Path $work "MechrevoControl-$InstallerVersion.zip"
 try {
     [void][IO.Directory]::CreateDirectory($work)
@@ -112,18 +113,36 @@ try {
         if ((Get-FileHash -LiteralPath $zip).Hash -ne $digests[$zip]) { throw "Candidate changed during verification: $zip" }
         Write-Host "Verified file SHA-256 and CRC: $zip"
     }
+    # The complete, verified ZIP is a managed resource, not a separate download.
+    $source = [IO.File]::ReadAllText("$root\installer\SetupBundle.cs").Replace('__ZIP_SHA256__',$digests[$package])
+    [IO.File]::WriteAllText("$work\SetupBundle.cs",$source,$utf8)
+    $xml = [IO.File]::ReadAllText("$root\frontend\app.manifest").Replace('MechrevoControl.Frontend','MechrevoControl.Setup')
+    $manifestPath = "$work\Setup.manifest"
+    [IO.File]::WriteAllText($manifestPath,$xml,[Text.UTF8Encoding]::new($false))
+    & $csc /nologo /langversion:5 /utf8output /codepage:65001 /warnaserror+ /target:exe /platform:x64 /optimize+ /r:System.IO.Compression.dll "/resource:$package,MechrevoControl.zip" "/out:$bundle" "$work\SetupBundle.cs"
+    if ($LASTEXITCODE) { throw 'Single-file installer compilation failed' }
+    # Reuse the window's full icon group and asInvoker manifest. Only the
+    # existing, pinned machine stage in Setup.ps1 requests UAC.
+    [NativeResources]::Stamp($bundle,$InstallerVersion,$manifestPath)
+    $embedded = & $bundle --verify
+    if ($LASTEXITCODE -ne 0 -or [string]$embedded -cne $digests[$package]) {
+        throw 'Embedded package failed verification'
+    }
+    $candidates += $bundle
+    $digests[$bundle] = (Get-FileHash -LiteralPath $bundle -Algorithm SHA256).Hash
     & (Join-Path $root 'backend\Test.ps1')
     & (Join-Path $root 'frontend\Test.ps1') -ReleaseTests
     & (Join-Path $root 'tray\Test.ps1')
     & (Get-WindowsPowerShell) -NoProfile -ExecutionPolicy Bypass -File "$root\installer\Test-Installer.ps1" -PackageRoot (Join-Path $work "MechrevoControl-$InstallerVersion")
     if ($LASTEXITCODE) { throw 'Installer tests failed' }
     $final = @("$dist\MechrevoControl-$InstallerVersion.zip","$root\backend\dist\Mechrevo-$InstallerVersion.zip","$root\frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip")
-    $expected = @(foreach ($zip in $candidates) { $digests[$zip] })
+    $final += Join-Path $dist ([IO.Path]::GetFileName($bundle))
+    $expected = @(foreach ($file in $candidates) { $digests[$file] })
     [ReleaseFiles]::Publish($candidates,$final,$expected)
     try {
         for ($i=0; $i -lt $final.Count; $i++) {
             $hash = (Get-FileHash -LiteralPath $final[$i]).Hash
-            if ($hash -ne $expected[$i]) { throw "Published ZIP mismatch: $($final[$i])" }
+            if ($hash -ne $expected[$i]) { throw "Published package mismatch: $($final[$i])" }
             Write-Host ("{0}  {1}" -f $hash,$final[$i])
         }
         $lines = @(foreach ($file in $final) {

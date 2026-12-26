@@ -95,7 +95,7 @@ fn stamped_native_service_accepts_frontend_rpc_and_both_streams_read_only() {
         }
         thread::sleep(Duration::from_millis(120));
     };
-    assert_eq!(initial.service_version.as_deref(), Some("2.0.0"));
+    assert_eq!(initial.service_version.as_deref(), Some("2.1.0"));
     assert_eq!(initial.device_generation, Some(0));
     assert_eq!(initial.keyboard_backlight, None);
     for (key, _) in CORE.into_iter().chain(EXTRA).chain(FIRMWARE) {

@@ -1,6 +1,6 @@
-机械革命控制台 2.0.0 · Windows x64 · IPC v1
+机械革命控制台 2.1.0 · Windows x64 · IPC v1
 
-请解压到本地文件夹，以普通用户运行。统一包请双击 Setup.cmd。
+使用普通用户双击 MechrevoControl-Setup-2.1.0.exe 即可安装或升级。若下载的是统一 ZIP，请完整解压到本地文件夹后双击 Setup.cmd。
 开始菜单和桌面快捷方式通过 MechrevoTray.exe --open 打开主窗。关窗后主窗进程退出，托盘继续接收热键。托盘菜单可退出托管。
 独立前端包请双击 MechrevoControl.exe。未安装服务时可运行 Start-Demo.cmd，在“演示实验室”体验 12 个场景和 7 种热键提示。演示不访问真实硬件，不改用户配置。
 

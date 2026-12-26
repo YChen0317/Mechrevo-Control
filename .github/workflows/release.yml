@@ -2,16 +2,15 @@ name: Draft Windows Release
 
 on:
   push:
-    tags: ['v*']
     # A release branch lets the owner test a draft before tagging or merging.
-    branches: ['release/v2.0.0']
+    branches: ['release/v2.1.0']
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: draft-mechrevo-v2.0.0
+  group: draft-mechrevo-v2.1.0
   cancel-in-progress: false
 
 jobs:
@@ -33,7 +32,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:
-          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          name: mechrevo-windows-2.1.0-${{ github.run_id }}
           path: release-output
       - name: Publish only to a draft and verify every attached byte
         shell: powershell
