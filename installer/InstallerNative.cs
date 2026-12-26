@@ -15,6 +15,18 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Mechrevo.Installer
 {
+    public static class Shell
+    {
+        [DllImport("shell32.dll", ExactSpelling = true)]
+        private static extern void SHChangeNotify(int eventId, uint flags, IntPtr item1, IntPtr item2);
+
+        public static void RefreshIcons()
+        {
+            // The icon at the existing shortcut path and index has changed.
+            SHChangeNotify(0x08000000 /* SHCNE_ASSOCCHANGED */, 0 /* SHCNF_IDLIST */, IntPtr.Zero, IntPtr.Zero);
+        }
+    }
+
     // Pin the ProgramData child before trusting its ACL. Both attributes and
     // security come from the same non-following, non-delete-sharing handle.
     public sealed class StoreLease : IDisposable

@@ -10,6 +10,7 @@ const MAX: usize = 65_536;
 #[derive(Debug, PartialEq)]
 pub struct Settings {
     pub osd: bool,
+    pub light: bool,
     pub duration: u32,
     pub auto: bool,
 }
@@ -25,6 +26,7 @@ impl Settings {
     fn decode(value: &Json) -> Self {
         Self {
             osd: value.get("osdEnabled").boolean().unwrap_or(true),
+            light: value.get("theme").text() == Some("light"),
             duration: value
                 .get("osdDurationMs")
                 .integer()
@@ -204,7 +206,7 @@ mod tests {
         let mut s = Settings::load(path).0;
         fs::write(
             &temp.0,
-            br#"{"osdEnabled":false,"osdDurationMs":2500,"autoRefreshByPower":true}"#,
+            br#"{"theme":"light","osdEnabled":false,"osdDurationMs":2500,"autoRefreshByPower":true}"#,
         )
         .unwrap();
         assert!(s.reload(path).unwrap());
@@ -212,11 +214,14 @@ mod tests {
             s,
             Settings {
                 osd: false,
+                light: true,
                 duration: 2500,
                 auto: true
             }
         );
+        fs::write(&temp.0, br#"{"theme":"dark","autoRefreshByPower":true}"#).unwrap();
         assert!(!s.reload(path).unwrap());
+        assert!(!s.light);
         fs::write(&temp.0, b"broken").unwrap();
         assert!(s.reload(path).is_err());
         assert!(s.auto);
@@ -226,6 +231,7 @@ mod tests {
             s,
             Settings {
                 osd: true,
+                light: false,
                 duration: 1800,
                 auto: false
             }
@@ -239,13 +245,13 @@ mod tests {
         let mut s = Settings::load(path).0;
         s.toggle_osd(path, false).unwrap();
         assert!(!Settings::load(path).0.osd);
-        fs::write(&temp.0,br#"{"closeToTray":false,"showCpuFrequency":true,"other":[null,0,0.0],"osdEnabled":false}"#).unwrap();
+        fs::write(&temp.0,br#"{"theme":"light","closeToTray":false,"showCpuFrequency":true,"other":[null,0,0.0],"osdEnabled":false}"#).unwrap();
         let old = File::open(&temp.0).unwrap();
         s.toggle_osd(path, false).unwrap();
         assert!(s.osd);
         assert_eq!(
             fs::read_to_string(&temp.0).unwrap(),
-            r#"{"closeToTray":false,"showCpuFrequency":true,"other":[null,0,0.0],"osdEnabled":true}"#
+            r#"{"theme":"light","closeToTray":false,"showCpuFrequency":true,"other":[null,0,0.0],"osdEnabled":true}"#
         );
         assert!(
             io::read_to_string(old)
