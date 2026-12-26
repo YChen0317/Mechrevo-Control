@@ -1,0 +1,47 @@
+import { Osd } from "state.slint";
+import { Icon, Icons } from "icons.slint";
+
+// Identical content in the standalone window, demo and tray software surface.
+export component Toast inherits Rectangle {
+    in property <Osd> data;
+    private property <color> accent: data.tone == 1 ? #76ceff : data.tone == 2 ? #ffbb71 :
+        data.tone == 3 ? #55dec0 : data.tone == 4 ? #b8b2ff : #c0cbd7;
+    private property <bool> detailed: data.value.character-count > 12;
+    width: 288px; height: 76px;
+    background: #20252bf2; border-radius: 12px; border-width: 1px; border-color: #ffffff32;
+    Icon {
+        x: 17px; width: 28px; ink: root.accent; stroke-width: 1.8px;
+        commands: root.data.title == "键盘背光" ? Icons.key :
+            root.data.title == "触摸板" ? Icons.touch :
+            root.data.title == "性能档位" ? Icons.power :
+            root.data.title == "选档策略" ? Icons.auto :
+            root.data.title == "日用流畅" ? Icons.smooth :
+            root.data.title == "麦克风静音键" ? Icons.mic :
+            root.data.title == "刷新率切换键" || root.data.title == "屏幕刷新率" ? Icons.screen :
+            root.data.title == "Win 键锁" || root.data.title == "Fn 锁定" ? Icons.lock : Icons.info;
+    }
+    Text {
+        x: 60px; y: root.detailed ? 7px : 12px; width: parent.width - 72px; height: 20px;
+        text: root.data.title; color: #c5d0db; font-size: 13px; overflow: elide;
+    }
+    Text {
+        x: 60px; y: root.detailed ? 27px : 32px; height: root.detailed ? 41px : 30px;
+        width: root.data.level >= 0 ? 117px : parent.width - 72px;
+        text: root.data.value; color: #f7faff; font-size: root.detailed ? 13px : 18px;
+        font-weight: root.detailed ? 400 : 600; wrap: char-wrap; overflow: elide;
+    }
+    if root.data.level >= 0: Rectangle {
+        x: 190px; width: 78px;
+        for i in 3: Rectangle {
+            x: i * 27px; width: 22px; height: 6px; border-radius: 3px;
+            background: root.data.level > 0 && i <= root.data.level ? root.accent : #586574;
+        }
+    }
+}
+
+export component Overlay inherits Window {
+    in property <Osd> data;
+    background: transparent; no-frame: true;
+    default-font-family: "Microsoft YaHei UI";
+    Toast { data: root.data; }
+}

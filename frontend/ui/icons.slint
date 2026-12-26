@@ -1,0 +1,30 @@
+// One 24-unit grid for navigation, settings rows and the tray overlay.
+export global Icons {
+    out property <string> power: "M13 2L4 14h7l-1 8 10-12h-7l1-8z";
+    out property <string> screen: "M4 4H20Q22 4 22 6V15Q22 17 20 17H4Q2 17 2 15V6Q2 4 4 4ZM7 21h10M12 17v4";
+    out property <string> shield: "M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z M8 11l3 3 5-5";
+    out property <string> gear: "M10 2h4l.7 2.6 2.1.9 2.4-1.3 2.1 3.6-1.9 1.9.2 2.3-.2 2.3 1.9 1.9-2.1 3.6-2.4-1.3-2.1.9L14 22h-4l-.7-2.6-2.1-.9-2.4 1.3-2.1-3.6 1.9-1.9-.2-2.3.2-2.3-1.9-1.9 2.1-3.6 2.4 1.3 2.1-.9z M12 8.5a3.5 3.5 0 1 0 .01 0";
+    out property <string> lab: "M8 3h8M10 3v6L4 19q-1 2 2 2h12q3 0 2-2L14 9V3M7 14h10";
+    out property <string> refresh: "M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6";
+    out property <string> sun: "M12 7a5 5 0 1 1-.01 0M12 1v3M12 20v3M1 12h3M20 12h3M4 4l2 2M18 18l2 2M20 4l-2 2M6 18l-2 2";
+    out property <string> moon: "M20 14A9 9 0 0 1 10 3A9 9 0 1 0 20 14Z";
+    out property <string> cpu: "M5 5h14v14H5zM9 9h6v6H9zM9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3";
+    out property <string> leaf: "M5 18C0 6 14 6 20 3C22 15 16 22 5 18ZM3 21L15 10";
+    out property <string> auto: "M4 9a8.5 8.5 0 0 1 15-2l1 2m0-5v5h-5M20 15a8.5 8.5 0 0 1-15 2l-1-2m0 5v-5h5";
+    out property <string> smooth: "M2 13h5L11 4l3 16 3-7h5";
+    out property <string> lock: "M6 10h12q2 0 2 2v7q0 2-2 2H6q-2 0-2-2v-7q0-2 2-2ZM7 10V8a5 5 0 0 1 10 0v2M12 14v3";
+    out property <string> key: "M4 6h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8q0-2 2-2ZM5 10h2m2 0h2m2 0h2m2 0h2M5 13h2m2 0h2m2 0h2m2 0h2M8 16h8";
+    out property <string> touch: "M4 4h16q2 0 2 2v12q0 2-2 2H4q-2 0-2-2V6q0-2 2-2ZM2 15h20M12 15v5";
+    out property <string> mic: "M9 6a3 3 0 1 1 6 0v6a3 3 0 1 1-6 0ZM5 11v1a7 7 0 0 0 14 0v-1M12 19v3";
+    out property <string> bell: "M3 17q2-2 2-5v-2a7 7 0 0 1 14 0v2q0 3 2 5H3ZM9 19a3 3 0 0 0 6 0M12 1v2";
+    out property <string> check: "M4 12l5 5L20 6";
+    out property <string> info: "M12 2a10 10 0 1 1-.01 0M12 10v7M12 6v2";
+    out property <string> start: "M12 2v11M6 5a9 9 0 1 0 12 0";
+    out property <string> tray: "M4 15h4l2 3h4l2-3h4M2 15l4-10h12l4 10v6H2z";
+}
+export component Icon inherits Path {
+    in property <color> ink;
+    width: 20px; height: self.width;
+    viewbox-width: 24; viewbox-height: 24;
+    fill: transparent; stroke: ink; stroke-width: 1.6px;
+}

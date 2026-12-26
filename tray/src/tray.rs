@@ -92,6 +92,7 @@ unsafe extern "system" {
 }
 #[link(name = "user32")]
 unsafe extern "system" {
+    fn SetProcessDpiAwarenessContext(context: isize) -> i32;
     fn SetProcessDPIAware() -> i32;
     fn RegisterClassW(class: *const WindowClass) -> u16;
     fn RegisterWindowMessageW(message: *const u16) -> u32;
@@ -221,7 +222,7 @@ impl App {
     }
     fn show(&mut self, card: Card) {
         if self.settings.osd {
-            self.osd.show(self.hwnd, card, self.settings.duration)
+            self.osd.show(card, self.settings.duration)
         }
     }
     fn changed(&mut self) {
@@ -264,7 +265,7 @@ impl App {
     fn warning(&mut self, title: &'static str, text: &str) {
         let n = warning_data(self.hwnd, title, text);
         if unsafe { Shell_NotifyIconW(1, &n) } == 0 {
-            self.osd.show(self.hwnd, Card::message(title, text), 3500);
+            self.osd.show(Card::message(title, text), 3500);
         }
     }
 
@@ -616,7 +617,10 @@ impl Drop for Window {
 
 fn window() -> io::Result<Window> {
     unsafe {
-        SetProcessDPIAware();
+        if SetProcessDpiAwarenessContext(-4) == 0 {
+            // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+            SetProcessDPIAware();
+        }
         let name = wide("MechrevoControl.Tray.Window");
         let class = WindowClass {
             style: 0,
@@ -750,7 +754,7 @@ pub fn run(
         signals: signals.clone(),
         rates,
         client: client.clone(),
-        osd: Osd::default(),
+        osd: Osd::new(hwnd, cfg.allow_elevated),
         lock: WinLock::default(),
         menu: None,
     };
@@ -763,7 +767,6 @@ pub fn run(
     }
     if cfg.demo {
         app.osd.show(
-            hwnd,
             Card::hotkey("keyboardBacklight", Some("high")),
             app.settings.duration,
         )

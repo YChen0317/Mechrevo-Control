@@ -1,61 +1,75 @@
 import { P, Ui, Action, Tile } from "state.slint";
-import { Label, Sub, Heading, Card, Well, Pill, Switch, Button, Dot } from "controls.slint";
+import { Label, Sub, Heading, Panel, Rule, Dot, Button } from "controls.slint";
+import { Icons } from "icons.slint";
 
-component Kpi inherits Well {
-    in property <Tile> tile;
-    Sub { x: 11px; y: 9px; width: parent.width - 20px; text: root.tile.title; }
+component Reading inherits Rectangle {
+    in property <Tile> data;
+    Sub { x: 14px; y: parent.height / 2 - 33px; width: parent.width - 20px; text: root.data.title; }
     Label {
-        x: 11px; y: (parent.height - 24px) / 2; height: 24px;
-        width: parent.width - 20px; text: root.tile.value; font-size: parent.width < 135px ? 14px : 16px;
-        color: root.tile.tone > 0 ? P.tone(root.tile.tone) : P.ink; font-weight: 600;
+        x: 14px; width: parent.width - 20px;
+        text: root.data.value; font-size: 16px; font-weight: 600;
     }
-    Sub { x: 11px; y: parent.height - 27px; width: parent.width - 19px; text: root.tile.note; color: P.muted; font-size: 10px; }
+    Sub {
+        x: 14px; y: parent.height / 2 + 14px; width: parent.width - 20px;
+        text: root.data.note; color: P.muted;
+    }
+    TouchArea {
+        changed has-hover => {
+            Ui.hint = self.has-hover && (root.data.note.character-count > 8 || root.data.value.character-count > 10) ?
+                root.data.title + "   " + root.data.value + "   " + root.data.note : "";
+        }
+    }
 }
+
 export component Sensors inherits Rectangle {
-    property <length> top-h: 154px + (self.height - 550px) * 0.26;
-    property <length> last-h: 150px + (self.height - 550px) * 0.24;
-    Card {
-        y: 0; height: root.top-h;
-        Heading { x: 15px; y: 12px; text: "电池健康与固件限充"; }
-        Sub { x: 15px; y: 35px; text: "Dove4 Rev05 限充写入缺少零值保护，仅支持读取"; }
-        Pill { x: parent.width - self.width - 14px; y: 14px; text: Ui.metrics.health; tone: self.text == "健康度不可用" ? 0 : 3; }
-        for tile[i] in Ui.health: Kpi {
-            x: 13px + i * (self.width + 8px); y: 59px; width: (parent.width - 50px) / 4; height: parent.height - 72px; tile: tile;
-        }
+    property <length> group: min(104px, 80px + (self.height - 564px) * 0.16);
+    Heading { x: 0; y: 2px; text: "电池健康"; }
+    Heading {
+        x: parent.width - 220px; y: 2px; width: 220px; horizontal-alignment: right;
+        text: Ui.metrics.health; color: Ui.metrics.health == "健康度不可用" ? P.sub : P.positive;
     }
-    Card {
-        y: root.top-h + 10px; height: parent.height - root.top-h - root.last-h - 20px;
-        Heading { x: 15px; y: 13px; text: "固件与系统传感"; }
+    health := Panel {
+        y: 34px; height: root.group + 46px;
+        property <length> unit: (self.width - 16px) / 4.3;
+        for item[i] in Ui.health: Reading {
+            x: 4px + i * health.unit; y: 3px; width: i == 3 ? 1.3 * health.unit : health.unit;
+            height: root.group; data: item;
+        }
+        Rule { y: root.group + 5px; }
+        Sub { x: 18px; y: parent.height - 31px; width: parent.width - 36px; text: "当前设备仅支持查看充电限制。"; }
+    }
+    Heading { x: 0; y: health.y + health.height + 17px; text: "传感器与设备"; }
+    Button {
+        x: parent.width - 166px; width: 166px; y: health.y + health.height + 12px;
+        text: "刷新并查询 Wi-Fi 名称"; symbol: Icons.refresh;
+        tap => { Ui.action(Action.session-refresh, 0); }
+    }
+    readings := Panel {
+        y: health.y + health.height + 55px; height: 2 * root.group + 48px;
+        property <length> unit: (self.width - 12px) / 4;
+        for item[i] in Ui.sensors: Reading {
+            x: 4px + mod(i,4) * readings.unit; width: readings.unit;
+            y: 3px + floor(i / 4) * root.group; height: root.group;
+            data: item;
+        }
+        Rule { y: root.group + 3px; }
+        Rule { y: 2 * root.group + 6px; }
         Sub {
-            x: 147px; width: parent.width - 163px; y: 15px; text: "风扇 / EC TSR4 / VBUS 保留原始值，不做未标定换算";
-            horizontal-alignment: right;
-        }
-        for sample[i] in Ui.sensors: Kpi {
-            width: (parent.width - 50px) / 4; height: (parent.height - 67px) / 2;
-            x: 13px + mod(i,4) * (self.width + 8px);
-            y: 46px + floor(i / 4) * (self.height + 8px);
-            tile: sample;
+            x: 18px; y: parent.height - 31px; width: parent.width - 36px;
+            text: Ui.dock.message == "" ? "标注为原始值的读数未经校准。" : Ui.dock.message;
         }
     }
-    Card {
-        y: parent.height - root.last-h; height: root.last-h;
-        Heading { x: 15px; y: 12px; text: "热键流与原生 OSD 提示"; }
-        Sub { x: 15px; y: 35px; width: parent.width - 188px; text: Ui.status.hosted ? "常驻托盘以 GDI 绘制提示，当前窗口同步配置" : "独立模式在窗口内显示提示，关闭窗口后停止"; }
-        Label { x: parent.width - 140px; y: 17px; text: "本应用 OSD"; }
-        Switch { x: parent.width - 58px; y: 15px; name: "本应用 OSD"; on: Ui.prefs.osd; enabled: Ui.prefs.can-edit; tap => { Ui.action(Action.osd,0); } }
-        Label { x: 15px; y: 67px; text: "显示时长"; }
-        Rectangle {
-            x: 82px; y: 59px; height: 34px; width: 220px; border-radius: 11px; background: P.track;
-            for ms[i] in [1200,1800,2500]: Button {
-                x: 3px + i * 72px; width: 70px; height: 28px; text: (ms / 1000) + " 秒"; selected: Ui.prefs.duration == ms;
-                enabled: Ui.prefs.osd && Ui.prefs.can-edit; tap => { Ui.action(Action.duration,ms); }
-            }
-        }
-        Pill { x: parent.width - self.width - 16px; y: 65px; tone: Ui.metrics.hot ? 3 : 2; text: Ui.metrics.stream; }
-        Well {
-            x: 14px; y: 104px; width: parent.width - 28px; height: parent.height - 117px;
-            Dot { x: 12px; background: Ui.metrics.hot ? P.emerald : P.muted; }
-            Label { x: 28px; width: parent.width - 42px; text: Ui.metrics.key; color: P.sub; }
+    Heading { x: 0; y: readings.y + readings.height + 16px; text: "设备与热键"; }
+    Panel {
+        y: readings.y + readings.height + 47px; height: parent.height - self.y;
+        Sub { x: 17px; y: 10px; width: parent.width - 30px; text: Ui.metrics.firmware; }
+        Sub { x: 17px; y: 33px; width: parent.width - 30px; text: Ui.metrics.key; }
+        Rule { y: 63px; }
+        Dot { x: 17px; y: 63px + (parent.height - 63px - self.height) / 2; background: Ui.metrics.hot ? P.positive : P.amber; }
+        Label { x: 34px; y: 63px + (parent.height - 63px - self.height) / 2; text: Ui.metrics.stream; }
+        Button {
+            x: parent.width - 160px; width: 144px; y: 63px + (parent.height - 63px - self.height) / 2;
+            text: "屏幕提示设置"; symbol: Icons.bell; tap => { Ui.navigate(3); }
         }
     }
 }

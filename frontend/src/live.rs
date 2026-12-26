@@ -30,7 +30,7 @@ use std::{
 
 enum Msg {
     Stream(Stream),
-    Pair(u64, Result<(Box<Snapshot>, Caps)>),
+    Pair(u64, bool, Result<(Box<Snapshot>, Caps)>),
     Confirmation(u64, Result<Box<Snapshot>>),
     Session(u64, bool, Result<Box<Session>>),
     Done(Command, u64, u64, Result<()>),
@@ -58,12 +58,12 @@ pub struct Live {
     epoch: Arc<AtomicU64>,
     reading: bool,
     again: bool,
+    manual_read: bool,
     session_reading: bool,
     session_again: Option<bool>,
     session_id: u64,
     requests: [Arc<OrderedDeviceWrites>; 9],
     first: [u64; 9],
-    radios: [Permit; 2],
     auto_ac: Option<bool>,
     ticks: u32,
     last_pair: Instant,
@@ -83,12 +83,12 @@ impl Live {
             epoch: Default::default(),
             reading: false,
             again: false,
+            manual_read: false,
             session_reading: false,
             session_again: None,
             session_id: 0,
             requests: Default::default(),
             first: Default::default(),
-            radios: Default::default(),
             auto_ac: None,
             ticks: 0,
             last_pair: Instant::now(),
@@ -146,6 +146,7 @@ impl Live {
             return;
         }
         self.reading = true;
+        let manual = std::mem::take(&mut self.manual_read);
         let (opt, stop, mail, ticket) = (
             opt.clone(),
             self.stop.clone(),
@@ -155,6 +156,7 @@ impl Live {
         thread::spawn(move || {
             mail.send(Msg::Pair(
                 ticket,
+                manual,
                 pipe::read(&opt, &stop).map(|(s, c)| (Box::new(s), c)),
             ));
         });
@@ -247,39 +249,17 @@ impl Live {
     }
     pub fn other(&mut self, v: &mut View, a: Action) {
         match a {
-            Action::Refresh => self.refresh(&v.opt),
-            Action::SessionRefresh => self.session(&v.opt, true),
-            Action::WifiPage | Action::BluetoothPage if !v.opt.isolated() => {
-                let uri = if a == Action::WifiPage {
-                    "ms-settings:network-wifi"
-                } else {
-                    "ms-settings:bluetooth"
-                };
-                if let Err(e) = native::shell::settings(uri) {
-                    v.message = e
-                }
+            Action::Refresh => {
+                self.manual_read = true;
+                self.refresh(&v.opt);
             }
+            Action::SessionRefresh => self.session(&v.opt, true),
             _ => (),
         }
     }
     pub fn command(&mut self, v: &mut View, cmd: Command) {
         if v.opt.isolated() || !v.enable() {
             return;
-        }
-        let mut consent = None;
-        if let Command::Set(kind @ (Switch::Wifi | Switch::Bluetooth), _) = cmd {
-            let Some(guard) = self.radios[usize::from(kind == Switch::Bluetooth)].try_enter()
-            else {
-                v.message = "上一项无线电操作仍在等待系统确认".into();
-                return;
-            };
-            match native::radio::request_access(guard) {
-                Ok(p) => consent = Some(p),
-                Err(e) => {
-                    v.message = e;
-                    return;
-                }
-            }
         }
         let slot = cmd.slot();
         let order = self.requests[slot].clone();
@@ -300,34 +280,20 @@ impl Live {
             epoch: ticket,
             first: self.first[slot],
         };
-        let slider = matches!(cmd, Command::Volume(_) | Command::Brightness(_));
-        match cmd {
-            Command::Brightness(n) => v.brightness = Some(n),
-            Command::Volume(n) => v.volume = Some(n),
-            _ => (),
-        }
         v.busy[slot] = true;
         v.message = "正在确认…".into();
-        let start = move || {
-            if !order.current(seq) || stop.wait(0) {
-                return;
-            }
-            thread::spawn(move || {
-                let valid = || {
-                    !stop.wait(0) && order.current(seq) && ticket == epoch.load(Ordering::Acquire)
-                };
-                if let Some(result) = order.run(seq, batch, cmd, expected, |before| {
-                    native::write_session(&opt, cmd, before, consent, &stop, &valid)
-                }) {
-                    mail.send(Msg::Done(cmd, seq, ticket, result));
-                }
-            });
-        };
-        if slider {
-            Timer::single_shot(Duration::from_millis(120), start)
-        } else {
-            start()
+        if !order.current(seq) || stop.wait(0) {
+            return;
         }
+        thread::spawn(move || {
+            let valid =
+                || !stop.wait(0) && order.current(seq) && ticket == epoch.load(Ordering::Acquire);
+            if let Some(result) = order.run(seq, batch, cmd, expected, |before| {
+                native::write_session(&opt, cmd, before, None, &stop, &valid)
+            }) {
+                mail.send(Msg::Done(cmd, seq, ticket, result));
+            }
+        });
     }
     fn update_session(
         &mut self,
@@ -348,9 +314,9 @@ impl Live {
                     }
                     if details {
                         v.message = if s.wifi_connected == Some(true) && s.ssid.is_none() {
-                            "已连接，SSID 不可用"
+                            "已连接，无法获取网络名称"
                         } else {
-                            "会话已刷新"
+                            "设备信息已刷新"
                         }
                         .into()
                     }
@@ -472,7 +438,7 @@ impl Live {
                 self.auto_ac = None;
                 self.session(&v.opt, false);
             }
-            Msg::Pair(ticket, result) => {
+            Msg::Pair(ticket, manual, result) => {
                 self.reading = false;
                 if ticket == self.epoch.load(Ordering::Acquire) {
                     match result {
@@ -488,7 +454,7 @@ impl Live {
                                     .as_ref()
                                     .is_none_or(|old| old.timestamp != s.timestamp);
                             let watts = s.package_w;
-                            if v.device.confirm(*s, caps) && sample {
+                            if v.device.confirm_read(*s, caps, manual) && sample {
                                 if new {
                                     v.history = Default::default();
                                     self.epoch.fetch_add(1, Ordering::AcqRel);
@@ -543,18 +509,13 @@ impl Live {
                 }
                 v.busy[slot] = false;
                 self.session_id += 1;
-                match cmd {
-                    Command::Volume(_) => v.volume = None,
-                    Command::Brightness(_) => v.brightness = None,
-                    _ => (),
-                }
                 v.message = match result {
                     Ok(()) if ticket == self.epoch.load(Ordering::Acquire) && v.enable() => {
                         // Only a successful native readback reaches this branch.
                         v.session.apply_confirmed(cmd);
-                        "已读回确认".into()
+                        String::new()
                     }
-                    Ok(()) => "连接已改变，请核对会话实态".into(),
+                    Ok(()) => "连接已改变，请刷新后确认设置".into(),
                     Err(e) => e,
                 };
                 self.session(&v.opt, false);

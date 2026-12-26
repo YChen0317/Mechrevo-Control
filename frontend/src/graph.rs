@@ -30,7 +30,7 @@ impl History {
         0.92 - value / self.scale() * 0.82
     }
     pub fn image(&self, performance: bool, light: bool) -> Image {
-        Image::from_rgba8_premultiplied(self.pixels(688, 164, performance, light))
+        Image::from_rgba8_premultiplied(self.pixels(1120, 196, performance, light))
     }
     pub fn pixels(
         &self,
@@ -44,10 +44,10 @@ impl History {
         let mut buf = SharedPixelBuffer::new(w, h);
         let pixels = buf.make_mut_bytes();
         let rgb = match (performance, light) {
-            (false, false) => [56, 189, 248],
-            (false, true) => [2, 132, 199],
-            (true, false) => [245, 158, 11],
-            (true, true) => [217, 119, 6],
+            (false, false) => [118, 206, 255],
+            (false, true) => [0, 100, 182],
+            (true, false) => [255, 187, 113],
+            (true, true) => [153, 80, 0],
         };
         let mut blend = |x: i32, y: i32, color: [u8; 3], opacity: f32| {
             if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 {
@@ -59,20 +59,6 @@ impl History {
                 pixels[i + j] = (pixels[i + j] as f32 * (1. - a) + c as f32 * a).round() as u8;
             }
         };
-        for value in [30., 17.] {
-            let y = self.y(value) * h as f32;
-            let base = if light {
-                [71, 85, 105]
-            } else {
-                [148, 163, 184]
-            };
-            for x in 0..w as i32 {
-                if x % 16 < 8 {
-                    blend(x, y as i32, base, 0.23 * (1. - y.fract()));
-                    blend(x, y as i32 + 1, base, 0.23 * y.fract());
-                }
-            }
-        }
         let n = self.0.len();
         if n == 0 {
             return buf;

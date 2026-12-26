@@ -306,6 +306,22 @@ try {
         Expect-Failure { Invoke-SetupStages $sourceDir $target $mock } 'Injected UAC' 'UAC cancellation with read-only tray and demo WPF'
         Check (($state.ResumeArgs -join '|') -ceq '--no-writes --pipe=Test.01_A-b|--demo --minimized') 'Preserve demo, read-only and private pipe settings on resume'
         $state.Resumed=@()
+        & {
+            $renderer=[pscustomobject]@{Path=$wpfPath;Renderer=$true;Events=@();CommandLine=('"{0}" --render-osd 96 3 2 "键盘背光" "高亮"' -f $wpfPath)}
+            $window=[pscustomobject]@{Path=$wpfPath;Renderer=$false;Events=@($windowExit);CommandLine=('"{0}" --window-only --pipe=Test.42' -f $wpfPath)}
+            $state.Apps=@($renderer,$window)
+            $entries=@(Get-RunningEntries $target $mock)
+            Check ($entries.Count -eq 1 -and $entries[0].Arguments -ceq '--window-only --pipe=Test.42') 'An OSD frame does not mask the running window or its private endpoint'
+            Resume-InstalledEntries $entries $target $mock
+            Check (!$state.Resumed.Count) 'A live window still prevents duplicate recovery'
+            $state.Apps=@($renderer)
+            Check (@(Get-RunningEntries $target $mock).Count -eq 0) 'A renderer alone never creates a restart entry'
+            Resume-InstalledEntries $entries $target $mock
+            Check ($state.Resumed.Count -eq 1 -and $state.Resumed[0] -ceq $wpfPath -and $state.ResumeArgs[-1] -ceq '--window-only --pipe=Test.42') 'A later OSD frame does not suppress window recovery'
+            Expect-Failure { Stop-SessionFrontends $target $false $mock.SessionApps { throw 'Unexpected renderer event' } 5 -RequireExit } '安装目录中的应用仍在运行' 'An in-use renderer still blocks file removal without claiming an exit event'
+            $state.Resumed=@()
+            $state.ResumeArgs=@()
+        }
         $state.Apps=@(@{Path=$wpfPath;Events=@($windowExit);CommandLine=('"{0}" --demo' -f $wpfPath)})
         $state.Fault='permissions'
         Expect-Failure { Invoke-SetupStages $sourceDir $target $mock } 'Injected permissions' 'Machine failure before publication preserves its error'
@@ -1345,6 +1361,13 @@ throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认。')
         $portable=@(Get-SessionFrontends)
         & {
             function Get-CimInstance {
+                @{ Name='MechrevoControl.exe'; ExecutablePath="$sourceDir\MechrevoControl.exe"; ProcessId=8; CreationDate=[datetime]::UtcNow; CommandLine='"C:\Some Path\MechrevoControl.exe" "--render-osd" 96 0 -1 "Fn 锁定" "状态未知"' }
+            }
+            $frame=Get-SessionFrontends
+            Check ($frame.Renderer -and $frame.Events.Count -eq 0 -and !$portable[0].Renderer -and !$portable[1].Renderer) 'The native argv parser distinguishes the one-shot renderer from both normal applications'
+        }
+        & {
+            function Get-CimInstance {
                 @{ Name='MechrevoControl.exe'; ExecutablePath="$sandbox\v1.0.0\MechrevoControl.exe"; ProcessId=9; CreationDate=[datetime]::UtcNow; CommandLine='app.exe --allow-elevated' }
             }
             Check ((Get-SessionFrontends).Events[0] -ceq $windowExit) 'Use archived 1.0.0 file version for the real command-line adapter'
@@ -1465,6 +1488,14 @@ throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认。')
             } finally { $evt.Dispose() }
         }
         Check ([Mechrevo.Installer.Desktop]::ExitEvents($false,'app.exe --demo')[0] -ceq 'Local\MechrevoControl.Frontend.Exit.Demo') 'Preserve legacy demo exit'
+        $renderer='"C:\Some Path\MechrevoControl.exe" --render-osd 144 3 2 "键盘背光" "高亮"'
+        $rendererEvents=[Mechrevo.Installer.Desktop]::ExitEvents($false,$renderer)
+        Check ($null -ne $rendererEvents -and $rendererEvents.Count -eq 0) 'The offscreen OSD renderer owns no frontend exit event'
+        Check ([Mechrevo.Installer.Desktop]::ExitEvents($false,'app.exe --demo --render-osd')[0] -ceq 'Local\MechrevoControl.Frontend.Exit.Demo') 'Only a leading renderer option bypasses normal instance selection'
+        foreach ($arg in '--RENDER-OSD','--render-osd-extra','--render-osd=96') {
+            Check ([Mechrevo.Installer.Desktop]::ExitEvents($false,"app.exe $arg")[0] -ceq $windowExit) "The private renderer selector is exact and case-sensitive ($arg)"
+        }
+        Check ([Mechrevo.Installer.Desktop]::ExitEvents($true,$renderer)[0] -ceq $trayExit) 'The renderer option is exclusive to the frontend'
         foreach ($line in $null,'','  ') {
             Check ($null -eq [Mechrevo.Installer.Desktop]::ExitEvents($false,$line) -and
                 $null -eq [Mechrevo.Installer.Desktop]::ExitEvents($true,$line)) 'Unreadable or blank command lines do not imply production'

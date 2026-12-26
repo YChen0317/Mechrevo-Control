@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #[cfg(windows)]
 mod live;
+mod osd_renderer;
 #[cfg(test)]
 mod render_tests;
 mod view;
@@ -13,6 +14,7 @@ slint::slint! {
     #[edition = "1.19"]
     export { Ui, Action, Status, Metrics, Dock, OptionsView, Osd, Tile } from "../ui/state.slint";
     export { Dashboard } from "../ui/dashboard.slint";
+    export { Overlay } from "../ui/osd.slint";
 }
 struct Controller {
     view: View,
@@ -22,7 +24,7 @@ struct Controller {
 }
 impl Controller {
     fn toast(&self, app: &Dashboard, data: Osd) {
-        if !self.view.prefs.osd {
+        if !self.view.opt.demo && !self.view.prefs.osd {
             return;
         }
         app.global::<Ui>().set_osd(data);
@@ -40,17 +42,16 @@ impl Controller {
     fn action(&mut self, app: &Dashboard, a: Action, n: i32) {
         let v = &mut self.view;
         if a == Action::Report && !v.opt.diagnostic {
-            let text = v.report_text();
             #[cfg(windows)]
             {
-                v.report = mechrevo_control::native::shell::export(&text).map_or_else(
+                v.report = mechrevo_control::native::shell::export(&v.report_text()).map_or_else(
                     |e| format!("导出失败 · {e}"),
                     |path| path.display().to_string(),
                 );
             }
             #[cfg(not(windows))]
             {
-                v.report = format!("演示报告已生成 · {} 字节，桌面导出需 Windows", text.len());
+                v.report = "请在 Windows 上导出报告。".into();
             }
             return;
         }
@@ -61,7 +62,6 @@ impl Controller {
         }
         if a == Action::Hotkey && v.opt.demo {
             if let Some(key) = v.demo.hotkey(&mut v.device, n as usize) {
-                v.prefs.osd = true;
                 self.toast(app, view::osd(&key));
             }
             return;
@@ -70,16 +70,14 @@ impl Controller {
             if v.opt.demo {
                 let result = v.demo.apply(&mut v.device, c);
                 v.device.failed = result.is_err();
-                v.device.feedback = result
-                    .err()
-                    .unwrap_or_else(|| "演示通道 · 已确认控制读回".into());
+                v.device.feedback = result.err().unwrap_or_else(|| "设置已更新".into());
             } else {
                 #[cfg(windows)]
                 self.live.write(v, c);
             }
             return;
         }
-        if let Some(cmd) = v.command(a, n) {
+        if let Some(cmd) = v.command(a) {
             if v.opt.demo {
                 v.session.apply_confirmed(cmd);
             } else {
@@ -101,10 +99,10 @@ impl Controller {
             _ => None,
         };
         if let Some(change) = change {
-            if a != Action::Theme && (v.opt.diagnostic || v.device.stale.is_some()) {
+            if a != Action::Theme && !v.enable() {
                 return;
             }
-            if v.opt.isolated() || v.device.stale.is_some() {
+            if v.opt.isolated() || !v.enable() {
                 v.prefs.local(change)
             } else {
                 #[cfg(windows)]
@@ -121,11 +119,16 @@ impl Controller {
         }
         if v.opt.demo {
             if a == Action::Refresh {
+                if v.device.online() && v.device.failed {
+                    v.device.failed = false;
+                    v.device.feedback.clear();
+                }
                 v.demo.advance(&mut v.device, &mut v.history);
             }
             if a == Action::SessionRefresh {
-                v.message = "已刷新演示会话".into();
+                v.message = "演示数据已刷新".into();
             }
+            #[cfg(windows)]
             return;
         }
         #[cfg(windows)]
@@ -199,6 +202,13 @@ fn run() -> Result<()> {
     result
 }
 fn main() {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|arg| arg == "--render-osd") {
+        if osd_renderer::run(args).is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(msg) = run() {
         #[cfg(windows)]
         mechrevo_control::native::window::alert(&msg);

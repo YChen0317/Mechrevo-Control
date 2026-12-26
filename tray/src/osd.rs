@@ -1,7 +1,10 @@
+mod renderer;
+
 use crate::gdi::Dib;
 use crate::surface::{self, AMBER as ORANGE, EMERALD as GREEN, GRAY as MUTED, INDIGO, SKY as BLUE};
 use crate::win::{self, Handle, Hwnd, Point, Rect, layout, wide};
 use std::ptr::{null, null_mut};
+use std::task::Poll;
 use std::time::Instant;
 
 pub const TIMER: usize = 1;
@@ -80,6 +83,45 @@ struct Size {
     h: i32,
 }
 layout!(Size, 8, 4, w = 0, h = 4);
+
+impl Size {
+    fn at(dpi: i32) -> Self {
+        let px = |n| (n * dpi + 48) / 96;
+        Self {
+            w: px(surface::WIDTH),
+            h: px(surface::HEIGHT),
+        }
+    }
+    fn bytes(&self) -> usize {
+        (self.w * self.h * 4) as usize
+    }
+    fn position(&self, work: &Rect, dpi: i32) -> Point {
+        let available = (work.bottom - work.top - self.h).max(0);
+        Point {
+            x: work.left + (work.right - work.left - self.w).max(0) / 2,
+            y: work.top + (available - 64 * dpi / 96).max(0),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct MonitorInfo {
+    size: u32,
+    screen: Rect,
+    work: Rect,
+    flags: u32,
+}
+layout!(
+    MonitorInfo,
+    40,
+    4,
+    size = 0,
+    screen = 4,
+    work = 20,
+    flags = 36
+);
+
 #[repr(C)]
 struct Blend {
     op: u8,
@@ -101,14 +143,18 @@ unsafe extern "system" {
         blend: *const Blend,
         flags: u32,
     ) -> i32;
-    fn SystemParametersInfoW(action: u32, param: u32, out: *mut Rect, flags: u32) -> i32;
-    fn GetDpiForSystem() -> u32;
+    fn GetForegroundWindow() -> Hwnd;
+    fn MonitorFromWindow(hwnd: Hwnd, flags: u32) -> Handle;
+    fn GetMonitorInfoW(monitor: Handle, info: *mut MonitorInfo) -> i32;
+    fn GetDpiForWindow(hwnd: Hwnd) -> u32;
+    fn SetWindowTextW(hwnd: Hwnd, text: *const u16) -> i32;
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
 }
 
-fn render(card: &Card, scale: i32) -> Option<(Dib, Size)> {
+// Native fallback for restricted diagnostics, a missing sibling or a failed render.
+fn fallback(card: &Card, scale: i32) -> Option<Dib> {
     let px = |n: i32| (n * scale + 48) / 96;
-    let (w, h) = (px(surface::WIDTH), px(surface::HEIGHT));
+    let Size { w, h } = Size::at(scale);
     let mut dib = Dib::new(w, h)?;
     let line = |y1, y2| Rect {
         left: px(30),
@@ -119,12 +165,65 @@ fn render(card: &Card, scale: i32) -> Option<(Dib, Size)> {
     dib.text(card.title, px(13), 500, line(7, 32))?;
     dib.text(&card.status, px(19), 600, line(32, 65))?;
     surface::shade(dib.pixels(), w, scale, card.accent, card.level);
-    Some((dib, Size { w, h }))
+    Some(dib)
+}
+
+struct Target {
+    hwnd: Hwnd,
+    work: Rect,
+    dpi: i32,
+}
+impl Target {
+    fn foreground() -> Option<Self> {
+        let mut monitor = MonitorInfo {
+            size: size_of::<MonitorInfo>() as u32,
+            ..Default::default()
+        };
+        // Create the hidden popup on the actual destination monitor first.
+        // Its own DPI is correct even when the foreground app is DPI-unaware.
+        let hwnd = unsafe {
+            let handle = MonitorFromWindow(GetForegroundWindow(), 1); // MONITOR_DEFAULTTOPRIMARY
+            if GetMonitorInfoW(handle, &mut monitor) == 0 {
+                return None;
+            }
+            let work = &monitor.work;
+            win::CreateWindowExW(
+                // WS_EX_LAYERED | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE
+                0x80000 | 0x20 | 8 | 0x80 | 0x08000000,
+                wide("STATIC").as_ptr(),
+                null(),
+                0x80000000, // WS_POPUP, initially hidden
+                work.left + (work.right - work.left) / 2,
+                work.top + (work.bottom - work.top) / 2,
+                1,
+                1,
+                0,
+                null_mut(),
+                win::GetModuleHandleW(null()),
+                null_mut(),
+            )
+        };
+        if hwnd == 0 {
+            return None;
+        }
+        let dpi = unsafe { GetDpiForWindow(hwnd) }.clamp(96, 384) as i32;
+        Some(Self {
+            hwnd,
+            work: monitor.work,
+            dpi,
+        })
+    }
+}
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe {
+            win::DestroyWindow(self.hwnd);
+        }
+    }
 }
 
 struct Frame {
-    hwnd: Hwnd,
-    owner: Hwnd,
+    target: Target,
     dib: Dib,
     size: Size,
     pos: Point,
@@ -141,7 +240,7 @@ impl Frame {
         };
         unsafe {
             UpdateLayeredWindow(
-                self.hwnd,
+                self.target.hwnd,
                 null_mut(),
                 &self.pos,
                 &self.size,
@@ -153,90 +252,145 @@ impl Frame {
             ) != 0
         }
     }
+}
+
+struct Request {
+    card: Card,
+    duration: u32,
+}
+struct Pending {
+    request: Request,
+    target: Target,
+    job: renderer::Job,
+}
+
+pub struct Osd {
+    owner: Hwnd,
+    diagnostic: bool,
+    pending: Option<Pending>,
+    next: Option<Request>,
+    frame: Option<Frame>,
+}
+impl Osd {
+    pub fn new(owner: Hwnd, diagnostic: bool) -> Self {
+        Self {
+            owner,
+            diagnostic,
+            pending: None,
+            next: None,
+            frame: None,
+        }
+    }
     fn timer(&self, ms: u32) -> bool {
         unsafe { win::SetTimer(self.owner, TIMER, ms, null_mut()) != 0 }
     }
-}
-impl Drop for Frame {
-    fn drop(&mut self) {
+    pub fn hide(&mut self) {
         unsafe {
             win::KillTimer(self.owner, TIMER);
-            win::DestroyWindow(self.hwnd);
+        }
+        self.next = None;
+        self.pending = None;
+        self.frame = None;
+    }
+    pub fn show(&mut self, card: Card, duration: u32) {
+        let request = Request { card, duration };
+        // Bound a burst to one in-flight renderer and the most recent request.
+        // Its predecessor is discarded even if its frame eventually succeeds.
+        if self.pending.is_some() {
+            self.next = Some(request);
+        } else {
+            self.start(request);
         }
     }
-}
-
-#[derive(Default)]
-pub struct Osd(Option<Frame>);
-impl Osd {
-    pub fn hide(&mut self) {
-        self.0 = None;
-    }
-    pub fn show(&mut self, owner: Hwnd, card: Card, duration: u32) {
+    fn start(&mut self, request: Request) {
         self.hide();
-        let mut area = Rect::default();
-        if unsafe { SystemParametersInfoW(48, 0, &mut area, 0) } == 0 {
+        let Some(target) = Target::foreground() else {
             return;
+        };
+        // --allow-elevated forbids all launches, even under a normal token.
+        if !self.diagnostic
+            && let Some(job) = renderer::Job::start(&request.card, target.dpi)
+            && self.timer(16)
+        {
+            self.pending = Some(Pending {
+                request,
+                target,
+                job,
+            });
+        } else {
+            self.present(request, target, None);
         }
-        let scale = unsafe { GetDpiForSystem() }.clamp(96, 384) as i32;
-        let Some((dib, size)) = render(&card, scale) else {
-            return;
+    }
+    fn present(&mut self, request: Request, target: Target, pixels: Option<Vec<u8>>) {
+        let size = Size::at(target.dpi);
+        let pos = size.position(&target.work, target.dpi);
+        let (dib, title) = if let Some(bytes) = pixels {
+            let Some(mut dib) = Dib::new(size.w, size.h) else {
+                return;
+            };
+            for (dst, src) in dib.pixels().iter_mut().zip(bytes.as_chunks::<4>().0) {
+                *dst = u32::from_le_bytes(*src);
+            }
+            (dib, "MechrevoControl.SlintOSD")
+        } else {
+            let Some(dib) = fallback(&request.card, target.dpi) else {
+                return;
+            };
+            (dib, "MechrevoControl.FallbackOSD")
         };
-        let pos = Point {
-            x: area.left + (area.right - area.left - size.w) / 2,
-            y: area.bottom - size.h - 64 * scale / 96,
-        };
-        // WS_EX_LAYERED | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE
-        let ex = 0x80000 | 0x20 | 8 | 0x80 | 0x08000000;
-        let hwnd = unsafe {
-            win::CreateWindowExW(
-                ex,
-                wide("STATIC").as_ptr(),
-                null(),
-                0x80000000,
-                pos.x,
-                pos.y,
-                size.w,
-                size.h,
-                0,
-                null_mut(),
-                win::GetModuleHandleW(null()),
-                null_mut(),
-            )
-        };
-        if hwnd == 0 {
-            return;
-        }
+        let hwnd = target.hwnd;
         let frame = Frame {
-            hwnd,
-            owner,
+            target,
             dib,
             size,
             pos,
             start: Instant::now(),
-            duration,
+            duration: request.duration,
         };
         // SHOWWINDOW | NOACTIVATE | NOMOVE | NOSIZE. A caller's hidden startup
-        // flags must not suppress the first OSD.
-        if frame.draw(255)
-            && frame.timer(duration - FADE)
+        // flags must not suppress the first OSD. Never activate or call ShowWindow.
+        if unsafe { SetWindowTextW(hwnd, wide(title).as_ptr()) } != 0
+            && frame.draw(255)
+            && self.timer(request.duration.saturating_sub(FADE))
             && unsafe { SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x53) } != 0
         {
-            self.0 = Some(frame);
+            self.frame = Some(frame);
+        } else {
+            self.hide();
         }
     }
     pub fn tick(&mut self) {
-        let Some(f) = &self.0 else { return };
+        if let Some(p) = &mut self.pending {
+            let Poll::Ready(pixels) = p.job.poll() else {
+                return;
+            };
+            let Pending {
+                request,
+                target,
+                job,
+            } = self.pending.take().unwrap();
+            drop(job);
+            unsafe {
+                win::KillTimer(self.owner, TIMER);
+            }
+            if let Some(next) = self.next.take() {
+                self.start(next);
+            } else {
+                self.present(request, target, pixels);
+            }
+            return;
+        }
+        let Some(f) = &self.frame else { return };
         let left = u128::from(f.duration).saturating_sub(f.start.elapsed().as_millis());
         if left > u128::from(FADE) {
-            if !f.timer(left as u32 - FADE) {
+            if !self.timer(left as u32 - FADE) {
                 self.hide()
             }
             return;
         } // stale timer after a rapid replacement
         let t = left as f32 / FADE as f32;
         let alpha = (255. * t * t * (3. - 2. * t)) as u8;
-        if alpha == 0 || !f.draw(alpha) || !f.timer(16) {
+        if alpha == 0 || !f.draw(alpha) || !self.timer(16) {
             self.hide()
         }
     }
@@ -245,6 +399,42 @@ impl Osd {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn target_physical_pixels_and_negative_monitor_coordinates() {
+        let work = Rect {
+            left: -1920,
+            top: -120,
+            right: 0,
+            bottom: 920,
+        };
+        for (dpi, w, h) in [
+            (96, 288, 76),
+            (120, 360, 95),
+            (132, 396, 105),
+            (144, 432, 114),
+            (168, 504, 133),
+            (192, 576, 152),
+            (384, 1152, 304),
+        ] {
+            let size = Size::at(dpi);
+            assert_eq!((size.w, size.h), (w, h));
+            assert_eq!(size.bytes(), (w * h * 4) as usize);
+            let pos = size.position(&work, dpi);
+            assert_eq!(pos.x + w / 2, -960);
+            assert_eq!(pos.y + h, 920 - 64 * dpi / 96);
+        }
+        let pos = Size::at(384).position(
+            &Rect {
+                left: -800,
+                top: -240,
+                right: 0,
+                bottom: 0,
+            },
+            384,
+        );
+        assert_eq!((pos.x, pos.y), (-800, -240));
+    }
 
     // Exercise the compositor entirely in memory. No window or physical display.
     #[test]
@@ -265,8 +455,9 @@ mod tests {
             ]
         };
         let draw = |scale| {
-            let (mut dib, size) =
-                render(&Card::hotkey("keyboardBacklight", Some("high")), scale).unwrap();
+            let size = Size::at(scale);
+            let mut dib =
+                fallback(&Card::hotkey("keyboardBacklight", Some("high")), scale).unwrap();
             let pixels = dib.pixels();
             assert_eq!(pixels[0], 0);
             assert_eq!(pixels.len(), (size.w * size.h) as usize);
