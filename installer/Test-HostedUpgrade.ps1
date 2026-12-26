@@ -1,7 +1,7 @@
 #Requires -Version 5.1
 # CI-only machine test. Both desktop processes run as read-only observers.
 [CmdletBinding()]
-param()
+param([ValidateSet('0.6.0','1.0.0','1.1.0')][string]$LegacyVersion = '1.1.0')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
     $env:RUNNER_OS -cne 'Windows' -or ![Environment]::Is64BitProcess -or
@@ -30,9 +30,18 @@ Assert-CleanMachine
 if (Test-Path -LiteralPath $storePath) { throw 'Refusing an existing product data directory' }
 
 $repo = [IO.Path]::GetDirectoryName($PSScriptRoot)
-$oldZip = "$repo\dist\MechrevoControl-1.1.0.zip"
-if ((Get-FileHash -LiteralPath $oldZip).Hash -cne '5EAD39CAF2D990C3BCA6637A948FD3AB587AC10CD0A0C56F3EACEFC5164BC0BC') {
-    throw 'The archived installer is not the approved 1.1.0 package'
+$approved = @{
+    '0.6.0' = 'CC252876B7A68792C522B38895A183BA6A4785AE8626CE9270A400B7730B9706'
+    '1.0.0' = '55D7F2F7F8D52E596ACE46B9A837139AFA9EE9879FA10F062376FFA24339996E'
+    '1.1.0' = '5EAD39CAF2D990C3BCA6637A948FD3AB587AC10CD0A0C56F3EACEFC5164BC0BC'
+}
+$oldZip = if ($LegacyVersion -eq '0.6.0') {
+    "$repo\backend\dist\Mechrevo-0.6.0.zip"
+} else {
+    "$repo\dist\MechrevoControl-$LegacyVersion.zip"
+}
+if ((Get-FileHash -LiteralPath $oldZip).Hash -cne $approved[$LegacyVersion]) {
+    throw "The archived installer is not the approved $LegacyVersion package"
 }
 & "$PSScriptRoot\Verify-Packages.ps1" -Root $repo
 $stageBase = Join-Path $env:RUNNER_TEMP ('hosted-upgrade-' + [guid]::NewGuid().ToString('N'))
@@ -40,7 +49,7 @@ $legacyDir = Join-Path $stageBase 'legacy'
 $candidateDir = Join-Path $stageBase 'candidate'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::ExtractToDirectory($oldZip,$legacyDir)
-[IO.Compression.ZipFile]::ExtractToDirectory("$repo\dist\MechrevoControl-2.0.0.zip",$candidateDir)
+[IO.Compression.ZipFile]::ExtractToDirectory("$repo\dist\MechrevoControl-2.0.1.zip",$candidateDir)
 . "$candidateDir\InstallerCore.ps1"
 Import-InstallerNative $candidateDir
 
@@ -66,26 +75,32 @@ function Install-HostedPackage($Package) {
 }
 function Assert-InstalledPackage($Package,$Version) {
     $product = Get-ProductService
-    $entry = Get-ItemProperty -LiteralPath $arpPath
     if ($product.State -cne 'Running' -or $product.ProcessId -le 0 -or $product.StartMode -cne 'Auto' -or
-        $product.StartName -ne 'LocalSystem' -or $product.PathName -ne (Get-ServiceCommand $target) -or
-        $entry.DisplayVersion -cne $Version -or $entry.InstallLocation -ne $target -or
-        $entry.DisplayIcon -ne "$target\MechrevoControl.exe") { throw "SCM or uninstall entry mismatch for $Version" }
-    $hashes = Import-PowerShellDataFile -LiteralPath "$Package\PayloadManifest.psd1"
-    if ($hashes.Count -ne 15) { throw 'Expected 15 manifest entries' }
-    $hashes['MechrevoCheck.exe'] = $hashes['backend-tools\MechrevoCheck.exe']
+        $product.StartName -ne 'LocalSystem' -or $product.PathName -ne (Get-ServiceCommand $target)) { throw "SCM mismatch for $Version" }
+    if ($Version -eq '0.6.0') {
+        if (Test-Path -LiteralPath $arpPath) { throw 'Unexpected standalone service ARP entry' }
+        $hashes = @{ 'MechrevoCheck.exe' = (Get-FileHash -LiteralPath "$Package\MechrevoCheck.exe").Hash }
+    } else {
+        $entry = Get-ItemProperty -LiteralPath $arpPath
+        if ($entry.DisplayVersion -cne $Version -or $entry.InstallLocation -ne $target -or
+            $entry.DisplayIcon -ne "$target\MechrevoControl.exe") { throw "ARP mismatch for $Version" }
+        $hashes = Import-PowerShellDataFile -LiteralPath "$Package\PayloadManifest.psd1"
+        $expected = if ($Version -eq '1.0.0') { 14 } else { 15 }
+        if ($hashes.Count -ne $expected) { throw "Expected $expected manifest entries" }
+        $hashes['MechrevoCheck.exe'] = $hashes['backend-tools\MechrevoCheck.exe']
+    }
     if (@(Get-ChildItem -LiteralPath $target -Recurse -File -Force).Count -ne $hashes.Count) { throw 'Unexpected installed file count' }
     foreach ($item in $hashes.Keys) { Assert-PayloadDigest (Join-Path $target $item) $item $hashes }
     if ((Test-Path -LiteralPath "$storePath\tx.json") -or (Test-Path -LiteralPath "$storePath\daily-smooth-backup.json")) {
         throw 'Unexpected transaction journal or power backup'
     }
     Assert-NoProfileEntries
-    Write-Host "Verified installed $Version, all 16 file digests, running SCM process and ARP."
+    Write-Host "Verified installed $Version, all $($hashes.Count) file digests, running SCM process and ARP state."
 }
 function Read-HostedSnapshot {
     $json = [Mechrevo.Installer.Transport]::Request('Mechrevo.Control.v1',$false,12000)
     $row = ConvertFrom-Json $json
-    if ($row.serviceVersion -cne '2.0.0' -or !$row.instanceId -or $row.revision -lt 1 -or
+    if ($row.serviceVersion -cne '2.0.1' -or !$row.instanceId -or $row.revision -lt 1 -or
         $row.dailySmooth -ne $false -or $row.policy -cne 'manual') {
         throw 'Unexpected first snapshot on the hosted server'
     }
@@ -124,7 +139,7 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
             if ($clock.Elapsed.TotalSeconds -ge 20) { throw "No $Version window or exit endpoint" }
             Start-Sleep -Milliseconds 100
         } while ($true)
-        if ($Version -eq '2.0.0') {
+        if ($Version -eq '2.0.1') {
             $samples = @(& "$repo\analysis\Measure-Native.ps1" -Phase Open -Samples 1)
             $expected = @{ Service=(Get-ProductService).ProcessId; Tray=$children[0].Id; Window=$children[1].Id }
             foreach ($component in $expected.Keys) {
@@ -150,8 +165,18 @@ function Test-DesktopHandoff($Version,[scriptblock]$Action) {
 }
 
 Assert-NoProfileEntries
-Install-HostedPackage $legacyDir
-Assert-InstalledPackage $legacyDir '1.1.0'
+if ($LegacyVersion -eq '0.6.0') {
+    # Reproduce the standalone Install.cmd without its interactive pause.
+    # Explicit Administrators ownership keeps the legacy file protected
+    # even when the hosted machine uses a non-default owner for new files.
+    New-ProtectedDirectory $target
+    Copy-InstallerFile "$legacyDir\MechrevoCheck.exe" "$target\MechrevoCheck.exe" (New-WindowsOperations) $true
+    New-Service -Name MechrevoControl -BinaryPathName (Get-ServiceCommand $target) -StartupType Automatic | Out-Null
+    Start-Service -Name MechrevoControl
+} else {
+    Install-HostedPackage $legacyDir
+}
+Assert-InstalledPackage $legacyDir $LegacyVersion
 $recovery = [Mechrevo.Installer.Recovery]::Capture()
 $controller = Get-Service -Name MechrevoControl -ErrorAction Stop
 try {
@@ -164,7 +189,7 @@ try {
         $ops.ManifestHash = (Get-FileHash -LiteralPath "$candidateDir\PayloadManifest.psd1").Hash
         $ops.WriteArp = {
             if ((Get-ProductService).State -cne 'Running' -or
-                [Diagnostics.FileVersionInfo]::GetVersionInfo("$target\MechrevoCheck.exe").FileVersion -cne '2.0.0') {
+                [Diagnostics.FileVersionInfo]::GetVersionInfo("$target\MechrevoCheck.exe").FileVersion -cne '2.0.1') {
                 throw 'The new service did not start before the rollback test'
             }
             throw 'CI injected ARP failure'
@@ -175,14 +200,18 @@ try {
         } catch {
             if ($_.Exception.Message -cne 'CI injected ARP failure') { throw }
         }
-        Assert-InstalledPackage $legacyDir '1.1.0'
+        Assert-InstalledPackage $legacyDir $LegacyVersion
         if ([Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'Recovery actions changed during rollback' }
         Write-Host 'Verified rollback after the native service had started.'
-        Test-DesktopHandoff '1.1.0' { Install-HostedPackage $candidateDir }
-        Assert-InstalledPackage $candidateDir '2.0.0'
+        if ($LegacyVersion -eq '1.1.0') {
+            Test-DesktopHandoff $LegacyVersion { Install-HostedPackage $candidateDir }
+        } else {
+            Install-HostedPackage $candidateDir
+        }
+        Assert-InstalledPackage $candidateDir '2.0.1'
         if ($registration.IsInvalid -or $registration.IsClosed -or
             [Mechrevo.Installer.Recovery]::Capture() -cne $recovery) { throw 'The upgrade did not preserve the service' }
-        Write-Host 'Verified 1.1.0 to 2.0.0 in-place upgrade with the same service and recovery policy.'
+        Write-Host "Verified $LegacyVersion to 2.0.1 in-place upgrade with the same service and recovery policy."
     } finally { if ($registration) { $registration.Dispose() } }
 
     # Exercise the production ACL unchanged. A non-interactive runner must
@@ -210,11 +239,11 @@ try {
     $controller.Start()
     $controller.WaitForStatus('Running',[TimeSpan]::FromSeconds(20))
     if ($canConnect -and (Read-HostedSnapshot) -eq $before) { throw 'Restart did not change the service instance' }
-    Assert-InstalledPackage $candidateDir '2.0.0'
+    Assert-InstalledPackage $candidateDir '2.0.1'
     Write-Host 'Verified native SCM stop and restart.'
 } finally { $controller.Dispose() }
 
-Test-DesktopHandoff '2.0.0' {
+Test-DesktopHandoff '2.0.1' {
     $lua = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA).EnableLUA
     Write-Host "Hosted server policy EnableLUA=$lua"
     $notice = @(& "$PSHOME\powershell.exe" -NonInteractive -NoProfile -ExecutionPolicy Bypass -File "$target\Uninstall.ps1" -Unattended)

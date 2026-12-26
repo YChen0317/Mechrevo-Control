@@ -1,9 +1,11 @@
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\InstallerCore.ps1"
+if ($InstallerVersion -cnotmatch '^\d+\.\d+\.\d+$') { throw 'Invalid installer version' }
 $packages = @(
-    'dist\MechrevoControl-2.0.0.zip',
-    'backend\dist\Mechrevo-2.0.0.zip',
-    'frontend\dist\MechrevoControl-Frontend-2.0.0.zip'
+    "dist\MechrevoControl-$InstallerVersion.zip",
+    "backend\dist\Mechrevo-$InstallerVersion.zip",
+    "frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip"
 )
 $sums = Join-Path $Root 'SHA256SUMS.txt'
 $actual = [IO.File]::ReadAllLines($sums,[Text.UTF8Encoding]::new($false,$true))
