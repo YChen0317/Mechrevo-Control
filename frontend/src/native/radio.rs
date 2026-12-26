@@ -74,6 +74,10 @@ fn wlan(s: &mut Session, details: bool) {
         WlanCloseHandle(handle, None);
     }
 }
+fn bluetooth_present(state: Option<bool>, fallback: impl FnOnce() -> Option<bool>) -> Option<bool> {
+    // Win32 can report ERROR_NO_MORE_ITEMS while a WinRT radio is off.
+    state.map(|_| true).or_else(fallback)
+}
 fn bluetooth() -> Option<bool> {
     let params = BLUETOOTH_FIND_RADIO_PARAMS {
         dwSize: size_of::<BLUETOOTH_FIND_RADIO_PARAMS>() as u32,
@@ -157,7 +161,7 @@ pub fn read(s: &mut Session, details: bool, valid: &dyn Fn() -> bool) {
         s.wifi = unique(&radios, RadioKind::WiFi).and_then(state);
         s.bluetooth = unique(&radios, RadioKind::Bluetooth).and_then(state);
     }
-    s.bluetooth_present = bluetooth().or(s.bluetooth.map(|_| true));
+    s.bluetooth_present = bluetooth_present(s.bluetooth, bluetooth);
     wlan(s, details);
 }
 
@@ -220,5 +224,18 @@ pub fn set(
             return Ok(());
         }
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[test]
+fn disabled_radio_is_present_and_only_unknown_state_uses_win32() {
+    for on in [false, true] {
+        assert_eq!(
+            bluetooth_present(Some(on), || panic!("unneeded fallback")),
+            Some(true)
+        );
+    }
+    for fallback in [None, Some(false), Some(true)] {
+        assert_eq!(bluetooth_present(None, || fallback), fallback);
     }
 }

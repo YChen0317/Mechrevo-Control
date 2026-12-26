@@ -61,13 +61,15 @@ pub fn write_session(
     consent: Option<radio::Consent>,
     stop: &kernel::Event,
     valid: &dyn Fn() -> bool,
-) -> Result<()> {
+) -> Result<Command> {
     if opt.isolated() || stop.wait(0) || !valid() {
         return Err("请求已取消或当前为只读模式".into());
     }
     let _apartment = Apartment::enter(false)?;
     match cmd {
-        Command::Brightness(v) => monitor::set(v, expected.brightness, valid),
+        Command::Brightness(v) => {
+            return monitor::set(v, expected.brightness, valid).map(Command::Brightness);
+        }
         Command::Display(hz, auto) => {
             if auto.is_some() && (opt.window_only || kernel::ready(opt)) {
                 return Err("刷新率已由托盘管理".into());
@@ -91,5 +93,6 @@ pub fn write_session(
         Command::Volume(_) | Command::Set(Switch::Speaker | Switch::Mic, _) => {
             audio::set(cmd, expected, valid)
         }
-    }
+    }?;
+    Ok(cmd)
 }

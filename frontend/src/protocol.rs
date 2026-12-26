@@ -118,6 +118,40 @@ impl Snapshot {
     pub fn same_device(&self, b: &Self) -> bool {
         self.instance_id == b.instance_id && self.device_generation == b.device_generation
     }
+    // subscribeStatus carries readings, not a copy of getCapabilities.
+    // Only transitions to/from missing data can change sensor readability.
+    pub(crate) fn same_capabilities(&self, other: &Self) -> bool {
+        let readings = |s: &Self| {
+            [
+                s.ac.is_some(),
+                s.battery_percent.is_some(),
+                s.charging.is_some(),
+                s.package_w.is_some(),
+                s.cpu_mhz.is_some(),
+                s.cpu_percent.is_some(),
+                s.battery_rate_w.is_some(),
+                s.fan1_raw.is_some(),
+                s.fan2_raw.is_some(),
+                s.ec_temp_raw.is_some(),
+                s.acpi_temp_c.is_some(),
+                s.type_c_vbus_raw.is_some(),
+                s.battery_design_mwh.is_some(),
+                s.battery_full_mwh.is_some(),
+                s.battery_health_percent.is_some(),
+                s.battery_cycles.is_some(),
+                s.charge_limit_min.is_some()
+                    || s.charge_limit_max.is_some()
+                    || s.charge_mode.is_some(),
+                s.touchpad_enabled.is_some(),
+                s.fn_lock_raw.is_some(),
+                s.keyboard_backlight.is_some(),
+            ]
+        };
+        self.same_controls(other)
+            && self.mode_error == other.mode_error
+            && self.model == other.model
+            && readings(self) == readings(other)
+    }
     pub fn same_controls(&self, b: &Self) -> bool {
         self.same_device(b)
             && self.mode == b.mode
@@ -134,6 +168,11 @@ pub struct Capability {
     #[serde(default)]
     pub values: Option<Vec<String>>,
     pub reason: Option<String>,
+}
+impl Capability {
+    pub fn restore_only(&self) -> bool {
+        self.reason.as_deref() == Some("Restore saved power settings only")
+    }
 }
 pub type Caps = BTreeMap<String, Capability>;
 pub fn capabilities(value: Value) -> Result<Caps> {
@@ -182,7 +221,9 @@ impl Control {
                     && allowed(p.token())
                     && (s.policy != Some(p) || s.smart_on_battery != Some(bat))
             }
-            Self::Daily(on) => s.daily_smooth == Some(!on) && s.policy.is_some(),
+            Self::Daily(on) => {
+                s.daily_smooth == Some(!on) && s.policy.is_some() && (!on || !cap.restore_only())
+            }
         }
     }
     pub fn confirmed(self, result: &Value) -> bool {

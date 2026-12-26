@@ -8,8 +8,8 @@ pub const SCENARIOS: [&str; 12] = [
     "只读受限",
     "模拟断线旧快照",
     "恢复重连",
-    "全部不可用 (null)",
-    "合法零值 0% / 0.0 W",
+    "全部不可用",
+    "零值 0% / 0.0 W",
     "智能选档演示",
     "日用流畅演示",
     "模拟 0.4.0 后端",
@@ -39,9 +39,9 @@ pub const EXTRA: [(&str, &str); 8] = [
     ("batteryRateW", "电池功率"),
     ("fan1Raw", "风扇 1"),
     ("fan2Raw", "风扇 2"),
-    ("ecTempRaw", "EC TSR4"),
+    ("ecTempRaw", "EC 温度"),
     ("acpiTempC", "ACPI 温度"),
-    ("typeCVbusRaw", "VBUS"),
+    ("typeCVbusRaw", "Type-C 电压"),
     ("hotkeys", "固件热键"),
 ];
 pub const FIRMWARE: [(&str, &str); 8] = [
@@ -97,7 +97,7 @@ impl Demo {
             device_generation: Some(0),
             revision: self.revision,
             timestamp: clock::now(),
-            model: Some("无界 14 MAX".into()),
+            model: Some("WUJIE Series".into()),
             mode: Some(Mode::Balanced),
             policy: Some(if index == 8 {
                 Policy::Smart

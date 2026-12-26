@@ -44,7 +44,7 @@ impl Controller {
             #[cfg(windows)]
             {
                 v.report = mechrevo_control::native::shell::export(&text).map_or_else(
-                    |e| format!("导出失败 · {e}"),
+                    |_| "导出失败，请检查桌面写入权限".into(),
                     |path| path.display().to_string(),
                 );
             }
@@ -59,7 +59,7 @@ impl Controller {
             app.global::<Ui>().set_osd(Osd::default());
             return;
         }
-        if a == Action::Hotkey && v.opt.demo {
+        if a == Action::Hotkey && v.opt.demo && v.local_enabled() {
             if let Some(key) = v.demo.hotkey(&mut v.device, n as usize) {
                 v.prefs.osd = true;
                 self.toast(app, view::osd(&key));
@@ -97,14 +97,14 @@ impl Controller {
             Action::CloseTray if !v.opt.hosted(v.session.tray) && !v.opt.isolated() => {
                 Some(Change::Close(!p.close_to_tray))
             }
-            Action::AutoHz if v.enable() => Some(Change::AutoHz(!p.auto_hz)),
+            Action::AutoHz => Some(Change::AutoHz(!p.auto_hz)),
             _ => None,
         };
         if let Some(change) = change {
-            if a != Action::Theme && (v.opt.diagnostic || v.device.stale.is_some()) {
+            if !v.local_enabled() {
                 return;
             }
-            if v.opt.isolated() || v.device.stale.is_some() {
+            if v.opt.demo {
                 v.prefs.local(change)
             } else {
                 #[cfg(windows)]

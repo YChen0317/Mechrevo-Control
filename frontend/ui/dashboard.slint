@@ -27,9 +27,6 @@ component Nav inherits Hit {
     tap => { Ui.hint = ""; Ui.page = root.index; }
 }
 component Rail inherits Rectangle {
-    // Limit idle software compositing to ten small updates per second.
-    private property <int> pulse: 0;
-    Timer { interval: 100ms; running: true; triggered => { root.pulse = root.pulse < 19 ? root.pulse + 1 : 0; } }
     background: P.rail;
     Rectangle { x: parent.width - 1px; width: 1px; background: P.line; }
     Well {
@@ -46,7 +43,6 @@ component Rail inherits Rectangle {
         Dot {
             x: 12px;
             background: Ui.status.stale ? P.amber : Ui.status.online ? P.emerald : P.rose;
-            opacity: 0.72 + 0.28 * Math.cos(root.pulse * 18deg);
         }
         Label { x: 28px; width: parent.width - 62px; text: Ui.status.connection; font-size: 11px; font-weight: 600; }
         Refresh { x: parent.width - 34px; tap => { Ui.action(Action.refresh,0); } }
@@ -57,7 +53,7 @@ component Rail inherits Rectangle {
         Sub { x: 11px; text: Ui.status.tray; }
         Sub { x: 91px; text: Ui.status.version; color: P.muted; }
         theme := Hit {
-            name: Ui.light ? "切换曜石暗色" : "切换晨雾浅色";
+            name: Ui.light ? "切换深色外观" : "切换浅色外观"; enabled: Ui.prefs.can-edit;
             x: parent.width - 26px; height: 26px; width: 26px;
             Rectangle { border-radius: 7px; background: theme.hovered ? P.hover : transparent; }
             if Ui.light: Glyph { commands: "M20 14A9 9 0 0 1 10 3A9 9 0 1 0 20 14Z"; }
@@ -67,7 +63,6 @@ component Rail inherits Rectangle {
     }
 }
 export component Dashboard inherits Window {
-    private property <color> osd-ink: Ui.osd.tone == 1 ? #38BDF8 : Ui.osd.tone == 2 ? #F59E0B : Ui.osd.tone == 3 ? #10B981 : #6E809B;
     title: Ui.demo ? "机械革命控制台 · 演示通道" : Ui.diagnostic ? "机械革命控制台 · 只读诊断" : "机械革命控制台";
     preferred-width: 880px; preferred-height: 620px;
     min-width: 780px; min-height: 560px;
@@ -101,8 +96,8 @@ export component Dashboard inherits Window {
         }
         if Ui.page == 2: Flickable {
             x: 0; y: body.offset; width: parent.width; height: parent.height - body.offset;
-            content-height: max(self.height,674px);
-            Diagnostics { width: body.width; height: max(body.height - body.offset,674px); }
+            content-height: max(self.height, 556px);
+            Diagnostics { width: body.width; height: max(body.height - body.offset, 556px); }
         }
     }
     if Ui.hint != "": Well {
@@ -116,15 +111,27 @@ export component Dashboard inherits Window {
     }
     if Ui.osd.title != "": Rectangle {
         width: 288px; height: 76px; y: parent.height - self.height - 38px;
-        border-radius: 16px; border-color: #31405A; border-width: 1px;
-        background: rgba(14,19,29,0.94);
-        Rectangle { x: 15px; y: 1px; width: parent.width - 30px; height: 1px; background: #ffffff15; }
-        Rectangle { x: 16px; width: 4px; height: 40px; border-radius: 2px; background: root.osd-ink; }
-        Heading { x: 35px; y: 15px; text: Ui.osd.title; color: #F1F5F9; font-size: 16px; }
-        Label { x: 35px; y: 41px; text: Ui.osd.value; color: #94A3B8; }
+        border-radius: 16px; border-color: P.strong; border-width: 1px;
+        background: Ui.light ? rgba(248,250,252,0.96) : rgba(14,19,29,0.94);
+        drop-shadow-color: Ui.light ? rgba(0,0,0,0.18) : rgba(0,0,0,0.45);
+        drop-shadow-offset-y: 14px; drop-shadow-blur: 36px;
+        accessible-role: text; accessible-label: Ui.osd.title + " · " + Ui.osd.value;
+        Rectangle {
+            x: 16px; y: 1px; width: parent.width - 32px; height: 1px;
+            background: Ui.light ? rgba(255,255,255,0.88) : rgba(255,255,255,0.09);
+        }
+        Rectangle { x: 16px; width: 4px; height: 40px; border-radius: 2px; background: P.tone(Ui.osd.tone); }
+        Sub { x: 34px; y: 13px; text: Ui.osd.title; font-size: 12px; font-weight: 500; }
+        Heading {
+            x: 34px; y: 33px; height: 26px; width: Ui.osd.level >= 0 ? 158px : 238px;
+            text: Ui.osd.value; font-size: 17px; font-weight: 700;
+        }
         if Ui.osd.level >= 0: Rectangle {
-            x: 193px; width: 72px;
-            for n in 3: Rectangle { x: n * 25px; width: 20px; height: 6px; border-radius: 3px; background: n <= Ui.osd.level ? root.osd-ink : #31405A; }
+            x: 200px; y: 43px; width: 70px; height: 6px;
+            for n in 3: Rectangle {
+                x: n * 25px; width: 20px; height: 6px; border-radius: 3px;
+                background: n <= Ui.osd.level ? P.tone(Ui.osd.tone) : P.strong;
+            }
         }
     }
 }
