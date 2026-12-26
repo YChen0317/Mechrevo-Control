@@ -221,7 +221,8 @@ impl App {
     }
     fn show(&mut self, card: Card) {
         if self.settings.osd {
-            self.osd.show(self.hwnd, card, self.settings.duration)
+            self.osd
+                .show(self.hwnd, card, self.settings.duration, self.settings.light)
         }
     }
     fn changed(&mut self) {
@@ -264,7 +265,12 @@ impl App {
     fn warning(&mut self, title: &'static str, text: &str) {
         let n = warning_data(self.hwnd, title, text);
         if unsafe { Shell_NotifyIconW(1, &n) } == 0 {
-            self.osd.show(self.hwnd, Card::message(title, text), 3500);
+            self.osd.show(
+                self.hwnd,
+                Card::message(title, text),
+                3500,
+                self.settings.light,
+            );
         }
     }
 
@@ -766,6 +772,7 @@ pub fn run(
             hwnd,
             Card::hotkey("keyboardBacklight", Some("high")),
             app.settings.duration,
+            app.settings.light,
         )
     }
     APP.set(Some(app));

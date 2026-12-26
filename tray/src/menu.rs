@@ -93,8 +93,8 @@ impl Popup {
         root.item(BALANCED as usize, "平衡模式", 1);
         root.item(PERFORMANCE as usize, "性能模式", 1);
         root.separator();
-        root.item(SMART as usize, "智能选档（Smart）", 1);
-        root.item(DAILY as usize, "日用流畅（Daily Smooth）", 1);
+        root.item(SMART as usize, "智能选档", 1);
+        root.item(DAILY as usize, "日用流畅", 1);
         root.separator();
         let display = Display::read();
         let rates = Menu::new()?;
@@ -116,7 +116,7 @@ impl Popup {
         }
         root.item(LOCK as usize, "Win 键锁", flags(locked, !read_only));
         root.separator();
-        root.item(OSD as usize, "启用本应用 OSD 提示", flags(osd, true));
+        root.item(OSD as usize, "启用 OSD", flags(osd, true));
         root.separator();
         root.item(EXIT as usize, "退出", 0);
         Some(Self {
@@ -135,8 +135,7 @@ impl Popup {
         {
             self.locked = locked;
         }
-        self.root
-            .change(OSD, "启用本应用 OSD 提示", flags(osd, true));
+        self.root.change(OSD, "启用 OSD", flags(osd, true));
     }
 
     pub fn update(&mut self, d: &Device, busy: bool) {
@@ -160,16 +159,12 @@ impl Popup {
         }
         let smart = d.smart == Some(true);
         let daily = d.daily == Some(true);
-        shown &= self.root.change(
-            SMART,
-            "智能选档（Smart）",
-            flags(smart, can(Control::Smart(!smart))),
-        );
-        shown &= self.root.change(
-            DAILY,
-            "日用流畅（Daily Smooth）",
-            flags(daily, can(Control::Daily(!daily))),
-        );
+        shown &= self
+            .root
+            .change(SMART, "智能选档", flags(smart, can(Control::Smart(!smart))));
+        shown &= self
+            .root
+            .change(DAILY, "日用流畅", flags(daily, can(Control::Daily(!daily))));
         self.presented = if busy || !shown {
             Device::default()
         } else {

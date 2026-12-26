@@ -51,14 +51,41 @@ fn backlight(v: Option<&str>) -> &'static str {
         _ => "未知",
     }
 }
-fn mhz(v: f64) -> String {
-    let mut n = format!("{v:.0}");
+fn grouped(mut n: String) -> String {
     let mut i = n.len();
     while i > 3 {
         i -= 3;
         n.insert(i, ',');
     }
-    format!("{n} MHz")
+    n
+}
+fn reason_text(key: &str, reason: &str) -> &'static str {
+    match reason {
+        "Firmware mode unavailable" => "未能读取固件档位",
+        "Reading unavailable" | "OEM hotkey event source unavailable" | "模拟读数不可用" => {
+            "暂无读数"
+        }
+        "当前 BIOS 未通过写入验证" => "设备未通过验证",
+        "仅允许观察，固件写入已禁用" => "仅支持查看",
+        "Restore saved power settings only" => "仅可关闭并还原原有设置",
+        "Interactive client required" => "请在本机登录后操作",
+        "Device is busy or the preflight state changed" => "设备忙或状态已改变",
+        s if s.starts_with("KEEP_READ_ONLY") => match key {
+            "chargeLimit" => "仅支持查看限充状态",
+            "keyboardBacklight" => "按背光热键后更新",
+            "touchpadEnabled" => "请使用触摸板热键切换",
+            "fnLockRaw" => "显示原始锁定值",
+            _ => "此功能仅支持查看",
+        },
+        s if s.starts_with("Verified Dove4") => "设备未通过验证或无法读取",
+        s if s.starts_with("Smart stopped") => "智能选档已暂停",
+        s if s.starts_with("Daily Smooth backup") => "未找到可用的还原设置",
+        s if s.starts_with("Daily Smooth rollback") => "还原未确认，已保留备份",
+        s if s.starts_with("Requested state") || s.starts_with("Outcome unknown") => {
+            "未确认，未重试"
+        }
+        _ => "暂时不可用",
+    }
 }
 fn tile(
     title: &str,
@@ -118,7 +145,7 @@ pub fn osd(key: &Hotkey) -> Osd {
         ("performanceMode", Some("balanced")) => ("平衡", -1, 1),
         ("fnLock", Some("on")) => ("已锁定", -1, 2),
         ("fnLock", Some("off")) => ("已解锁", -1, 0),
-        _ => ("已收到按键，状态未知", -1, 0),
+        _ => ("状态未知", -1, 0),
     };
     Osd {
         title: ss(title),
@@ -159,8 +186,8 @@ impl View {
         self.message.clear();
         self.chart_stamp = None;
     }
-    pub fn enable(&self) -> bool {
-        self.device.online() && !self.opt.diagnostic && (!self.opt.demo || self.demo.scene != 3)
+    pub fn local_enabled(&self) -> bool {
+        !self.opt.diagnostic && (!self.opt.demo || self.demo.scene != 3)
     }
     pub fn control(&self, a: Action) -> Option<Control> {
         let s = self.device.snapshot.as_ref()?;
@@ -184,7 +211,7 @@ impl View {
         self.device.can_write(target).then_some(target)
     }
     pub fn command(&self, a: Action, n: i32) -> Option<Command> {
-        if !self.enable() {
+        if !self.local_enabled() {
             return None;
         }
         let s = &self.session;
@@ -204,7 +231,7 @@ impl View {
                     Action::Mic => Switch::Mic,
                     Action::Wifi => Switch::Wifi,
                     Action::Bluetooth => Switch::Bluetooth,
-                    Action::WinKey => Switch::WinKey,
+                    Action::WinKey if s.tray || self.opt.demo => Switch::WinKey,
                     Action::Startup => Switch::Startup,
                     _ => return None,
                 };
@@ -223,52 +250,56 @@ impl View {
         let stale = d.stale.is_some() && d.snapshot.is_some();
         let on = d.online();
         let opt = &self.opt;
-        let mut banner = vec![];
-        if opt.demo {
-            banner.push("演示通道 · 所有操作在内存中模拟，未连接真实设备".to_owned())
-        }
-        if opt.diagnostic {
-            banner.push("只读诊断 · 服务和会话写入均已禁用".to_owned())
-        }
-        if let Some(reason) = &d.stale {
-            if stale {
-                banner.insert(
-                    0,
-                    format!("旧快照 · {} · 写入已锁定 · {}", s.timestamp, reason),
-                );
-            } else {
-                banner.insert(0, format!("服务离线 · {reason}"))
-            }
-        }
+        let banner = if opt.diagnostic {
+            "只读诊断 · 已禁用写入"
+        } else if stale {
+            "服务已断开 · 当前为上次记录，重连后自动恢复"
+        } else if opt.demo {
+            "演示模式 · 模拟数据，未连接硬件"
+        } else if d.stale.is_some() {
+            "服务离线 · 正在重连"
+        } else {
+            ""
+        };
         let mode = s.mode.map_or("未知", Mode::label);
         let feedback = if d.pending {
-            "正在复核并等待固件读回…".into()
-        } else if !d.feedback.is_empty() {
-            d.feedback.clone()
+            "切换中…".into()
+        } else if d.failed {
+            "未确认，未重试".into()
+        } else if stale && s.mode.is_some() {
+            format!("上次：{mode}模式")
         } else if !on {
-            "等待服务确认最新读数".into()
-        } else if opt.diagnostic {
-            "诊断模式 · 写入已锁定".into()
-        } else if let Some(reason) = s
-            .mode_error
-            .as_ref()
-            .or_else(|| d.caps.get("mode").and_then(|c| c.reason.as_ref()))
-        {
-            reason.clone()
+            "等待服务连接".into()
+        } else if let Some(reason) = s.mode_error.as_deref() {
+            reason_text("mode", reason).into()
         } else if s.mode.is_none() {
-            "无法读取当前档位".into()
+            "未能读取固件档位".into()
         } else {
-            format!("已确认{mode}模式 · 写入失败不自动重试")
+            format!("当前：{mode}模式")
         };
         let smart = s.policy == Some(Policy::Smart);
+        // A valid restore-only backup is possible after a BIOS change.
+        // Never use it as proof of the current platform.
+        let dove4 = opt.demo
+            || ["mode", "policy", "dailySmooth"].iter().any(|key| {
+                d.caps
+                    .get(*key)
+                    .is_some_and(|c| c.writable && !c.restore_only())
+            });
         Status {
-            model: ss(s.model.as_deref().unwrap_or("型号未知")),
+            model: ss(match s.model.as_deref() {
+                Some("WUJIE Series") if dove4 => "无界 14 MAX",
+                Some(model) if !model.trim().is_empty() => model,
+                _ => "未知设备",
+            }),
             subtitle: ss(if opt.diagnostic {
-                "只读诊断 · IPC v1"
+                "只读诊断"
             } else if opt.demo {
-                "演示通道 · Dove4"
+                "演示通道"
+            } else if dove4 {
+                "Dove4 · OLED"
             } else {
-                "IPC v1 · Dove4"
+                "Windows 设备"
             }),
             mode: ss(mode),
             mode_index: match s.mode {
@@ -276,33 +307,28 @@ impl View {
                 Some(Mode::Performance) => 2,
                 None => 0,
             },
-            confirmed: ss(if s.mode.is_none() {
-                "未知".into()
+            confirmed: ss(if stale {
+                "上次记录"
+            } else if d.pending || d.failed || s.mode.is_none() {
+                "待确认"
             } else {
-                format!("{mode}模式")
+                "已确认"
             }),
             connection: ss(if on {
-                "IPC v1 · 已连接"
+                "已连接"
             } else if stale {
-                "旧快照 · 重连中"
+                "重连中"
             } else {
                 "服务离线"
             }),
             online: on,
             stale,
-            banner: ss(banner.join("  /  ")),
+            banner: ss(banner),
             hosted: self.session.tray,
             tray: ss(if self.session.tray {
-                "托盘托管中"
-            } else if opt.window_only {
-                "托盘离线"
+                "托盘托管"
             } else {
-                "独立模式"
-            }),
-            instance: ss(if s.instance_id.is_empty() {
-                "未知"
-            } else {
-                &s.instance_id
+                "独立运行"
             }),
             version: ss(concat!("v", env!("CARGO_PKG_VERSION"))),
             feedback: ss(feedback),
@@ -311,9 +337,9 @@ impl View {
             can_balance: self.control(Action::Balanced).is_some(),
             can_perform: self.control(Action::Performance).is_some(),
             policy: ss(match s.policy {
-                Some(Policy::Manual) => "手动固定",
-                Some(Policy::Smart) => "智能选档中",
-                None => "策略未知",
+                Some(Policy::Manual) => "手动",
+                Some(Policy::Smart) => "智能",
+                None => "未知",
             }),
             smart,
             smart_known: s.policy.is_some(),
@@ -329,12 +355,9 @@ impl View {
         let d = &self.device;
         let key = if let Some(key) = &d.last_key {
             let o = osd(key);
-            format!(
-                "最近热键 · {} {}   0x{:02X}   {}",
-                o.title, o.value, key.code, key.timestamp
-            )
+            format!("最近热键 · {} {} (0x{:02X})", o.title, o.value, key.code)
         } else {
-            "最近热键 · 暂无事件".into()
+            "暂无热键记录".into()
         };
         Metrics {
             watts: ss(label(s.package_w, |v| format!("{v:.1} W"))),
@@ -342,9 +365,11 @@ impl View {
                 "CPU {}",
                 label(s.cpu_percent, |v| format!("{v:.1}%"))
             )),
-            mhz: ss(label(s.cpu_mhz, mhz)),
+            mhz: ss(label(s.cpu_mhz, |v| {
+                format!("{} MHz", grouped(format!("{v:.0}")))
+            })),
             range: ss(label(self.history.range(), |(n, lo, hi)| {
-                format!("最近 {n} 次采样 · {lo:.1}–{hi:.1} W")
+                format!("{n} 次采样 · {lo:.1}–{hi:.1} W")
             })),
             y_17: self.history.y(17.),
             y_30: self.history.y(30.),
@@ -363,16 +388,14 @@ impl View {
             temp: ss(label(s.acpi_temp_c, |v| format!("{v:.1} °C"))),
             revision: ss(if s.revision == 0 {
                 "未知".into()
+            } else if let Some(g) = s.device_generation.filter(|&g| g > 0) {
+                format!("Rev {} · G{g}", s.revision)
             } else {
-                format!(
-                    "Rev {} · G{}",
-                    s.revision,
-                    s.device_generation.map_or("?".into(), |g| g.to_string())
-                )
+                format!("Rev {}", s.revision)
             }),
             sampled: ss(format!("采集时间 · {}", s.timestamp)),
             firmware: ss(format!(
-                "固件只读观察：触摸板 {} · 键盘背光 {}（热键更新） · Fn 锁 Raw {}",
+                "触摸板 {}  ·  键盘背光 {}  ·  Fn 锁 {}",
                 toggle(s.touchpad_enabled, "开启", "关闭"),
                 backlight(s.keyboard_backlight.as_deref()),
                 raw(s.fn_lock_raw)
@@ -398,10 +421,8 @@ impl View {
             (Some(true), None) => "已开启",
             _ => "未知",
         };
-        let win = if s.tray {
-            format!("托盘托管 · {}", toggle(s.win_locked, "锁定", "关"))
-        } else if self.opt.demo {
-            toggle(s.win_locked, "模拟锁定", "模拟关闭")
+        let win = if s.tray || self.opt.demo {
+            toggle(s.win_locked, "已锁定", "已关闭")
         } else {
             "需启动托盘".into()
         };
@@ -443,7 +464,10 @@ impl View {
     }
     fn health(&self, s: &Snapshot) -> Vec<Tile> {
         let wh = |m| label(m, |v: u32| format!("{:.1} Wh", v as f64 / 1000.));
-        let mwh = |m| label(m, |v| format!("{v} mWh"));
+        let mwh = |m: Option<u32>| {
+            m.map(|v| format!("{} mWh", grouped(v.to_string())))
+                .unwrap_or_default()
+        };
         vec![
             tile(
                 "设计容量",
@@ -455,30 +479,33 @@ impl View {
             tile(
                 "满充容量",
                 wh(s.battery_full_mwh),
-                if s.battery_health_percent.is_some_and(|v| v > 100.) {
-                    "校准差异可超过 100%".into()
-                } else {
-                    mwh(s.battery_full_mwh)
-                },
+                mwh(s.battery_full_mwh),
                 0,
                 false,
             ),
             tile(
                 "循环次数",
                 label(s.battery_cycles, |v| format!("{v} 次")),
-                "BatteryCycleCount",
+                "",
                 0,
                 false,
             ),
             tile(
-                "限充寄存器 (只读)",
-                format!(
-                    "{} / {} / {}",
-                    s.charge_limit_min.map_or("未知".into(), |v| v.to_string()),
-                    s.charge_limit_max.map_or("未知".into(), |v| v.to_string()),
-                    s.charge_mode.map_or("未知".into(), |v| v.to_string())
-                ),
-                "MICP / MXCP / EBCM",
+                "限充状态",
+                if s.charge_limit_min.is_none()
+                    && s.charge_limit_max.is_none()
+                    && s.charge_mode.is_none()
+                {
+                    "不可用".into()
+                } else {
+                    format!(
+                        "{} / {} · {}",
+                        s.charge_limit_min.map_or("未知".into(), |v| v.to_string()),
+                        s.charge_limit_max.map_or("未知".into(), |v| v.to_string()),
+                        s.charge_mode.map_or("未知".into(), |v| v.to_string())
+                    )
+                },
+                "只读",
                 1,
                 false,
             ),
@@ -486,69 +513,37 @@ impl View {
     }
     fn sensors(&self, s: &Snapshot) -> Vec<Tile> {
         let local = &self.session;
+        let sensor = |title, value| tile(title, value, "", 0, false);
+        let wifi = match local.wifi_connected {
+            Some(true) => local
+                .ssid
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("已连接"),
+            Some(false) => "未连接",
+            None => "未知",
+        };
+        let bluetooth = match (local.bluetooth, local.bluetooth_present) {
+            (Some(true), _) => "已开启",
+            (Some(false), _) | (None, Some(true)) => "已就绪",
+            (None, Some(false)) => "未检测",
+            (None, None) => "未知",
+        };
         vec![
-            tile(
-                "风扇 1 (Raw)",
-                label(s.fan1_raw, |v| v.to_string()),
-                "fan1Raw",
-                0,
-                false,
-            ),
-            tile(
-                "风扇 2 (Raw)",
-                label(s.fan2_raw, |v| v.to_string()),
-                "fan2Raw",
-                0,
-                false,
-            ),
-            tile(
-                "EC TSR4 (Raw)",
-                label(s.ec_temp_raw, |v| v.to_string()),
-                "ecTempRaw",
-                0,
-                false,
-            ),
-            tile(
-                "ACPI TZ00",
-                label(s.acpi_temp_c, |v| format!("{v:.1} °C")),
-                "系统热区",
-                0,
-                false,
-            ),
-            tile(
-                "Type-C VBUS (Raw)",
-                label(s.type_c_vbus_raw, |v| v.to_string()),
-                "typeCVbusRaw",
-                0,
-                false,
-            ),
-            tile(
-                "摄像头连接",
-                toggle(local.camera, "已连接", "未连接"),
-                "PnP · 排除虚拟设备",
-                0,
-                false,
-            ),
-            tile(
-                "Wi-Fi 连接",
-                toggle(local.wifi_connected, "已连接", "未连接"),
-                local.ssid.as_deref().unwrap_or("手动刷新可查询详情"),
-                0,
-                false,
-            ),
-            tile(
-                "蓝牙适配器",
-                toggle(local.bluetooth_present, "已检测", "未检测"),
-                toggle(local.bluetooth, "已开启", "已关闭"),
-                0,
-                false,
-            ),
+            sensor("风扇 1", label(s.fan1_raw, |v| v.to_string())),
+            sensor("风扇 2", label(s.fan2_raw, |v| v.to_string())),
+            sensor("EC 温度", label(s.ec_temp_raw, |v| v.to_string())),
+            sensor("ACPI 温度", label(s.acpi_temp_c, |v| format!("{v:.1} °C"))),
+            sensor("Type-C 电压", label(s.type_c_vbus_raw, |v| v.to_string())),
+            sensor("摄像头", toggle(local.camera, "已连接", "未连接")),
+            sensor("Wi-Fi", wifi.into()),
+            sensor("蓝牙", bluetooth.into()),
         ]
     }
     fn matrix(&self) -> Vec<Tile> {
         let mut rows = vec![];
         let mut feature = |title: &str, read: bool, write: bool, reason: &str| {
-            let (name, tone) = if write && self.enable() {
+            let (name, tone) = if write && self.local_enabled() {
                 ("可写", 3)
             } else if read {
                 ("只读", 1)
@@ -565,17 +560,24 @@ impl View {
             let c = self.device.caps.get(key);
             let readable =
                 c.is_some_and(|c| c.readable) && (key != "hotkeys" || self.device.hotkeys);
-            let writable =
-                c.is_some_and(|c| c.writable) && matches!(key, "mode" | "policy" | "dailySmooth");
-            let reason = c
-                .and_then(|c| c.reason.as_deref())
-                .unwrap_or(if c.is_none() {
-                    "服务未提供此能力"
-                } else if writable {
-                    "由服务校验权限并读回确认"
-                } else {
-                    "后端提供只读数据"
-                });
+            let writable = self.device.online()
+                && c.is_some_and(|c| c.writable)
+                && matches!(key, "mode" | "policy" | "dailySmooth");
+            let reason = if !self.device.online() {
+                "服务未连接"
+            } else if self.opt.diagnostic {
+                "诊断模式已禁用写入"
+            } else if c.is_none() {
+                "服务未提供此功能"
+            } else if let Some(reason) = c.and_then(|c| c.reason.as_deref()) {
+                reason_text(key, reason)
+            } else if writable {
+                "可在控制台调整"
+            } else if readable {
+                "仅支持查看"
+            } else {
+                "暂无读数"
+            };
             feature(title, readable, writable, reason);
         }
         let s = &self.session;
@@ -595,16 +597,18 @@ impl View {
                 s.bluetooth.is_some(),
             ),
             ("摄像头", s.camera.is_some(), false),
-            ("Win 键锁", s.win_locked.is_some(), true),
+            ("Win 键锁", s.win_locked.is_some(), s.tray || self.opt.demo),
         ] {
             feature(
                 title,
                 ok,
                 ok && can,
-                if ok {
-                    "Windows 当前交互会话"
+                if ok && can && self.local_enabled() {
+                    "可在快捷控制中调整"
+                } else if ok {
+                    "仅支持查看"
                 } else {
-                    "未检测到可用的设备或托管端"
+                    "当前不可用"
                 },
             )
         }
@@ -647,7 +651,7 @@ impl View {
         ui.set_scene(self.scene as i32);
         ui.set_report(ss(&self.report));
         ui.set_dock(Dock {
-            enabled: self.enable(),
+            enabled: self.local_enabled(),
             hz: local.hz.unwrap_or(0) as i32,
             brightness: self.brightness.or(local.brightness).map_or(-1, i32::from),
             volume: self.volume.or(local.volume).map_or(-1, i32::from),
@@ -655,9 +659,16 @@ impl View {
             can_mute: self.command(Action::Mute, 0).is_some(),
             can_startup: self.command(Action::Startup, 0).is_some(),
             startup: local.startup == Some(true),
-            can_auto: self.enable() && (p.auto_hz || local.rates.len() > 1),
+            can_auto: self.local_enabled(),
             can_query: !opt.diagnostic,
-            message: ss(&self.message),
+            message: ss(match self.message.as_str() {
+                "WMI 查询超时" => "查询超时",
+                "Windows 拒绝了无线电访问，请检查系统设置" => {
+                    "请在系统设置中允许无线访问"
+                }
+                text if text.starts_with(|c: char| c.is_ascii()) => "操作失败，请刷新",
+                text => text,
+            }),
         });
         let managed = opt.hosted(local.tray);
         ui.set_prefs(OptionsView {
@@ -667,16 +678,7 @@ impl View {
             frequency: p.frequency,
             close_tray: p.close_to_tray,
             can_park: !managed && !opt.isolated(),
-            can_edit: !opt.diagnostic && self.device.stale.is_none(),
-            caption: ss(if opt.demo {
-                "演示偏好仅在内存中生效。关闭窗口即退出。"
-            } else if opt.diagnostic {
-                "只读诊断不保存偏好，也无法启动其他程序。"
-            } else if managed {
-                "主窗口按需运行，关闭即退出。Win 键锁和 OSD 由原生托盘负责。"
-            } else {
-                "独立运行。隐藏后左键托盘图标恢复，右键退出。Win 键锁需使用原生托盘。"
-            }),
+            can_edit: self.local_enabled(),
         });
     }
     pub fn report_text(&self) -> String {

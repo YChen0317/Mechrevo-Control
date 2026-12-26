@@ -1,18 +1,22 @@
 param([Parameter(Mandatory)][string]$Root)
 $ErrorActionPreference = 'Stop'
-$tag = 'v2.0.0'
+. "$PSScriptRoot\InstallerCore.ps1"
+$tag = "v$InstallerVersion"
+if ($env:GITHUB_REF -like 'refs/heads/release/*' -and $env:GITHUB_REF -cne "refs/heads/release/$tag") {
+    throw "Release branch $env:GITHUB_REF disagrees with $tag"
+}
 if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF -cne "refs/tags/$tag") {
     throw "Tag $env:GITHUB_REF disagrees with $tag"
 }
 if ($env:GITHUB_SHA -cnotmatch '^[0-9a-f]{40}$' -or $env:GITHUB_ACTIONS -ne 'true') { throw 'GitHub Actions commit required' }
 & "$PSScriptRoot\Verify-Packages.ps1" -Root $Root
 $files = @(
-    "$Root\dist\MechrevoControl-2.0.0.zip",
-    "$Root\backend\dist\Mechrevo-2.0.0.zip",
-    "$Root\frontend\dist\MechrevoControl-Frontend-2.0.0.zip",
+    "$Root\dist\MechrevoControl-$InstallerVersion.zip",
+    "$Root\backend\dist\Mechrevo-$InstallerVersion.zip",
+    "$Root\frontend\dist\MechrevoControl-Frontend-$InstallerVersion.zip",
     "$Root\SHA256SUMS.txt"
 )
-$notes = [IO.File]::ReadAllText("$PSScriptRoot\..\docs\release-v2.0.0.md")
+$notes = [IO.File]::ReadAllText("$PSScriptRoot\..\docs\release-$tag.md")
 $run = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID"
 $notes = $notes.Replace('@@COMMIT@@',$env:GITHUB_SHA).Replace('@@WINDOWS_RUN@@',$run)
 $rows = foreach ($line in [IO.File]::ReadAllLines($files[3])) {
@@ -22,7 +26,7 @@ $rows = foreach ($line in [IO.File]::ReadAllLines($files[3])) {
 $notes = $notes.Replace('@@SHA256@@',($rows -join [Environment]::NewLine))
 $body = Join-Path $env:RUNNER_TEMP 'mechrevo-release.md'
 [IO.File]::WriteAllText($body,$notes,[Text.UTF8Encoding]::new($false))
-$title = 'Mechrevo-Control v2.0.0'
+$title = "Mechrevo-Control $tag"
 function Invoke-GitHub([string[]]$Arguments) {
     $output = & gh @Arguments
     if ($LASTEXITCODE) { throw "GitHub CLI failed ($LASTEXITCODE) for $($Arguments[0])" }
@@ -72,6 +76,6 @@ foreach ($file in $files) {
 }
 Write-Host "Verified draft and four attachments at $($published.url)"
 if ($env:GITHUB_STEP_SUMMARY) {
-    $line = "Verified the [v2.0.0 draft]($($published.url)) and all four attachments for $env:GITHUB_SHA."
+    $line = "Verified the [$tag draft]($($published.url)) and all four attachments for $env:GITHUB_SHA."
     [IO.File]::AppendAllText($env:GITHUB_STEP_SUMMARY,$line,[Text.UTF8Encoding]::new($false))
 }

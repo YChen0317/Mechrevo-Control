@@ -80,7 +80,7 @@ function Invoke-Fault($Step) {
 }
 
 # Construct every adapter here. There is no fallback to a Windows adapter.
-$state = @{ Mode='Auto'; Policy='original'; Version='2.0.0'; Smooth=$false; Requests=@(); BadFile=''; Dependent=$false; Admin=$false; Cmd=$null; Arp=$null; Running=$false; Fault=''; Starts=0; Creates=0
+$state = @{ Mode='Auto'; Policy='original'; Version='2.0.1'; Smooth=$false; Requests=@(); BadFile=''; Dependent=$false; Admin=$false; Cmd=$null; Arp=$null; Running=$false; Fault=''; Starts=0; Creates=0
     Apps=@(); Trace=@(); ClosedPaths=@(); CommonFields=@{}; Resumed=@(); ResumeArgs=@(); RestartOnArp=$false
     Stops=0; Deletes=0; Closes=0; Launches=0; Elevations=0; Run=$null; UserWrites=0; Common=$false }
 $mock = @{
@@ -225,9 +225,9 @@ try {
     [void][IO.Directory]::CreateDirectory((Join-Path $sourceDir 'backend-tools'))
     [void][IO.Directory]::CreateDirectory($profileDir)
     [void][IO.Directory]::CreateDirectory($mock.Store)
-    Check ($InstallerVersion -ceq '2.0.0' -and $PayloadFiles.Count -eq 15 -and
-        ($PayloadFiles | Sort-Object -Unique).Count -eq 15) '2.0.0 retains exactly fifteen distinct manifest entries'
-    Set-TestPayload '2.0.0'
+    Check ($InstallerVersion -ceq '2.0.1' -and $PayloadFiles.Count -eq 15 -and
+        ($PayloadFiles | Sort-Object -Unique).Count -eq 15) '2.0.1 retains exactly fifteen distinct manifest entries'
+    Set-TestPayload '2.0.1'
     [IO.File]::AppendAllText("$sourceDir\MechrevoTray.exe",'tampered')
     $state.Apps=@(@{Path="$target\MechrevoTray.exe";Events=@($trayExit)})
     Expect-Failure { Invoke-SetupStages $sourceDir $target $mock } 'SHA-256.*MechrevoTray\.exe' 'Reject a changed tray during unprivileged preflight'
@@ -256,7 +256,7 @@ try {
     Check ($state.Cmd -ceq ('"{0}\MechrevoCheck.exe" service' -f $target) -and $state.Type -eq 'Automatic') 'Quoted legacy SCM command and automatic startup'
     Check ($state.Running -and $state.Creates -eq 1 -and $state.Description -and $state.Reset -eq 86400 -and $state.Actions -match '^restart/') 'Fresh service configured with restart recovery and running'
     $arp = $state.Arp
-    Check ($arp.DisplayName -ceq '机械革命控制台' -and $arp.DisplayVersion -ceq '2.0.0' -and $arp.Publisher -ceq 'Mechrevo-Control') 'ARP identity'
+    Check ($arp.DisplayName -ceq '机械革命控制台' -and $arp.DisplayVersion -ceq '2.0.1' -and $arp.Publisher -ceq 'Mechrevo-Control') 'ARP identity'
     Check ($arp.InstallLocation -eq $target -and $arp.DisplayIcon -eq "$target\MechrevoControl.exe") 'ARP paths'
     Check ($arp.NoModify -is [int] -and $arp.NoModify -eq 1 -and $arp.NoRepair -eq 1 -and $arp.EstimatedSize -is [int] -and $arp.EstimatedSize -gt 0) 'ARP DWORD flags and size in KiB'
     Check ($arp.UninstallString.EndsWith(('-File "{0}\Uninstall.ps1" -InstallDir "{0}"' -f $target)) -and $arp.QuietUninstallString -ceq ($arp.UninstallString + ' -Unattended')) 'Interactive and quiet ARP commands quote paths'
@@ -475,12 +475,12 @@ try {
         $state.Trace=@()
         $state.RestartOnArp=$true
         $state.Fault='arp'
-        Expect-Failure { Invoke-SetupStages $upgrade $target $mock } 'Injected arp' '1.0.0 to 2.0.0 rollback after new service startup and ARP write'
+        Expect-Failure { Invoke-SetupStages $upgrade $target $mock } 'Injected arp' '1.0.0 to 2.0.1 rollback after new service startup and ARP write'
         $state.RestartOnArp=$false
         Check (!$state.Apps.Count -and ($state.Trace -join '|') -ceq "close|close|reentered|$trayExit|$windowExit|close|close") 'Rollback closes both apps reopened after publication before removing the new tree'
         $restored=Assert-Installation $target $mock
         Check ($restored.Files.Count -eq $oldManifest.Count -and ![IO.File]::Exists("$target\MechrevoTray.exe") -and
-            !@($restored.Files | Where-Object { $_.hash -cne $oldManifest[$_.name] }).Count) 'Rollback restores every 1.0.0 byte and removes the 2.0.0 tray'
+            !@($restored.Files | Where-Object { $_.hash -cne $oldManifest[$_.name] }).Count) 'Rollback restores every 1.0.0 byte and removes the 2.0.1 tray'
         Check ($state.Running -and $state.Cmd -ceq $validCommand -and $state.Policy -ceq 'original' -and
             $state.Creates -eq $creates -and $state.Arp.DisplayVersion -ceq '1.0.0' -and $state.Arp.EstimatedSize -eq 512) 'Rollback restores the original running service, policy and 1.0.0 ARP'
         Check ($state.UserWrites -eq $writes -and $state.Run -ceq $oldRun -and [IO.File]::ReadAllText($menuLink) -ceq $oldLink -and
@@ -492,13 +492,13 @@ try {
         Invoke-SetupStages $upgrade $target $mock
         $mock.ManifestHash=$priorHash
         Check ($state.Running -and $state.Cmd -ceq $validCommand -and $state.Creates -eq $creates -and
-            $state.Arp.DisplayVersion -ceq '2.0.0' -and $state.Arp.DisplayIcon -ceq "$target\MechrevoControl.exe") 'Upgrade reuses the 1.0.0 service and publishes the 2.0.0 ARP identity'
+            $state.Arp.DisplayVersion -ceq '2.0.1' -and $state.Arp.DisplayIcon -ceq "$target\MechrevoControl.exe") 'Upgrade reuses the 1.0.0 service and publishes the 2.0.1 ARP identity'
         $installed=@(Get-ChildItem -LiteralPath $target -File -Recurse)
         $kb=[Math]::Ceiling(($installed | Measure-Object Length -Sum).Sum / 1KB)
         Check ($installed.Count -eq ($oldManifest.Count+1) -and $state.Arp.EstimatedSize -eq $kb -and
             (Get-FileHash "$target\MechrevoTray.exe").Hash -ceq (Get-FileHash "$upgrade\MechrevoTray.exe").Hash) 'Published tray hash and ARP size include the complete upgraded installation'
         Check ($state.Run -ceq ('"{0}\MechrevoTray.exe"' -f $target) -and
-            ($state.Trace -join '|') -ceq "$windowExit|close|close|IPC:False|$target\MechrevoTray.exe --open") '1.0.0 handoff, 2.0.0 probe, silent Run and interactive --open'
+            ($state.Trace -join '|') -ceq "$windowExit|close|close|IPC:False|$target\MechrevoTray.exe --open") '1.0.0 handoff, 2.0.1 probe, silent Run and interactive --open'
         foreach ($path in $menuLink,$deskLink) {
             Check (Test-TrayLink (ConvertFrom-Json ([IO.File]::ReadAllText($path))) $target) "Migrate 1.0.0 link to tray with --open and M icon: $path"
         }
@@ -559,7 +559,7 @@ try {
                 $state.Fault=$step
                 $state.RestartOnArp=($step -eq 'arp')
                 try {
-                    Expect-Failure { Invoke-SetupStages $upgrade $target $mock } "Injected $step" "1.1.0 to 2.0.0 fails at $step"
+                    Expect-Failure { Invoke-SetupStages $upgrade $target $mock } "Injected $step" "1.1.0 to 2.0.1 fails at $step"
                 } finally { $state.RestartOnArp=$false }
                 Check (($state.Trace -join '|').StartsWith("$trayExit|$windowExit|close|close")) "1.1.0 both hosts handed off before $step"
                 if ($step -eq 'arp') {
@@ -577,13 +577,13 @@ try {
             & $runningPair
             Invoke-SetupStages $upgrade $target $mock
             Check ($state.Running -and $state.Cmd -ceq $validCommand -and $state.Creates -eq $creates -and $state.Deletes -eq $deletes -and
-                $state.Arp.DisplayVersion -ceq '2.0.0' -and $state.Arp.DisplayIcon -ceq $windowExe) '1.1.0 to 2.0.0 reuses the existing service and updates ARP'
-            Check (($state.Trace -join '|') -ceq "$trayExit|$windowExit|close|close|IPC:False|$trayExe --open" -and $state.Run -ceq $oldRun) '1.1.0 dual exit, unelevated 2.0.0 health check, silent Run and tray launch'
+                $state.Arp.DisplayVersion -ceq '2.0.1' -and $state.Arp.DisplayIcon -ceq $windowExe) '1.1.0 to 2.0.1 reuses the existing service and updates ARP'
+            Check (($state.Trace -join '|') -ceq "$trayExit|$windowExit|close|close|IPC:False|$trayExe --open" -and $state.Run -ceq $oldRun) '1.1.0 dual exit, unelevated 2.0.1 health check, silent Run and tray launch'
             foreach ($name in $PayloadFiles) {
-                Check ((Get-FileHash -LiteralPath "$target\$name").Hash -ceq (Get-FileHash -LiteralPath "$upgrade\$name").Hash) "Upgraded 2.0.0 digest for $name"
+                Check ((Get-FileHash -LiteralPath "$target\$name").Hash -ceq (Get-FileHash -LiteralPath "$upgrade\$name").Hash) "Upgraded 2.0.1 digest for $name"
             }
             Check ((Get-FileHash -LiteralPath "$target\MechrevoCheck.exe").Hash -ceq (Get-FileHash -LiteralPath "$upgrade\backend-tools\MechrevoCheck.exe").Hash) 'Root service matches the new native service'
-            foreach ($path in $menuLink,$deskLink) { Check (Test-TrayLink (ConvertFrom-Json ([IO.File]::ReadAllText($path))) $target) "2.0.0 tray shortcut and index-zero M icon: $path" }
+            foreach ($path in $menuLink,$deskLink) { Check (Test-TrayLink (ConvertFrom-Json ([IO.File]::ReadAllText($path))) $target) "2.0.1 tray shortcut and index-zero M icon: $path" }
             Check ([IO.File]::ReadAllText($settings) -ceq $oldSettings) '1.1.0 profile data preserved after successful upgrade'
             Invoke-UninstallStages "$target\Uninstall.ps1" $target $mock
             Check (!$state.Cmd -and !$state.Run -and !$state.Arp -and !(Test-Path $target)) 'Uninstall upgraded 1.1.0 tree'
@@ -610,7 +610,7 @@ try {
         Check ($state.Running -and !$state.Arp -and $state.Creates -eq $creates -and
             (Get-FileHash -LiteralPath "$target\MechrevoCheck.exe").Hash -ceq $oldHash) '0.6.0 exact root service restored'
         Install-Machine $sourceDir $target $mock
-        Check ($state.Cmd -ceq $validCommand -and $state.Creates -eq $creates -and $state.Running -and $state.Arp.DisplayVersion -ceq '2.0.0') '0.6.0 service upgrades to 2.0.0 in place'
+        Check ($state.Cmd -ceq $validCommand -and $state.Creates -eq $creates -and $state.Running -and $state.Arp.DisplayVersion -ceq '2.0.1') '0.6.0 service upgrades to 2.0.1 in place'
         Invoke-UninstallStages "$target\Uninstall.ps1" $target $mock
         Assert-NoDebris
     }
@@ -624,7 +624,7 @@ try {
     Expect-Failure { Install-Machine $sourceDir $target $mock } 'Injected start' 'Legacy rollback'
     Check ($state.Running -and !$state.Arp -and @(Get-ChildItem -LiteralPath $target).Count -eq 1 -and [IO.File]::ReadAllText("$target\MechrevoCheck.exe") -eq '0.3.1') 'Exact legacy layout restored'
     Install-Machine $sourceDir $target $mock
-    Check ($state.Cmd -ceq $validCommand -and $state.Arp.DisplayVersion -eq '2.0.0') 'Legacy service upgrades in place'
+    Check ($state.Cmd -ceq $validCommand -and $state.Arp.DisplayVersion -eq '2.0.1') 'Legacy service upgrades in place'
     Assert-NoDebris
 
     $pending = [pscustomobject]@{ Status='StartPending'; Waited=$false; Disposed=$false }
@@ -679,7 +679,7 @@ try {
     $state.Fault='cleanup'
     $warnings = @(Install-Machine $sourceDir $target $mock 3>&1)
     Check (($warnings -join '') -match '稍后重试') 'Committed cleanup reports its retry receipt'
-    Check ($state.Running -and $state.Arp.DisplayVersion -eq '2.0.0' -and !(Test-Path "$($mock.Store)\tx.json")) 'Backup reclamation failure preserves committed upgrade'
+    Check ($state.Running -and $state.Arp.DisplayVersion -eq '2.0.1' -and !(Test-Path "$($mock.Store)\tx.json")) 'Backup reclamation failure preserves committed upgrade'
     Invoke-MachineTransaction -Ops $mock {}
     Assert-NoDebris
     $state.Fault='delete'
@@ -785,7 +785,7 @@ try {
     $before=$state.Launches
     Expect-Failure { Invoke-SetupStages $sourceDir $target $mock } 'serviceVersion=1\.0\.0' 'Interactive health probe rejects the old service version'
     Check ($state.Launches -eq $before -and !$state.Run) 'Version mismatch blocks tray startup and profile writes'
-    $state.Version='2.0.0'
+    $state.Version='2.0.1'
     $state.Smooth=$true
     $state.Requests=@()
     Restore-DailySmooth $mock
@@ -818,7 +818,7 @@ try {
                 switch ($failureCase) {
                     'timeout' { throw [TimeoutException]::new('snapshot timeout') }
                     'null' { return @{dailySmooth=$null} }
-                    'missing' { return [pscustomobject]@{serviceVersion='2.0.0'} }
+                    'missing' { return [pscustomobject]@{serviceVersion='2.0.1'} }
                     'false' { return @{dailySmooth=$false} }
                 }
             }
@@ -911,7 +911,7 @@ try {
     $key | Add-Member ScriptMethod GetValue { param($n,$default,$option) if ($option -ne 'DoNotExpandEnvironmentNames') { throw 'Expansion enabled' }; return ,$this.Fields[$n][1] }
     $key | Add-Member ScriptMethod SetValue { param($n,$value,$kind) $this.Fields[$n]=@($kind,$value) }
     $key | Add-Member ScriptMethod DeleteValue { param($n) $this.Fields.Remove($n) }
-    Set-InstallerArpFields $key @{ DisplayVersion='2.0.0'; NoRepair=1 }
+    Set-InstallerArpFields $key @{ DisplayVersion='2.0.1'; NoRepair=1 }
     Check ($key.Fields.ContainsKey('token') -and $key.Fields.NoRepair[0] -eq 'DWord' -and $key.Fields.DisplayVersion[0] -eq 'String') 'Normal ARP update preserves external fields and writes owned kinds'
     $snapshot = @(Get-RegistrySnapshot $key)
     $roundtrip = ConvertFrom-Json (ConvertTo-Json -InputObject $snapshot -Depth 8)
@@ -1297,7 +1297,7 @@ throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认。')
                 }
                 Install-Machine $sourceDir $target $fixtureOps
             }
-            Check ($state.Running -and $state.Creates -eq $creates -and $state.Arp.DisplayVersion -eq '2.0.0') "Upgrade 0.6.0 with $case legacy store in place"
+            Check ($state.Running -and $state.Creates -eq $creates -and $state.Arp.DisplayVersion -eq '2.0.1') "Upgrade 0.6.0 with $case legacy store in place"
             $acl=Get-Acl -LiteralPath $store
             Check (Test-StoreProtection $acl $protected) "Hardened $case store owner and exact protected DACL"
             Assert-ProtectedLocation "$store\stage-test" $readFixtureAcl

@@ -532,7 +532,7 @@ fn a_confirmed_stream_update_can_arrive_before_the_write_reply() {
     let mut after = sample();
     after.mode = Some(Mode::Performance);
     after.revision = 2;
-    assert_eq!(d.observe(after.clone()), Update::Apply);
+    assert_eq!(d.observe(after.clone()), Update::Refresh);
     d.complete_write(Ok(Box::new(after.clone())), true);
     assert!(!d.failed && !d.pending);
     assert_eq!(d.snapshot, Some(after));
@@ -640,4 +640,75 @@ fn subscription_events_cannot_also_be_rpc_replies() {
         f[field] = Value::Null;
         assert!(Frame::parse(f).is_err());
     }
+}
+
+#[test]
+fn telemetry_only_refreshes_capabilities_when_availability_or_controls_change() {
+    let mut d = Device::default();
+    let caps = capabilities(caps()).unwrap();
+    let mut current = sample();
+    current.package_w = Some(6.7);
+    current.fan1_raw = Some(8);
+    current.touchpad_enabled = Some(true);
+    d.confirm(current.clone(), caps.clone());
+    for rev in 2..=61 {
+        current.revision = rev;
+        current.package_w = Some((rev % 3) as f64);
+        current.fan1_raw = Some((rev % 2) as u16);
+        current.touchpad_enabled = Some(rev % 2 == 0);
+        assert_eq!(d.observe(current.clone()), Update::Apply);
+        assert!(d.can_write(MODE));
+    }
+    for event in 0..7 {
+        current.revision += 1;
+        match event {
+            0 => current.fan1_raw = None,
+            1 => current.fan1_raw = Some(0),
+            2 => current.mode_error = Some("Firmware mode unavailable".into()),
+            3 => current.policy = Some(Policy::Smart),
+            4 => current.smart_on_battery = Some(true),
+            5 => current.daily_smooth = Some(true),
+            _ => current.mode = None,
+        }
+        assert_eq!(d.observe(current.clone()), Update::Refresh);
+        assert!(d.caps.is_empty());
+        d.confirm(current.clone(), caps.clone());
+    }
+    assert_eq!(d.heartbeat(ID, true), Update::Refresh);
+    assert_eq!(d.heartbeat(ID, true), Update::Apply);
+    assert_eq!(d.heartbeat(ID, false), Update::Refresh);
+    assert_eq!(d.heartbeat(ID, false), Update::Apply);
+}
+
+#[test]
+fn restore_only_caps_never_enable_daily_smooth() {
+    let mut caps = capabilities(caps()).unwrap();
+    caps.get_mut("dailySmooth").unwrap().reason = Some("Restore saved power settings only".into());
+    let mut s = sample();
+    assert!(!Control::Daily(true).permits(&s, &caps));
+    s.daily_smooth = Some(true);
+    assert!(Control::Daily(false).permits(&s, &caps));
+}
+
+#[test]
+fn status_overtaking_gap_refresh_requires_a_current_pair() {
+    let mut d = Device::default();
+    let caps = capabilities(caps()).unwrap();
+    d.confirm(sample(), caps.clone());
+    let mut gap = sample();
+    gap.revision = 5;
+    assert_eq!(d.observe(gap.clone()), Update::Refresh);
+    let mut next = gap.clone();
+    next.revision += 1;
+    assert_eq!(d.observe(next.clone()), Update::Refresh);
+    assert!(!d.confirm(gap, caps.clone()));
+    assert!(!d.can_write(MODE));
+    d.confirm(next.clone(), caps);
+    assert!(d.can_write(MODE));
+    next.revision += 1;
+    assert_eq!(d.observe(next.clone()), Update::Apply);
+    d.confirm(next.clone(), Caps::new());
+    next.revision += 1;
+    assert_eq!(d.observe(next), Update::Apply);
+    assert!(!d.can_write(MODE));
 }

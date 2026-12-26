@@ -268,3 +268,87 @@ fn smart_dwell_resets_after_generation_change() {
     }
     assert_eq!(r.get("mode").text(), Some("performance"));
 }
+
+#[test]
+fn bios_change_only_allows_restoring_an_existing_windows_backup() {
+    let mut e = engine();
+    let mut r = row();
+    let upgraded = Device {
+        unsupported: true,
+        ..Device::default()
+    };
+    e.daily.set(true, &|| true).unwrap();
+    let backup = e.daily.store.load().unwrap().unwrap();
+    let access = Access {
+        verified: false,
+        daily: e.update(&mut r, 1, false),
+        ..authorized()
+    };
+    let caps = crate::protocol::capabilities(&r, access);
+    for (name, open) in [("mode", false), ("policy", false), ("dailySmooth", true)] {
+        assert_eq!(caps.get(name).get("writable").bool(), Some(open));
+    }
+    for cmd in [
+        Command::Daily(true),
+        Command::Mode(Performance),
+        Command::Policy {
+            smart: true,
+            battery: false,
+        },
+    ] {
+        // Also deny if a previously verified device changed since queuing.
+        for a in [authorized(), access] {
+            assert_eq!(
+                e.execute(cmd, a, &mut r, &upgraded, &|| true),
+                Err(Fault::Unavailable)
+            );
+        }
+    }
+    let restore = Command::Daily(false);
+    for a in [
+        Access {
+            interactive: false,
+            ..access
+        },
+        Access {
+            daily: false,
+            ..access
+        },
+    ] {
+        assert!(e.execute(restore, a, &mut r, &upgraded, &|| true).is_err());
+    }
+    assert!(
+        e.execute(restore, access, &mut r, &upgraded, &|| false)
+            .is_err()
+    );
+    e.daily.store.corrupt = true;
+    assert_eq!(
+        e.execute(restore, access, &mut r, &upgraded, &|| true),
+        Err(Fault::Backup)
+    );
+    e.daily.store.corrupt = false;
+    assert_eq!(e.daily.store.load().unwrap().as_ref(), Some(&backup));
+    let ack = e
+        .execute(restore, access, &mut r, &upgraded, &|| true)
+        .unwrap();
+    assert_eq!(ack.get("dailySmooth").bool(), Some(false));
+    assert_eq!(
+        e.daily.power.read(&backup.scheme, backup.setting),
+        Ok(backup.original)
+    );
+    assert_eq!(e.daily.store.load(), Ok(None));
+    assert!(
+        e.execute(restore, access, &mut r, &upgraded, &|| true)
+            .is_err()
+    );
+    assert!(!e.update(&mut r, 1, false));
+    assert!(
+        !crate::protocol::capabilities(&r, access)
+            .get("dailySmooth")
+            .get("writable")
+            .bool()
+            .unwrap()
+    );
+    assert_eq!(upgraded.calls.get(), 0);
+    assert!(upgraded.writes.borrow().is_empty());
+}

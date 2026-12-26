@@ -157,8 +157,8 @@ impl OrderedDeviceWrites {
         batch: Batch,
         cmd: Command,
         mut expected: Session,
-        action: impl FnOnce(&Session) -> crate::protocol::Result<()>,
-    ) -> Option<crate::protocol::Result<()>> {
+        action: impl FnOnce(&Session) -> crate::protocol::Result<Command>,
+    ) -> Option<crate::protocol::Result<Command>> {
         let Ok(mut last) = self.gate.lock() else {
             return Some(Err("会话写入异常，已停止操作".into()));
         };
@@ -174,7 +174,9 @@ impl OrderedDeviceWrites {
         let result = action(&expected);
         *last = Some(Completion {
             batch,
-            confirmed: result.is_ok().then_some(cmd),
+            // Drivers may quantize brightness. Chain the observed level,
+            // never the percentage requested by the previous drag.
+            confirmed: result.as_ref().ok().copied(),
         });
         Some(result)
     }

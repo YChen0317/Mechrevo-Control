@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 const WBEM_FLAG_RETURN_IMMEDIATELY: i32 = 0x10;
 const WBEM_S_FALSE: Hr = 1;
 const WBEM_S_TIMEDOUT: Hr = 0x40004;
+const WBEM_E_NOT_FOUND: Hr = 0x80041002u32 as Hr;
+const E_ABORT: Hr = 0x80004004u32 as Hr;
+const E_OUTOFMEMORY: Hr = 0x8007000eu32 as Hr;
 const QUERY_TIMEOUT: Duration = Duration::from_secs(1);
 const POLL_MS: i32 = 100;
 #[cfg(test)]
@@ -151,6 +154,7 @@ impl Variant {
                 17 => Some(self.data.byte as u64),
                 2 | 18 => Some(self.data.word as u64),
                 3 | 19 => Some(self.data.dword as u64),
+                20 => u64::try_from(self.data.num as i64).ok(),
                 21 => Some(self.data.num),
                 _ => None,
             }
@@ -167,7 +171,10 @@ impl Variant {
         }
     }
     fn input(value: u32) -> Option<Self> {
-        let p = unsafe { SysAllocString(wide(&value.to_string()).as_ptr()) };
+        Self::text_input(&value.to_string())
+    }
+    fn text_input(value: &str) -> Option<Self> {
+        let p = unsafe { SysAllocString(wide(value).as_ptr()) };
         if p.is_null() {
             return None;
         }
@@ -179,11 +186,11 @@ impl Variant {
     }
     // Only the three fixed, read-only OEM selectors. In particular, there
     // is no keyboard backlight query (even its getter mutates the EC).
-    fn read_packet(selector: OemRead) -> Option<Self> {
+    fn read_packet(selector: OemRead) -> Result<Self, Hr> {
         unsafe {
             let p = SafeArrayCreateVector(17, 0, 64);
             if p.is_null() {
-                return None;
+                return Err(E_OUTOFMEMORY);
             }
             let v = Self {
                 vt: 0x2011,
@@ -193,45 +200,81 @@ impl Variant {
             let mut bytes = [0u8; 64];
             bytes[..2].copy_from_slice(&[3, selector as u8]);
             for (i, b) in bytes.iter_mut().enumerate() {
-                if SafeArrayPutElement(p, &(i as i32), std::ptr::from_mut(b).cast()) < 0 {
-                    return None;
+                let hr = SafeArrayPutElement(p, &(i as i32), std::ptr::from_mut(b).cast());
+                if hr != 0 {
+                    return Err(hr);
                 }
             }
-            Some(v)
+            Ok(v)
         }
     }
-    fn response(&self) -> Option<u8> {
+    fn response(&self) -> Result<u8, InvokeError> {
+        let rejected = || InvokeError::Failed("decode", 0);
+        let check = |hr| {
+            if hr == 0 {
+                Ok(())
+            } else {
+                Err(InvokeError::Failed("decode", hr))
+            }
+        };
         if self.vt != 0x2011 {
-            return None;
+            return Err(rejected());
         }
         unsafe {
             let p = self.data.ptr;
             let (mut lo, mut hi) = (0, 0);
-            if p.is_null()
-                || SafeArrayGetDim(p) != 1
-                || SafeArrayGetElemsize(p) != 1
-                || SafeArrayGetLBound(p, 1, &mut lo) < 0
-                || SafeArrayGetUBound(p, 1, &mut hi) < 0
-                || lo != 0
-                || !(1..=63).contains(&hi)
-            {
-                return None;
+            if p.is_null() || SafeArrayGetDim(p) != 1 || SafeArrayGetElemsize(p) != 1 {
+                return Err(rejected());
+            }
+            check(SafeArrayGetLBound(p, 1, &mut lo))?;
+            check(SafeArrayGetUBound(p, 1, &mut hi))?;
+            if lo != 0 || !(1..=63).contains(&hi) {
+                return Err(rejected());
             }
             let mut bytes = [0u8; 2];
             for (i, b) in bytes.iter_mut().enumerate() {
-                if SafeArrayGetElement(p, &(i as i32), std::ptr::from_mut(b).cast()) < 0 {
-                    return None;
-                }
+                check(SafeArrayGetElement(
+                    p,
+                    &(i as i32),
+                    std::ptr::from_mut(b).cast(),
+                ))?;
             }
-            oem(&bytes)
+            oem(&bytes).ok_or_else(rejected)
         }
     }
-    fn mode(&self) -> Option<&'static str> {
+    fn mode(&self) -> Result<&'static str, InvokeError> {
         match self.response()? {
-            1 => Some("balanced"),
-            2 => Some("performance"),
-            _ => None,
+            1 => Ok("balanced"),
+            2 => Ok("performance"),
+            _ => Err(InvokeError::Failed("decode", 0)),
         }
+    }
+}
+
+// Only method results use a noncanonical BOOL or a zero integer as success.
+// Active, Charging and Discharging still require a canonical VARIANT_BOOL.
+fn return_value_ok(v: &Variant) -> bool {
+    match v.vt {
+        11 => unsafe { v.data.word != 0 },
+        2 | 3 | 17..=21 => v.number() == Some(0),
+        _ => false,
+    }
+}
+
+fn declares_return_value(signature: Option<Result<Variant, Hr>>) -> Result<bool, Hr> {
+    match signature {
+        None | Some(Err(WBEM_E_NOT_FOUND)) => Ok(false),
+        Some(Ok(_)) => Ok(true), // The signature's default VARIANT may be VT_NULL.
+        Some(Err(hr)) => Err(hr),
+    }
+}
+
+fn validate_return_value(declared: bool, value: Result<Variant, Hr>) -> Result<bool, Hr> {
+    match value {
+        Err(WBEM_E_NOT_FOUND) if !declared => Ok(true),
+        Err(hr) => Err(hr),
+        Ok(v) if !declared && matches!(v.vt, 0 | 1) => Ok(true),
+        Ok(v) => Ok(return_value_ok(&v)),
     }
 }
 
@@ -307,11 +350,16 @@ layout!(CallResult, 32, 8, result = 24);
 
 struct Com<V>(*mut *const V);
 impl<V> Com<V> {
+    // p must be null or a fresh owned reference to the specified interface.
+    unsafe fn adopt(p: Ptr) -> Option<Self> {
+        (!p.is_null()).then(|| Self(p.cast()))
+    }
+
     // Adopt every returned reference before inspecting HRESULT or row count.
     fn receive(call: impl FnOnce(Out) -> Hr) -> (Hr, Option<Self>) {
         let mut p: Ptr = null_mut();
         let hr = call(&mut p);
-        (hr, (!p.is_null()).then(|| Self(p.cast())))
+        (hr, unsafe { Self::adopt(p) })
     }
     fn out(call: impl FnOnce(Out) -> Hr) -> Option<Self> {
         let (hr, obj) = Self::receive(call);
@@ -390,6 +438,9 @@ impl Com<Locator> {
 }
 impl Com<Object> {
     fn get(&self, name: &str) -> Option<Variant> {
+        self.get_hr(name).ok()
+    }
+    fn get_hr(&self, name: &str) -> Result<Variant, Hr> {
         let mut v = Variant {
             vt: 0,
             reserved: [0; 3],
@@ -405,7 +456,7 @@ impl Com<Object> {
                 null_mut(),
             )
         };
-        (hr == 0).then_some(v)
+        if hr == 0 { Ok(v) } else { Err(hr) }
     }
 }
 
@@ -445,16 +496,16 @@ impl<'a> Query<'a> {
         }
     }
 
-    fn check(&self) -> Option<Duration> {
+    fn check(&self) -> Result<Duration, Hr> {
         if self.stop.signaled() || self.broken.get() {
-            return None;
+            return Err(E_ABORT);
         }
         let left = self.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
             self.broken.set(true);
-            return None;
+            return Err(WBEM_S_TIMEDOUT);
         }
-        Some(left)
+        Ok(left)
     }
 
     fn failed(&self, hr: Hr) {
@@ -464,36 +515,46 @@ impl<'a> Query<'a> {
         }
     }
 
-    fn begin<V>(&self, call: impl FnOnce(Out) -> Hr) -> Option<Com<V>> {
+    fn begin<V>(&self, call: impl FnOnce(Out) -> Hr) -> Result<Com<V>, Hr> {
         self.check()?;
         let (hr, obj) = Com::receive(call);
         match (hr, obj) {
-            (0, Some(obj)) => Some(obj),
+            (0, Some(obj)) => Ok(obj),
             _ => {
                 self.failed(hr);
-                None
+                Err(hr)
             }
         }
     }
 
-    fn poll<T>(&self, mut step: impl FnMut(i32) -> Result<T, Hr>) -> Option<T> {
+    fn poll<T>(&self, mut step: impl FnMut(i32) -> Result<T, Hr>) -> Result<T, Hr> {
         loop {
             let ms = self.check()?.as_millis().clamp(1, POLL_MS as u128) as i32;
             match step(ms) {
                 Ok(value) => {
                     self.check()?;
-                    return Some(value);
+                    return Ok(value);
                 }
                 Err(WBEM_S_TIMEDOUT) => continue,
                 Err(hr) => {
                     self.failed(hr);
-                    return None;
+                    return Err(hr);
                 }
             }
         }
     }
 
-    fn result(&self, call: Com<CallResult>) -> Option<Com<Object>> {
+    fn request(&self, start: impl FnOnce(Out) -> Hr) -> Result<Com<Object>, Hr> {
+        let call = self.begin::<CallResult>(start)?;
+        // Best effort for remote proxies. Local IWbemCallResult implementations
+        // may return E_NOINTERFACE. GetResultObject is authoritative in either case.
+        unsafe {
+            let _ = CoSetProxyBlanket(call.ptr(), 10, 0, null(), 3, 3, null_mut(), 0);
+        }
+        self.result(call)
+    }
+
+    fn result(&self, call: Com<CallResult>) -> Result<Com<Object>, Hr> {
         self.poll(|ms| {
             let (hr, obj) = Com::receive(|out| unsafe { (call.vt().result)(call.ptr(), ms, out) });
             match (hr, obj) {
@@ -519,7 +580,7 @@ fn next_row<T>(hr: Hr, n: u32, row: Option<T>) -> Result<Option<T>, Hr> {
 }
 
 impl Com<Enumerator> {
-    fn next(&self, q: &Query) -> Option<Option<Com<Object>>> {
+    fn next(&self, q: &Query) -> Result<Option<Com<Object>>, Hr> {
         q.poll(|ms| {
             let mut n = 0;
             let (hr, row) =
@@ -529,15 +590,59 @@ impl Com<Enumerator> {
     }
 }
 
-fn unique<T>(mut next: impl FnMut() -> Option<Option<T>>) -> Option<T> {
-    let row = next()??;
-    next()?.is_none().then_some(row)
+fn unique<T>(mut next: impl FnMut() -> Result<Option<T>, Hr>) -> Result<Option<T>, Hr> {
+    let Some(row) = next()? else {
+        return Err(WBEM_S_FALSE);
+    };
+    Ok(next()?.is_none().then_some(row))
+}
+
+#[derive(Debug)]
+pub enum InvokeError {
+    Unverified,
+    Failed(&'static str, Hr),
+}
+impl std::fmt::Display for InvokeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unverified => f.write_str("skipped (no verified WMI session)"),
+            Self::Failed(stage, hr) => {
+                write!(f, "stage={stage} HRESULT=0x{hr:08X}")?;
+                if *hr == 0 {
+                    f.write_str(" (result rejected)")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+fn at(stage: &'static str) -> impl FnOnce(Hr) -> InvokeError {
+    move |hr| InvokeError::Failed(stage, hr)
+}
+
+struct Method {
+    name: Bstr,
+    input: Com<Object>,
+    declares_return: bool,
+}
+impl Method {
+    fn put(&self, key: &str, mut value: Variant) -> Result<(), InvokeError> {
+        // Put only fills the in-memory __PARAMETERS instance.
+        let hr = unsafe {
+            (self.input.vt().put)(self.input.ptr(), wide(key).as_ptr(), 0, &mut value, 0)
+        };
+        if hr == 0 {
+            Ok(())
+        } else {
+            Err(InvokeError::Failed("put", hr))
+        }
+    }
 }
 
 impl Com<Services> {
-    fn row(&self, q: &Query, query: &str, require_unique: bool) -> Option<Com<Object>> {
-        let lang = Bstr::new("WQL")?;
-        let query = Bstr::new(query)?;
+    fn row(&self, q: &Query, query: &str, require_unique: bool) -> Result<Option<Com<Object>>, Hr> {
+        let lang = Bstr::new("WQL").ok_or(E_OUTOFMEMORY)?;
+        let query = Bstr::new(query).ok_or(E_OUTOFMEMORY)?;
         let rows: Com<Enumerator> = q.begin(|out| unsafe {
             (self.vt().query)(
                 self.ptr(),
@@ -551,13 +656,81 @@ impl Com<Services> {
         if require_unique {
             unique(|| rows.next(q))
         } else {
-            rows.next(q)?
+            rows.next(q)
         }
+    }
+
+    fn method(&self, q: &Query, class: &str, name: &str) -> Result<Method, InvokeError> {
+        let class = Bstr::new(class).ok_or(InvokeError::Failed("get_object", E_OUTOFMEMORY))?;
+        let name = Bstr::new(name).ok_or(InvokeError::Failed("get_method", E_OUTOFMEMORY))?;
+        let cls = q
+            .request(|out| unsafe {
+                (self.vt().get_object)(
+                    self.ptr(),
+                    class.ptr(),
+                    WBEM_FLAG_RETURN_IMMEDIATELY,
+                    null_mut(),
+                    null_mut(),
+                    out,
+                )
+            })
+            .map_err(at("get_object"))?;
+        let (mut in_sig, mut out_sig) = (null_mut(), null_mut());
+        let hr = unsafe { (cls.vt().method)(cls.ptr(), name.ptr(), 0, &mut in_sig, &mut out_sig) };
+        // Adopt both references even if GetMethod fails or only one is set.
+        let in_sig = unsafe { Com::<Object>::adopt(in_sig) };
+        let out_sig = unsafe { Com::<Object>::adopt(out_sig) };
+        if hr != 0 {
+            return Err(InvokeError::Failed("get_method", hr));
+        }
+        let sig = in_sig.ok_or(InvokeError::Failed("get_method", hr))?;
+        let declares_return = declares_return_value(out_sig.map(|sig| sig.get_hr("ReturnValue")))
+            .map_err(at("return_value"))?;
+        let (hr, input) = Com::receive(|out| unsafe { (sig.vt().spawn)(sig.ptr(), 0, out) });
+        if hr != 0 {
+            return Err(InvokeError::Failed("spawn", hr));
+        }
+        Ok(Method {
+            name,
+            input: input.ok_or(InvokeError::Failed("spawn", hr))?,
+            declares_return,
+        })
+    }
+
+    fn execute(
+        &self,
+        q: &Query,
+        path: &Bstr,
+        method: Method,
+        field: &str,
+    ) -> Result<Variant, InvokeError> {
+        let output = q
+            .request(|out| unsafe {
+                (self.vt().exec)(
+                    self.ptr(),
+                    path.ptr(),
+                    method.name.ptr(),
+                    WBEM_FLAG_RETURN_IMMEDIATELY,
+                    null_mut(),
+                    method.input.ptr(),
+                    null_mut(),
+                    out,
+                )
+            })
+            .map_err(at("exec"))?;
+        // WmiProv void methods still carry a firmware status byte in the
+        // required output field. The caller validates that byte separately.
+        if !validate_return_value(method.declares_return, output.get_hr("ReturnValue"))
+            .map_err(at("return_value"))?
+        {
+            return Err(InvokeError::Failed("return_value", 0));
+        }
+        output.get_hr(field).map_err(at("field"))
     }
 
     // The enum is the entire firmware API. No IPC string is ever used as a
     // class, method, object path, selector, or input buffer.
-    fn invoke(&self, q: &Query, operation: Operation<'_>) -> Option<Variant> {
+    fn invoke(&self, q: &Query, operation: Operation<'_>) -> Result<Variant, InvokeError> {
         let (class, name, selector) = match operation {
             Operation::Fan1 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(1)),
             Operation::Fan2 => ("EmdAcpi_FanControl", "GetFanSpeed", Some(2)),
@@ -581,68 +754,43 @@ impl Com<Services> {
                 Some(mode.selector()),
             ),
         };
-        let row = self.row(q, &format!("SELECT * FROM {class} WHERE Active=TRUE"), true)?;
-        if !row.get("Active")?.flag()? {
-            return None;
+        let row = self
+            .row(q, &format!("SELECT * FROM {class} WHERE Active=TRUE"), true)
+            .map_err(at("row"))?
+            .ok_or(InvokeError::Failed("row", 0))?;
+        if row.get_hr("Active").map_err(at("active"))?.flag() != Some(true) {
+            return Err(InvokeError::Failed("active", 0));
         }
-        let path = row.get("__RELPATH")?.string()?;
-        if !path.split_once('.')?.0.eq_ignore_ascii_case(class) {
-            return None;
-        }
-        let path = Bstr::new(&path)?;
-        let class = Bstr::new(class)?;
-        let name = Bstr::new(name)?;
-        let (key, mut value, field) = match selector {
-            Some(n) => ("Data", Variant::input(n)?, "Data"),
+        let path = row
+            .get_hr("__RELPATH")
+            .map_err(at("relpath"))?
+            .string()
+            .filter(|path| {
+                !path.contains('\0')
+                    && path
+                        .split_once('.')
+                        .is_some_and(|(prefix, _)| prefix.eq_ignore_ascii_case(class))
+            })
+            .ok_or(InvokeError::Failed("relpath", 0))?;
+        let path = Bstr::new(&path).ok_or(InvokeError::Failed("relpath", E_OUTOFMEMORY))?;
+        let (key, value, field) = match selector {
+            Some(n) => ("Data", Variant::input(n).ok_or(E_OUTOFMEMORY), "Data"),
             None => {
                 let Operation::Oem(selector) = operation else {
-                    return None;
+                    return Err(InvokeError::Failed("put", E_UNEXPECTED));
                 };
-                ("u8Input", Variant::read_packet(selector)?, "u8Output")
+                ("u8Input", Variant::read_packet(selector), "u8Output")
             }
         };
-        let output = unsafe {
-            let cls = q.result(q.begin(|out| {
-                (self.vt().get_object)(
-                    self.ptr(),
-                    class.ptr(),
-                    WBEM_FLAG_RETURN_IMMEDIATELY,
-                    null_mut(),
-                    null_mut(),
-                    out,
-                )
-            })?)?;
-            let sig = Com::<Object>::out(|out| {
-                (cls.vt().method)(cls.ptr(), name.ptr(), 0, out, null_mut())
-            })?;
-            let input = Com::<Object>::out(|out| (sig.vt().spawn)(sig.ptr(), 0, out))?;
-            // Put only fills the in-memory __PARAMETERS instance.
-            if (input.vt().put)(input.ptr(), wide(key).as_ptr(), 0, &mut value, 0) < 0 {
-                return None;
-            }
-            if let Operation::ChangeMode(_, valid) = operation
-                && !valid()
-            {
-                return None;
-            }
-            let call = q.begin(|out| {
-                (self.vt().exec)(
-                    self.ptr(),
-                    path.ptr(),
-                    name.ptr(),
-                    WBEM_FLAG_RETURN_IMMEDIATELY,
-                    null_mut(),
-                    input.ptr(),
-                    null_mut(),
-                    out,
-                )
-            })?;
-            q.result(call)?
-        };
-        if !output.get("ReturnValue")?.flag()? {
-            return None;
+        let value = value.map_err(at("put"))?;
+        let method = self.method(q, class, name)?;
+        method.put(key, value)?;
+        if let Operation::ChangeMode(_, valid) = operation
+            && !valid()
+        {
+            return Err(InvokeError::Failed("exec", E_ABORT));
         }
-        output.get(field)
+        self.execute(q, &path, method, field)
     }
 }
 
@@ -687,7 +835,8 @@ impl<'a> Wmi<'a> {
         let failed = Cell::new(false);
         let identity = |query, field| {
             cim.as_ref()?
-                .row(&Query::new(stop, &failed), query, true)?
+                .row(&Query::new(stop, &failed), query, true)
+                .ok()??
                 .get(field)?
                 .string()
                 .filter(|s| !s.trim().is_empty())
@@ -726,11 +875,14 @@ impl<'a> Wmi<'a> {
     }
 
     pub fn battery(&self, class: &str, key: &str) -> Option<u32> {
-        let row = self.service.row(
-            &self.query(),
-            &format!("SELECT {key} FROM {class} WHERE Active=TRUE"),
-            false,
-        )?;
+        let row = self
+            .service
+            .row(
+                &self.query(),
+                &format!("SELECT {key} FROM {class} WHERE Active=TRUE"),
+                false,
+            )
+            .ok()??;
         let n = row.get(key)?.number()?;
         (n <= i32::MAX as u64).then_some(n as u32)
     }
@@ -740,7 +892,7 @@ impl<'a> Wmi<'a> {
             &self.query(),
             "SELECT Charging, Discharging, ChargeRate, DischargeRate FROM BatteryStatus WHERE Active=TRUE",
             false,
-        )?;
+        ).ok()??;
         let charging = row.get("Charging")?.flag()?;
         let discharging = row.get("Discharging")?.flag()?;
         rate(charging, discharging, |key| row.get(key)?.number())
@@ -752,20 +904,23 @@ impl<'a> Wmi<'a> {
             && verified(self.model.as_deref(), self.bios.as_deref())
     }
     pub fn mode(&self) -> Option<&'static str> {
+        self.diagnostic_mode().ok()
+    }
+    pub fn diagnostic_mode(&self) -> Result<&'static str, InvokeError> {
         if !self.verified() {
-            return None;
+            return Err(InvokeError::Unverified);
         }
         // Use the same verified getter as the v1 service for telemetry,
         // preflight and every readback. No fallback to another data source.
-        plan_mode(
-            self.service
-                .invoke(&self.query(), Operation::ReadMode)?
-                .number()?,
-        )
+        self.service
+            .invoke(&self.query(), Operation::ReadMode)?
+            .number()
+            .and_then(plan_mode)
+            .ok_or(InvokeError::Failed("decode", 0))
     }
-    pub fn diagnostic_oem_mode(&self) -> Option<&'static str> {
+    pub fn diagnostic_oem_mode(&self) -> Result<&'static str, InvokeError> {
         if !self.verified() {
-            return None;
+            return Err(InvokeError::Unverified);
         }
         self.service
             .invoke(&self.query(), Operation::Oem(OemRead::Mode))?
@@ -784,16 +939,20 @@ impl<'a> Wmi<'a> {
         }
         let command = |selector| {
             self.service
-                .invoke(&self.query(), Operation::Oem(selector))?
+                .invoke(&self.query(), Operation::Oem(selector))
+                .ok()?
                 .response()
+                .ok()
         };
         let limit = self
             .service
             .invoke(&self.query(), Operation::ChargeLimit)
+            .ok()
             .and_then(|v| channel(v.number()?, 0xffff));
         let charging_mode = self
             .service
             .invoke(&self.query(), Operation::ChargeMode)
+            .ok()
             .and_then(|v| channel(v.number()?, 255));
         let touch = touch(command(OemRead::Touchpad));
         let fn_lock = command(OemRead::FnLock).map(u32::from);
@@ -812,8 +971,12 @@ impl<'a> Wmi<'a> {
         if !verified(self.model.as_deref(), self.bios.as_deref()) || self.broken.get() {
             return Raw::default();
         }
-        let read =
-            |getter, mask| channel(self.service.invoke(&self.query(), getter)?.number()?, mask);
+        let read = |getter, mask| {
+            channel(
+                self.service.invoke(&self.query(), getter).ok()?.number()?,
+                mask,
+            )
+        };
         let raw = Raw {
             fan1: read(Operation::Fan1, 0xffff),
             fan2: read(Operation::Fan2, 0xffff),
@@ -833,6 +996,132 @@ impl<'a> Wmi<'a> {
 mod tests {
     use super::*;
 
+    fn scalar(vt: u16, num: u64) -> Variant {
+        Variant {
+            vt,
+            reserved: [0; 3],
+            data: Payload { num },
+        }
+    }
+
+    #[test]
+    fn void_allows_absent_return_only_when_the_signature_allows_it() {
+        assert_eq!(declares_return_value(None), Ok(false));
+        assert_eq!(
+            declares_return_value(Some(Err(WBEM_E_NOT_FOUND))),
+            Ok(false)
+        );
+        assert_eq!(declares_return_value(Some(Ok(scalar(1, 0)))), Ok(true));
+        assert_eq!(
+            declares_return_value(Some(Err(E_UNEXPECTED))),
+            Err(E_UNEXPECTED)
+        );
+        assert_eq!(
+            validate_return_value(false, Err(WBEM_E_NOT_FOUND)),
+            Ok(true)
+        );
+        assert_eq!(
+            validate_return_value(true, Err(WBEM_E_NOT_FOUND)),
+            Err(WBEM_E_NOT_FOUND)
+        );
+        for declared in [false, true] {
+            for vt in [0, 1] {
+                assert_eq!(
+                    validate_return_value(declared, Ok(scalar(vt, 0))),
+                    Ok(!declared)
+                );
+            }
+            assert_eq!(
+                validate_return_value(declared, Err(E_UNEXPECTED)),
+                Err(E_UNEXPECTED)
+            );
+            assert_eq!(
+                validate_return_value(declared, Ok(Variant::input(0).unwrap())),
+                Ok(false)
+            );
+        }
+    }
+
+    #[test]
+    fn method_status_requires_true_bool_or_zero_integer_even_for_void() {
+        for declared in [false, true] {
+            for word in [0, 1, 2, u16::MAX] {
+                assert_eq!(
+                    validate_return_value(declared, Ok(scalar(11, word.into()))),
+                    Ok(word != 0)
+                );
+            }
+            for vt in [2, 3, 17, 18, 19, 20, 21] {
+                for n in [0, 1, u64::MAX] {
+                    assert_eq!(
+                        validate_return_value(declared, Ok(scalar(vt, n))),
+                        Ok(n == 0)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn signed_64_numbers_must_be_nonnegative() {
+        for n in [0, 1, i64::MAX as u64] {
+            assert_eq!(scalar(20, n).number(), Some(n));
+        }
+        assert_eq!(scalar(20, i64::MIN as u64).number(), None);
+        assert_eq!(scalar(20, u64::MAX).number(), None);
+        assert_eq!(scalar(21, u64::MAX).number(), Some(u64::MAX));
+    }
+
+    #[test]
+    fn probe_distinguishes_transport_errors_from_rejected_results() {
+        assert_eq!(
+            at("field")(WBEM_E_NOT_FOUND).to_string(),
+            "stage=field HRESULT=0x80041002"
+        );
+        assert_eq!(
+            at("decode")(0).to_string(),
+            "stage=decode HRESULT=0x00000000 (result rejected)"
+        );
+    }
+
+    #[test]
+    fn raw_com_exec_method_reads_windows_build_number() {
+        // Exercise the production semisynchronous call path without OEM
+        // hardware. StdRegProv.GetStringValue is a read-only static method.
+        let _apt = Apartment::init().expect("COM");
+        let locator = Com::<Locator>::out(|out| unsafe {
+            CoCreateInstance(&CLSID, null_mut(), 1, &IID, out)
+        })
+        .expect("IWbemLocator");
+        let svc = locator.connect(r"ROOT\DEFAULT").expect("ROOT\\DEFAULT");
+        let stop = Event::new().unwrap();
+        let broken = Cell::new(false);
+        // Allow cold provider startup on the shared CI host. Production
+        // firmware operations keep their single QUERY_TIMEOUT budget.
+        let q = Query {
+            deadline: Instant::now() + Duration::from_secs(10),
+            ..Query::new(&stop, &broken)
+        };
+        let method = svc.method(&q, "StdRegProv", "GetStringValue").unwrap();
+        assert!(method.declares_return);
+        method.put("hDefKey", scalar(3, 0x80000002)).unwrap(); // HKLM as VT_I4
+        for (field, value) in [
+            (
+                "sSubKeyName",
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion",
+            ),
+            ("sValueName", "CurrentBuildNumber"),
+        ] {
+            method
+                .put(field, Variant::text_input(value).unwrap())
+                .unwrap();
+        }
+        let path = Bstr::new("StdRegProv").unwrap();
+        let value = svc.execute(&q, &path, method, "sValue").unwrap();
+        assert!(value.string().unwrap().parse::<u32>().unwrap() > 0);
+        assert!(!broken.get());
+    }
+
     #[test]
     fn only_canonical_variant_bools_are_flags() {
         for (vt, word, expected) in [
@@ -844,11 +1133,7 @@ mod tests {
             (3, 0, None),
             (19, 7, None),
         ] {
-            let v = Variant {
-                vt,
-                reserved: [0; 3],
-                data: Payload { num: word as u64 },
-            };
+            let v = scalar(vt, word.into());
             assert_eq!(v.flag(), expected);
         }
         assert_eq!(Variant::input(1).unwrap().flag(), None);
@@ -896,13 +1181,13 @@ mod tests {
     #[test]
     fn oem_requires_one_row_and_conclusive_end() {
         for (rows, expected) in [
-            (vec![None], None),
-            (vec![Some(1)], None), // failure or deadline while checking the second row
-            (vec![Some(1), Some(2)], None),
-            (vec![Some(1), None], Some(1)),
+            (vec![None], Err(WBEM_S_FALSE)),
+            (vec![Some(1)], Err(WBEM_S_TIMEDOUT)),
+            (vec![Some(1), Some(2)], Ok(None)),
+            (vec![Some(1), None], Ok(Some(1))),
         ] {
             let mut rows = rows.into_iter();
-            assert_eq!(unique(|| rows.next()), expected);
+            assert_eq!(unique(|| rows.next().ok_or(WBEM_S_TIMEDOUT)), expected);
         }
     }
 
@@ -927,16 +1212,19 @@ mod tests {
                 n += 1;
                 if n == 1 { Err(WBEM_S_TIMEDOUT) } else { Ok(42) }
             }),
-            Some(42)
+            Ok(42)
         );
         assert_eq!(
             q.poll::<()>(|_| {
                 stop.set();
                 Err(WBEM_S_TIMEDOUT)
             }),
-            None
+            Err(E_ABORT)
         );
-        assert!(q.begin::<Unknown>(|_| panic!("query after stop")).is_none());
+        assert!(matches!(
+            q.begin::<Unknown>(|_| panic!("query after stop")),
+            Err(E_ABORT)
+        ));
         assert!(!broken.get());
     }
 
@@ -971,7 +1259,10 @@ mod tests {
         let stop = Event::new().unwrap();
         let broken = Cell::new(false);
         let q = Query::new(&stop, &broken);
-        assert!(q.result(Com(&raw mut interface)).is_none());
+        assert!(matches!(
+            q.result(Com(&raw mut interface)),
+            Err(E_UNEXPECTED)
+        ));
         assert!(broken.get());
         assert_eq!(POLLS.load(Ordering::SeqCst), 2);
         assert_eq!(RELEASES.load(Ordering::SeqCst), 2);
@@ -983,15 +1274,16 @@ mod tests {
         let broken = Cell::new(false);
         let mut q = Query::new(&stop, &broken);
         q.deadline = Instant::now();
-        assert_eq!(q.poll::<()>(|_| panic!("expired")), None);
+        assert_eq!(q.poll::<()>(|_| panic!("expired")), Err(WBEM_S_TIMEDOUT));
         assert!(broken.get());
         broken.set(false);
         let q = Query::new(&stop, &broken);
         q.failed(0x80041010u32 as Hr); // missing optional class
         assert!(!broken.get());
-        assert_eq!(q.poll::<()>(|_| Err(0x800706bau32 as Hr)), None);
+        let rpc_unavailable = 0x800706bau32 as Hr;
+        assert_eq!(q.poll::<()>(|_| Err(rpc_unavailable)), Err(rpc_unavailable));
         assert!(broken.get());
-        assert!(Query::new(&stop, &broken).check().is_none());
+        assert_eq!(Query::new(&stop, &broken).check(), Err(E_ABORT));
     }
 
     #[test]
@@ -1005,7 +1297,7 @@ mod tests {
     fn automation_types() {
         assert_eq!(Variant::input(0x62).unwrap().number(), Some(98));
         let v = Variant::read_packet(OemRead::Mode).unwrap();
-        assert_eq!(v.mode(), None);
+        assert!(matches!(v.mode(), Err(InvokeError::Failed("decode", 0))));
         let mut bytes = [0u8, 2];
         for (i, b) in bytes.iter_mut().enumerate() {
             assert_eq!(
@@ -1015,6 +1307,6 @@ mod tests {
                 0
             );
         }
-        assert_eq!(v.mode(), Some("performance"));
+        assert_eq!(v.mode().unwrap(), "performance");
     }
 }

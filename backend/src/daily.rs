@@ -181,7 +181,9 @@ impl<P: Power, S: Store> DailySmooth<P, S> {
             return (None, false);
         };
         let exists = record.is_some();
-        let ok = verified
+        // A validated record grants restoration of its original Windows
+        // power indices only, even if a BIOS upgrade changed the identity.
+        let ok = (verified || exists)
             && self
                 .availability
                 .get(&self.power, generation, exists, Instant::now());

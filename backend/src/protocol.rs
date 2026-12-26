@@ -126,7 +126,9 @@ impl Access {
         if !self.interactive {
             return Err(Fault::Denied);
         }
-        if !self.verified {
+        let restoring =
+            cmd == Command::Daily(false) && snapshot.get("dailySmooth").bool() == Some(true);
+        if !self.verified && !restoring {
             return Err(Fault::Unavailable);
         }
         match cmd {
@@ -202,6 +204,9 @@ pub fn capabilities(snapshot: &Json, access: Access) -> Json {
             "fnLockRaw" => Some("KEEP_READ_ONLY: polarity unverified"),
             "keyboardBacklight" => {
                 Some("KEEP_READ_ONLY: hotkey events only. The getter mutates EC state.")
+            }
+            "dailySmooth" if writable && !access.verified => {
+                Some("Restore saved power settings only")
             }
             "hotkeys" if !readable => Some("OEM hotkey event source unavailable"),
             "mode" if snapshot.get("modeError").text().is_some() => {

@@ -3,21 +3,24 @@ import { Label, Sub, Heading, Card, Well, Pill, Switch, Button, Dot } from "cont
 
 component Kpi inherits Well {
     in property <Tile> tile;
-    Sub { x: 11px; y: 9px; width: parent.width - 20px; text: root.tile.title; }
+    in property <bool> compact;
+    accessible-role: text;
+    accessible-label: tile.title + " · " + tile.value + (tile.note == "" ? "" : " · " + tile.note);
+    Sub { x: 11px; y: root.compact ? parent.height / 2 - 23px : 9px; width: parent.width - 20px; text: root.tile.title; }
     Label {
-        x: 11px; y: (parent.height - 24px) / 2; height: 24px;
-        width: parent.width - 20px; text: root.tile.value; font-size: parent.width < 135px ? 14px : 16px;
-        color: root.tile.tone > 0 ? P.tone(root.tile.tone) : P.ink; font-weight: 600;
+        x: 11px; y: parent.height / 2 - (root.compact ? 1px : 12px); height: 24px;
+        width: parent.width - 20px; text: root.tile.value; font-size: root.compact ? 17px : parent.width < 135px ? 14px : 16px;
+        color: root.tile.tone > 0 ? P.tone(root.tile.tone) : P.ink; font-weight: 700;
     }
-    Sub { x: 11px; y: parent.height - 27px; width: parent.width - 19px; text: root.tile.note; color: P.muted; font-size: 10px; }
+    if !root.compact && root.tile.note != "": Sub { x: 11px; y: parent.height - 27px; width: parent.width - 19px; text: root.tile.note; color: P.muted; font-size: 10px; }
 }
 export component Sensors inherits Rectangle {
     property <length> top-h: 154px + (self.height - 550px) * 0.26;
     property <length> last-h: 150px + (self.height - 550px) * 0.24;
     Card {
         y: 0; height: root.top-h;
-        Heading { x: 15px; y: 12px; text: "电池健康与固件限充"; }
-        Sub { x: 15px; y: 35px; text: "Dove4 Rev05 限充写入缺少零值保护，仅支持读取"; }
+        Heading { x: 15px; y: 12px; text: "电池健康"; }
+        Sub { x: 15px; y: 35px; text: "限充信息仅支持只读查看"; }
         Pill { x: parent.width - self.width - 14px; y: 14px; text: Ui.metrics.health; tone: self.text == "健康度不可用" ? 0 : 3; }
         for tile[i] in Ui.health: Kpi {
             x: 13px + i * (self.width + 8px); y: 59px; width: (parent.width - 50px) / 4; height: parent.height - 72px; tile: tile;
@@ -25,24 +28,24 @@ export component Sensors inherits Rectangle {
     }
     Card {
         y: root.top-h + 10px; height: parent.height - root.top-h - root.last-h - 20px;
-        Heading { x: 15px; y: 13px; text: "固件与系统传感"; }
+        Heading { x: 15px; y: 13px; text: "硬件传感"; }
         Sub {
-            x: 147px; width: parent.width - 163px; y: 15px; text: "风扇 / EC TSR4 / VBUS 保留原始值，不做未标定换算";
+            x: 147px; width: parent.width - 163px; y: 15px; text: "原始读数";
             horizontal-alignment: right;
         }
         for sample[i] in Ui.sensors: Kpi {
             width: (parent.width - 50px) / 4; height: (parent.height - 67px) / 2;
             x: 13px + mod(i,4) * (self.width + 8px);
             y: 46px + floor(i / 4) * (self.height + 8px);
-            tile: sample;
+            tile: sample; compact: true;
         }
     }
     Card {
         y: parent.height - root.last-h; height: root.last-h;
-        Heading { x: 15px; y: 12px; text: "热键流与原生 OSD 提示"; }
-        Sub { x: 15px; y: 35px; width: parent.width - 188px; text: Ui.status.hosted ? "常驻托盘以 GDI 绘制提示，当前窗口同步配置" : "独立模式在窗口内显示提示，关闭窗口后停止"; }
-        Label { x: parent.width - 140px; y: 17px; text: "本应用 OSD"; }
-        Switch { x: parent.width - 58px; y: 15px; name: "本应用 OSD"; on: Ui.prefs.osd; enabled: Ui.prefs.can-edit; tap => { Ui.action(Action.osd,0); } }
+        Heading { x: 15px; y: 12px; text: "热键与 OSD"; }
+        Sub { x: 15px; y: 35px; width: parent.width - 188px; text: "按键状态浮层提示"; }
+        Label { x: parent.width - 140px; y: 17px; text: "启用 OSD"; }
+        Switch { x: parent.width - 58px; y: 15px; name: "启用 OSD"; on: Ui.prefs.osd; enabled: Ui.prefs.can-edit; tap => { Ui.action(Action.osd,0); } }
         Label { x: 15px; y: 67px; text: "显示时长"; }
         Rectangle {
             x: 82px; y: 59px; height: 34px; width: 220px; border-radius: 11px; background: P.track;

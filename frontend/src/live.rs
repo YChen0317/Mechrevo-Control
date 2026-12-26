@@ -33,7 +33,7 @@ enum Msg {
     Pair(u64, Result<(Box<Snapshot>, Caps)>),
     Confirmation(u64, Result<Box<Snapshot>>),
     Session(u64, bool, Result<Box<Session>>),
-    Done(Command, u64, u64, Result<()>),
+    Done(Command, u64, Result<Command>),
     Notice(Notice),
 }
 #[derive(Clone)]
@@ -61,12 +61,13 @@ pub struct Live {
     session_reading: bool,
     session_again: Option<bool>,
     session_id: u64,
+    session_generation: u64,
     requests: [Arc<OrderedDeviceWrites>; 9],
     first: [u64; 9],
     radios: [Permit; 2],
     auto_ac: Option<bool>,
     ticks: u32,
-    last_pair: Instant,
+    last_status: Instant,
     hot_instance: Option<String>,
 }
 impl Live {
@@ -86,12 +87,13 @@ impl Live {
             session_reading: false,
             session_again: None,
             session_id: 0,
+            session_generation: 0,
             requests: Default::default(),
             first: Default::default(),
             radios: Default::default(),
             auto_ac: None,
             ticks: 0,
-            last_pair: Instant::now(),
+            last_status: Instant::now(),
             hot_instance: None,
         })
     }
@@ -206,7 +208,11 @@ impl Live {
         });
     }
     fn auto(&mut self, v: &mut View) {
-        if v.opt.isolated() || !v.enable() || !v.prefs.auto_hz || v.opt.hosted(v.session.tray) {
+        if v.opt.isolated()
+            || !v.local_enabled()
+            || !v.prefs.auto_hz
+            || v.opt.hosted(v.session.tray)
+        {
             return;
         }
         if v.session.ac.is_none() || self.auto_ac == v.session.ac {
@@ -263,7 +269,7 @@ impl Live {
         }
     }
     pub fn command(&mut self, v: &mut View, cmd: Command) {
-        if v.opt.isolated() || !v.enable() {
+        if v.opt.isolated() || !v.local_enabled() {
             return;
         }
         let mut consent = None;
@@ -289,15 +295,11 @@ impl Live {
         }
         self.session_id += 1;
         let expected = v.session.clone();
-        let (opt, stop, mail, epoch) = (
-            v.opt.clone(),
-            self.stop.clone(),
-            self.mail.clone(),
-            self.epoch.clone(),
-        );
-        let ticket = epoch.load(Ordering::Acquire);
+        // Backend disconnects invalidate only firmware transactions. Local
+        // writes use per-control ordering and a fresh Windows preflight.
+        let (opt, stop, mail) = (v.opt.clone(), self.stop.clone(), self.mail.clone());
         let batch = Batch {
-            epoch: ticket,
+            epoch: self.session_generation,
             first: self.first[slot],
         };
         let slider = matches!(cmd, Command::Volume(_) | Command::Brightness(_));
@@ -313,13 +315,11 @@ impl Live {
                 return;
             }
             thread::spawn(move || {
-                let valid = || {
-                    !stop.wait(0) && order.current(seq) && ticket == epoch.load(Ordering::Acquire)
-                };
+                let valid = || !stop.wait(0) && order.current(seq);
                 if let Some(result) = order.run(seq, batch, cmd, expected, |before| {
                     native::write_session(&opt, cmd, before, consent, &stop, &valid)
                 }) {
-                    mail.send(Msg::Done(cmd, seq, ticket, result));
+                    mail.send(Msg::Done(cmd, seq, result));
                 }
             });
         };
@@ -348,12 +348,13 @@ impl Live {
                     }
                     if details {
                         v.message = if s.wifi_connected == Some(true) && s.ssid.is_none() {
-                            "已连接，SSID 不可用"
+                            "已连接，网络名称不可用"
                         } else {
-                            "会话已刷新"
+                            "已刷新"
                         }
                         .into()
                     }
+                    self.session_generation += 1;
                     v.session = *s;
                     self.auto(v);
                 }
@@ -407,9 +408,8 @@ impl Live {
                     }
                     v.history.push(watts);
                 }
-                // The service may revise capability reasons while a stream is live.
-                if update == Update::Apply {
-                    self.refresh(&v.opt);
+                if update != Update::Ignore {
+                    self.last_status = Instant::now();
                 }
                 update
             }
@@ -498,8 +498,7 @@ impl Live {
                             v.device.hotkeys = v.device.online()
                                 && self.hot_instance.as_deref()
                                     == v.device.snapshot.as_ref().map(|s| s.instance_id.as_str());
-                            self.last_pair = Instant::now();
-                            self.auto(v);
+                            self.last_status = Instant::now();
                         }
                         Err(reason) => self.invalidate(v, reason),
                     }
@@ -517,7 +516,9 @@ impl Live {
                     self.hot_instance = None;
                     v.device.hotkeys = false;
                 }
-                self.refresh(&v.opt);
+                if !v.device.online() && !self.reading {
+                    self.refresh(&v.opt);
+                }
             }
             Msg::Stream(Stream::Disconnected(hot, e)) => {
                 if hot {
@@ -536,7 +537,7 @@ impl Live {
                 self.refresh(&v.opt);
             }
             Msg::Session(seq, details, result) => self.update_session(v, seq, details, result),
-            Msg::Done(cmd, seq, ticket, result) => {
+            Msg::Done(cmd, seq, result) => {
                 let slot = cmd.slot();
                 if !self.requests[slot].current(seq) {
                     return None;
@@ -549,12 +550,11 @@ impl Live {
                     _ => (),
                 }
                 v.message = match result {
-                    Ok(()) if ticket == self.epoch.load(Ordering::Acquire) && v.enable() => {
-                        // Only a successful native readback reaches this branch.
-                        v.session.apply_confirmed(cmd);
-                        "已读回确认".into()
+                    Ok(confirmed) if v.local_enabled() => {
+                        v.session.apply_confirmed(confirmed);
+                        "已确认".into()
                     }
-                    Ok(()) => "连接已改变，请核对会话实态".into(),
+                    Ok(_) => "请刷新查看当前状态".into(),
                     Err(e) => e,
                 };
                 self.session(&v.opt, false);
@@ -567,7 +567,10 @@ impl Controller {
     pub fn tick(&mut self) {
         let l = &mut self.live;
         l.ticks = l.ticks.wrapping_add(1);
-        if !self.view.device.online() || l.last_pair.elapsed() > Duration::from_secs(6) {
+        // Subscriptions reconnect on their own. Keep a fallback only for
+        // silent/legacy streams, never poll alongside regular status frames.
+        if !l.reading && l.last_status.elapsed() > Duration::from_secs(6) {
+            l.last_status = Instant::now();
             l.refresh(&self.view.opt);
         }
         let auto = self.view.prefs.auto_hz && !self.view.opt.hosted(self.view.session.tray);

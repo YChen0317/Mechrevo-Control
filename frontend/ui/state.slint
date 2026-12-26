@@ -8,7 +8,7 @@ export enum Action {
 export struct Status {
     model: string, subtitle: string, mode: string, mode-index: int, confirmed: string,
     connection: string, online: bool, stale: bool, banner: string,
-    tray: string, hosted: bool, instance: string, version: string,
+    tray: string, hosted: bool, version: string,
     feedback: string, failed: bool, pending: bool, can-balance: bool, can-perform: bool,
     policy: string, smart: bool, smart-known: bool, can-smart: bool, battery-smart: bool,
     can-battery-smart: bool, smooth: bool, smooth-known: bool, can-smooth: bool,
@@ -25,7 +25,7 @@ export struct Dock {
 }
 export struct OptionsView {
     osd: bool, duration: int, auto-hz: bool, frequency: bool, close-tray: bool, can-park: bool,
-    can-edit: bool, caption: string,
+    can-edit: bool,
 }
 export struct Tile {
     title: string, value: string, note: string, tone: int, enabled: bool,

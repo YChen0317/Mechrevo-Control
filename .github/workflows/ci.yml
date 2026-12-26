@@ -7,6 +7,10 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+    outputs:
+      artifact:
+        description: Verified Windows package set
+        value: ${{ jobs.build-and-test.outputs.artifact }}
 
 permissions:
   contents: read
@@ -20,6 +24,8 @@ jobs:
     name: Native x64 / GNU + MSVC / Windows PowerShell 5.1
     runs-on: windows-latest
     timeout-minutes: 100
+    outputs:
+      artifact: ${{ steps.package.outputs.artifact }}
     defaults:
       run:
         shell: powershell
@@ -62,24 +68,45 @@ jobs:
           if ($LASTEXITCODE) { throw "Build-Release.ps1 failed ($LASTEXITCODE)" }
 
       - name: Verify all three SHA-256 entries against the published ZIPs
+        id: package
         run: |
+          $ErrorActionPreference = 'Stop'
+          . .\installer\InstallerCore.ps1
           & .\installer\Verify-Packages.ps1 -Root (Get-Location).Path
-
-      - name: Test installed service, 1.1.0 rollback, upgrade and uninstall on a fresh hosted VM
-        timeout-minutes: 7
-        run: |
-          & .\installer\Test-HostedUpgrade.ps1
+          "version=$InstallerVersion" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
+          "artifact=mechrevo-windows-$InstallerVersion-$env:GITHUB_RUN_ID" | Out-File $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Upload Windows acceptance packages
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          name: ${{ steps.package.outputs.artifact }}
           if-no-files-found: error
           overwrite: true
           retention-days: 14
           compression-level: 0
           path: |
-            dist/MechrevoControl-2.0.0.zip
-            backend/dist/Mechrevo-2.0.0.zip
-            frontend/dist/MechrevoControl-Frontend-2.0.0.zip
+            dist/MechrevoControl-${{ steps.package.outputs.version }}.zip
+            backend/dist/Mechrevo-${{ steps.package.outputs.version }}.zip
+            frontend/dist/MechrevoControl-Frontend-${{ steps.package.outputs.version }}.zip
             SHA256SUMS.txt
+
+  hosted-upgrade:
+    needs: build-and-test
+    name: Hosted upgrade and rollback from ${{ matrix.legacy }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        legacy: ['0.6.0', '1.0.0', '1.1.0']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: ${{ needs.build-and-test.outputs.artifact }}
+      - name: Verify packages, SCM, rollback, upgrade, restart and uninstall
+        shell: powershell
+        run: |
+          & .\installer\Test-HostedUpgrade.ps1 -LegacyVersion '${{ matrix.legacy }}'

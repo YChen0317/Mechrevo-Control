@@ -2,17 +2,19 @@
 
 [![Windows CI](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml/badge.svg)](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml)
 
-机械革命无界 14 MAX 的第三方 Windows x64 控制台。v2.0.0 候选版以 Dove4 Lunar Lake、Core Ultra 7 256V、OLED、BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05` 为适配基线。目标环境保留硬件驱动，已移除原厂 App。发布前仍需在这台机器上完成[实机验收](docs/collaboration-and-roadmap.md)。
+机械革命无界 14 MAX 的第三方 Windows x64 控制台。v2.0.1 候选版以 Dove4 Lunar Lake、Core Ultra 7 256V、OLED、BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05` 为适配基线。目标环境保留硬件驱动，已移除原厂 App。发布前仍需在这台机器上完成[实机验收](docs/collaboration-and-roadmap.md)。
+
+[v2.0.1 更新说明](docs/release-v2.0.1.md)涵盖 WMI 返回值处理、亮度与蓝牙修复、离线控制、新图标和深浅主题热键提示。
 
 ## 选择下载包
 
-在 [Windows CI](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml) 的成功构建中下载并解压 `mechrevo-windows-2.0.0-<run_id>`，或从[发布页](https://github.com/YChen0317/Mechrevo-Control/releases)选择同一次发布的附件。草稿仅仓库维护者可见。三份 ZIP 分别用于以下场景。
+在 [Windows CI](https://github.com/YChen0317/Mechrevo-Control/actions/workflows/ci.yml) 的成功构建中下载并解压 `mechrevo-windows-2.0.1-<run_id>`，或从[发布页](https://github.com/YChen0317/Mechrevo-Control/releases)选择同一次发布的附件。草稿仅仓库维护者可见。三份 ZIP 分别用于以下场景。
 
 | 包 | 用途 |
 |---|---|
-| `MechrevoControl-2.0.0.zip` | 推荐。含服务、托盘、主窗、安装和卸载向导。 |
-| `MechrevoControl-Frontend-2.0.0.zip` | 独立主窗。运行 `Start-Demo.cmd` 预览 12 个场景和 7 种热键提示，演示不接触设备及用户配置。 |
-| `Mechrevo-2.0.0.zip` | 独立后端和诊断工具。请勿用独立包覆盖统一安装目录。 |
+| `MechrevoControl-2.0.1.zip` | 推荐。含服务、托盘、主窗、安装和卸载向导。 |
+| `MechrevoControl-Frontend-2.0.1.zip` | 独立主窗。运行 `Start-Demo.cmd` 预览 12 个场景和 7 种热键提示，演示不接触设备及用户配置。 |
+| `Mechrevo-2.0.1.zip` | 独立后端和诊断工具。请勿用独立包覆盖统一安装目录。 |
 
 ## 原生架构
 
@@ -24,24 +26,24 @@
 | [MechrevoTray.exe](tray/README.md) | stable-x86_64-pc-windows-gnu，零外部 crate | 1.0–1.7 MB，句柄 <220 |
 | [MechrevoControl.exe](frontend/README.md) | stable-x86_64-pc-windows-msvc，Slint 1.19、serde、serde_json、windows | 8–18 MB，冷启动 <150 ms，托管关窗后进程退出 |
 
-在目标机上可按[采样步骤](docs/collaboration-and-roadmap.md#采集-v200-资源样本)运行 `analysis/Measure-Native.ps1`，分别记录静置、首次开窗和关窗后的数据。脚本默认只读取进程计数器。
+在目标机上可按[采样步骤](docs/collaboration-and-roadmap.md#采集-v201-资源样本)运行 `analysis/Measure-Native.ps1`，分别记录静置、首次开窗和关窗后的数据。脚本默认只读取进程计数器。
 
 主窗采用 winit 与 Slint CPU 软件渲染，默认曜石暗色，可切换晨雾浅色。控制台显示最近 60 个采样、供电状态和会话控件。传感页提供电池、只读寄存器和 OSD 设置。诊断页显示能力原因、偏好和报告导出。**Made with [Slint](https://slint.dev/)**。
 
 ## 控制边界
 
-- [IPC v1](contracts/v1.json) 仅允许经过交互式身份校验、BIOS 精确匹配的客户端请求手动切档、智能选档与日用流畅。写操作串行复核、单次下发、按实态确认。遇到超时、断线或读回不符时，请刷新确认，程序不会自动重放写请求。
+- [IPC v1](contracts/v1.json) 仅允许经过交互式身份校验、BIOS 精确匹配的客户端请求手动切档、智能选档与开启日用流畅。BIOS 变更后，有效备份仍允许交互式用户关闭日用流畅，恢复原 Windows 电源设置。写操作串行复核、单次下发、按实态确认。遇到超时、断线或读回不符时，请刷新确认，程序不会自动重放写请求。
 - `KEEP_READ_ONLY` 覆盖限充、充电模式、触摸板、Fn 锁、键盘背光、固件 Win 键锁和风扇。背光仅观察 `OemWMIEvent`，Win 键锁使用登录会话内的键盘钩子。风扇、EC、VBUS 保留原始读数。零值有效，缺失值显示未知或不可用。
 - 智能选档采用持续负载和离电策略。日用流畅通过 PowrProf 调整处理器设置，保留 1.1.0 备份格式。未确认恢复时，请保留 `%ProgramData%\MechrevoControl\daily-smooth-backup.json` 并核查电源方案。
 
-## v2.0.0 安装、升级与卸载
+## v2.0.1 安装、升级与卸载
 
-1. 程序未经商业代码签名。解压前运行 `Get-FileHash .\MechrevoControl-2.0.0.zip -Algorithm SHA256`，与同次发布的 `SHA256SUMS.txt` 或发布说明比对。
+1. 程序未经商业代码签名。解压前运行 `Get-FileHash .\MechrevoControl-2.0.1.zip -Algorithm SHA256`，与同次发布的 `SHA256SUMS.txt` 或发布说明比对。
 2. 完整解压后，**普通双击 `Setup.cmd`**。按回车接受默认选项，或输入 C 选择快捷方式、自启和安装后启动选项。确认 Windows 提权后，向导默认安装到 `%ProgramFiles%\MechrevoControl`。
-3. 升级旧版时请先关闭检测工具。向导支持 `0.3.1`–`0.6.0` 单文件服务、`1.0.0` 统一版和 `1.1.0` 混合版。它会核对并复用原服务、备份原目录。机器阶段的文件替换、服务启动或卸载项写入失败时，向导会恢复旧文件、服务配置与卸载项。
+3. 升级旧版时请先关闭检测工具。向导支持 `0.3.1`–`0.6.0` 单文件服务、`1.0.0` 统一版、`1.1.0` 混合版和 `2.0.0` 原生版。它会核对并复用原服务、备份原目录。机器阶段的文件替换、服务启动或卸载项写入失败时，向导会恢复旧文件、服务配置与卸载项。
 4. 卸载时，在 Windows「已安装的应用」中选择「机械革命控制台」，或普通双击安装目录中的 `Uninstall.cmd`。向导会清理服务、安装目录、卸载项及指向该目录的新版或旧版快捷方式和自启项。默认保留 `%APPDATA%\MechrevoControl\settings.json`，可按提示删除。
 
-**启动方式**　开始菜单和桌面快捷方式都执行 `MechrevoTray.exe --open`，沿用 `MechrevoControl.exe` 的蓝色 M 图标。首次启动会显示托盘和主窗口，重复启动会唤醒已有窗口。关闭窗口后，主窗进程退出，托盘继续处理热键、OSD 和会话操作。登录时，当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MechrevoControl` 只运行带引号的托盘完整路径，不弹出窗口。独立前端包仍可单独运行。
+**启动方式**　开始菜单和桌面快捷方式都执行 `MechrevoTray.exe --open`，使用 `MechrevoControl.exe` 的深色圆角方形青色 M 图标，创建或迁移后通知系统刷新。首次启动会显示托盘和主窗口，重复启动会唤醒已有窗口。关闭窗口后，主窗进程退出，托盘继续处理热键、OSD 和会话操作。登录时，当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\MechrevoControl` 只运行带引号的托盘完整路径，不弹出窗口。独立前端包仍可单独运行。
 
 静默安装和卸载均需在 64 位管理员终端中运行。权限或进程位数不符合要求时，命令立即报错退出。无人值守安装使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1 -Unattended`。可组合 `-NoShortcuts`、`-NoDesktopShortcut`、`-NoStartup`、`-NoLaunch` 和 `-InstallDir "D:\Apps\MechrevoControl"`。自定义位置须由管理员控制。若安装目录含额外个人文件，请先移出。直接以管理员身份运行时，向导按选项创建公共快捷方式，跳过当前用户的自启配置和程序启动。安装后请普通双击快捷方式，再按需在前端设置中开启自启。静默卸载使用 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Uninstall.ps1 -Unattended`，加 `-RemoveUserData` 可删除当前桌面用户的设置。
 
@@ -51,7 +53,7 @@
 
 取消 UAC 或机器安装失败后，若原程序哈希未变且没有待恢复事务，向导会以普通权限尝试静默恢复原应用，保留演示、只读和私有管道参数。命令行不可读、含未知参数或同一程序有多个实例时，向导会提示按原参数手动启动。
 
-机器安装提交后，普通用户阶段调用 `getSnapshot` 核对 `serviceVersion="2.0.0"`。向导只迁移归属本目录的快捷方式与自启项，遇到目录外同名入口会保留并提示。旧公用快捷方式若受权限限制，请以管理员身份运行 `Setup.cmd` 更新。若管理员升级后仍有旧个人入口，请用原用户普通双击 `Setup.cmd` 迁移。
+机器安装提交后，普通用户阶段调用 `getSnapshot` 核对 `serviceVersion="2.0.1"`。向导只迁移归属本目录的快捷方式与自启项，遇到目录外同名入口会保留并提示。旧公用快捷方式若受权限限制，请以管理员身份运行 `Setup.cmd` 更新。若管理员升级后仍有旧个人入口，请用原用户普通双击 `Setup.cmd` 迁移。
 
 启动 `MechrevoTray.exe --open` 前和验收期间，向导会检查当前会话的生产管道占用。发现目录外竞争实例时，请先退出该实例。新宿主须持续运行并发出 `HostReady` 信号。若启动进程转发后以 `0` 退出，接收转发的宿主还须与启动前的安装目录、PID 和进程创建时间一致。没有原宿主或中途换了进程都会报告失败。
 
@@ -71,9 +73,9 @@
 
 [Windows CI](.github/workflows/ci.yml) 在 `windows-latest` 安装两套稳定版 Rust、Clippy 和 rustfmt，运行编码与 PowerShell 5.1 AST 检查，再由 `Build-Release.ps1` 依次构建服务、主窗与托盘。组件脚本检查 PE32+ 子系统、版本、静态导入与 CLR 头，主窗额外核验图标和清单。四套回归覆盖 Rust 逻辑、私有管道和安装器模拟系统。安装器以真实历史归档重建旧版目录并验证服务复用、双进程交接及失败回滚。
 
-三份 Windows 包经过逐文件 SHA-256 与 CRC-32 核验、四套测试和 NTFS TxF 原子发布，再复查公开路径的摘要。上传前还在一次性 GitHub 托管 Windows Server 上[实际验证 1.1.0 升级和故障回滚](installer/Test-HostedUpgrade.ps1)，检查两个版本的只读诊断进程退出、SCM 服务复用、停启与卸载。此测试只用于干净的托管虚拟机。
+三份 Windows 包经过逐文件 SHA-256 与 CRC-32 核验、四套测试和 NTFS TxF 原子发布，再复查公开路径的摘要。三个独立的 GitHub 托管 Windows Server 分别[验证 0.6.0、1.0.0 和 1.1.0 升级和故障回滚](installer/Test-HostedUpgrade.ps1)，检查两个版本的只读诊断进程退出、SCM 服务复用、停启与卸载。此测试只用于干净的托管虚拟机。
 
-Actions 保存 ZIP 与 `SHA256SUMS.txt`。[发布工作流](.github/workflows/release.yml) 复用同一构建，支持版本标签、手动触发或推送到专用候选分支 `release/v2.0.0`。分支入口允许在合并和正式打标签前生成指向完整提交 SHA 的草稿。工作流核对附件后保留为草稿，等待实机验收。请勿手工提交发行包。不同运行的产物可能因时间戳而具有不同的摘要。
+Actions 保存 ZIP 与 `SHA256SUMS.txt`。[发布工作流](.github/workflows/release.yml) 复用同一构建，仅支持手动触发或推送到专用候选分支 `release/v2.0.1`。分支入口允许在合并和正式打标签前生成指向完整提交 SHA 的草稿。工作流核对附件后保留为草稿，等待实机验收。请勿手工提交发行包。不同运行的产物可能因时间戳而具有不同的摘要。
 
 ## 历史 1.1.0 归档
 

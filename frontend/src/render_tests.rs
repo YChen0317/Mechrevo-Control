@@ -38,6 +38,7 @@ fn software_dashboard() {
         (880, 620, 1, true, 6),
         (880, 740, 2, false, 0),
         (880, 620, 2, true, 0),
+        (880, 740, 2, false, 1),
         (880, 740, 2, true, 1),
         (780, 560, 0, true, 4),
     ] {
@@ -46,7 +47,11 @@ fn software_dashboard() {
         v.prefs.light = light;
         v.select(scene);
         ui.set_osd(if page == 2 && scene == 1 {
-            view::osd(&v.demo.hotkey(&mut v.device, 4).unwrap())
+            view::osd(
+                &v.demo
+                    .hotkey(&mut v.device, if light { 4 } else { 3 })
+                    .unwrap(),
+            )
         } else {
             Osd::default()
         });
@@ -75,6 +80,20 @@ fn software_dashboard() {
             write!(file, "P6\n{w} {h}\n255\n").unwrap();
             file.write_all(bytes).unwrap();
         }
+        if page == 2 && scene == 1 {
+            let pixel = |x, y| {
+                let i = ((h - 114 + y) * w + (w - 288) / 2 + x) as usize;
+                bytes.as_chunks::<3>().0[i]
+            };
+            let accent = if light { [5, 150, 105] } else { [56, 189, 248] };
+            assert_eq!(pixel(18, 38), accent);
+            assert_eq!(pixel(210, 46), accent);
+            assert_eq!(pixel(235, 46), accent);
+            assert_eq!(pixel(260, 46), if light { accent } else { [49, 64, 90] });
+            assert_eq!(pixel(141, 28)[0] > 200, light);
+            assert_eq!(ui.get_osd().title, "键盘背光");
+            assert_eq!(ui.get_osd().value, if light { "高亮" } else { "半亮" });
+        }
         if scene == 7 {
             assert_eq!(ui.get_metrics().watts, "0.0 W");
             assert_eq!(ui.get_metrics().mhz, "0 MHz");
@@ -93,6 +112,8 @@ fn software_dashboard() {
             assert_eq!(ui.get_dock().volume, -1);
             assert_eq!(ui.get_dock().brightness, -1);
             assert_eq!(ui.get_metrics().percent, "不可用");
+            assert!(ui.get_health().row_data(0).unwrap().note.is_empty());
+            assert_eq!(ui.get_health().row_data(3).unwrap().value, "不可用");
             for i in [0, 1, 2, 4] {
                 assert_eq!(ui.get_sensors().row_data(i).unwrap().value, "不可用");
             }
@@ -100,6 +121,7 @@ fn software_dashboard() {
     }
     assert!(!v.report_text().contains("Studio_5G"));
     exercise_dashboard(&win, &app, &mut v);
+    exercise_local_controls(&app);
     let mut diagnostic =
         View::new(Options::parse(["--demo".into(), "--allow-elevated".into()]).unwrap());
     for scene in 0..12 {
@@ -154,6 +176,21 @@ fn exercise_dashboard(win: &MinimalSoftwareWindow, app: &Dashboard, v: &mut View
     assert_eq!(ui.get_capabilities().row_count(), 32);
     assert_eq!(ui.get_health().row_count(), 4);
     assert_eq!(ui.get_sensors().row_count(), 8);
+    assert!(ui.get_sensors().iter().all(|t| t.note.is_empty()));
+    assert_eq!(ui.get_sensors().row_data(6).unwrap().value, "Studio_5G");
+    assert_eq!(ui.get_sensors().row_data(7).unwrap().value, "已就绪");
+    assert_eq!(ui.get_health().row_data(0).unwrap().note, "69,992 mWh");
+    assert_eq!(ui.get_health().row_data(1).unwrap().note, "74,332 mWh");
+    assert_eq!(ui.get_health().row_data(3).unwrap().value, "0 / 0 · 0");
+    assert_eq!(ui.get_status().model, "无界 14 MAX");
+    assert_eq!(ui.get_status().feedback, "当前：平衡模式");
+    assert_eq!(ui.get_status().banner, "演示模式 · 模拟数据，未连接硬件");
+    assert_eq!(ui.get_metrics().key, "暂无热键记录");
+    assert!(!ui.get_metrics().revision.contains('G'));
+    assert!(ui.get_metrics().range.starts_with("60 次采样"));
+    assert!(v.report_text().contains("WUJIE Series"));
+    assert!(!v.report_text().contains("Studio_5G"));
+    assert!(ui.get_dock().message.is_empty() && ui.get_report().is_empty());
     let quick = ui.get_quick();
     let graph = ui.get_graph();
     v.session.volume = Some(20);
@@ -189,16 +226,21 @@ fn exercise_dashboard(win: &MinimalSoftwareWindow, app: &Dashboard, v: &mut View
     v.select(4);
     v.render(app);
     repaint(620);
-    assert!(ui.get_status().stale && !ui.get_dock().enabled);
-    for (x, y) in [
-        (470, 155),
-        (820, 115),
-        (820, 205),
-        (615, 440),
-        (250, 499),
-        (414, 544),
-    ] {
+    assert!(ui.get_status().stale && ui.get_dock().enabled);
+    assert_eq!(ui.get_status().confirmed, "上次记录");
+    assert_eq!(ui.get_status().connection, "重连中");
+    assert!(ui.get_prefs().can_edit && ui.get_dock().can_startup);
+    assert!(ui.get_capabilities().iter().take(24).all(|t| t.tone != 3));
+    for (x, y) in [(300, 155), (470, 155), (820, 115), (820, 205)] {
         assert!(click(x, y).is_empty(), "stale control at {x},{y}");
+    }
+    for (x, y, action, val) in [
+        (615, 440, Action::Hz, 60),
+        (234, 499, Action::Brightness, 0),
+        (414, 544, Action::Bluetooth, 0),
+        (176, 592, Action::Theme, 0),
+    ] {
+        assert_eq!(click(x, y), vec![(action, val)], "local control at {x},{y}");
     }
     v.select(5);
     v.render(app);
@@ -215,21 +257,108 @@ fn exercise_dashboard(win: &MinimalSoftwareWindow, app: &Dashboard, v: &mut View
     repaint(740);
     for i in 0..12 {
         assert_eq!(
-            click(631 + 149 * (i % 2), 469 + 28 * (i / 2)),
+            click(631 + 149 * (i % 2), 414 + 28 * (i / 2)),
             vec![(Action::Scene, i)]
         );
     }
     for i in 0..7 {
         let (x, y) = if i < 4 {
-            (594 + 74 * i, 668)
+            (594 + 74 * i, 608)
         } else {
-            (606 + 98 * (i - 4), 696)
+            (606 + 98 * (i - 4), 636)
         };
         assert_eq!(click(x, y), vec![(Action::Hotkey, i)]);
     }
-    assert_eq!(click(360, 620), vec![(Action::Report, 0)]);
+    assert_eq!(click(360, 546), vec![(Action::Report, 0)]);
+    assert_eq!(click(500, 416), vec![(Action::Startup, 0)]);
+    assert!(click(500, 447).is_empty());
+    assert_eq!(click(500, 478), vec![(Action::Frequency, 0)]);
+    assert_eq!(click(500, 509), vec![(Action::Theme, 0)]);
+    v.select(3);
+    v.render(app);
+    repaint(740);
+    assert!(click(500, 416).is_empty() && click(500, 509).is_empty());
+    assert!(!ui.get_prefs().can_edit && !ui.get_dock().enabled);
     click(80, 122);
     assert_eq!(ui.get_page(), 0);
+}
+
+fn exercise_local_controls(app: &Dashboard) {
+    let ui = app.global::<Ui>();
+    let mut v = View::new(Options::parse([]).unwrap());
+    v.session = View::new(Options::parse(["--demo".into()]).unwrap()).session;
+    v.device.disconnected("ServiceOffline".into());
+    v.render(app);
+    assert_eq!(ui.get_status().connection, "服务离线");
+    assert_eq!(ui.get_status().model, "未知设备");
+    assert!(ui.get_prefs().can_edit && ui.get_prefs().can_park);
+    assert!(ui.get_dock().can_auto && ui.get_dock().enabled);
+    for a in [
+        Action::Brightness,
+        Action::Volume,
+        Action::Mute,
+        Action::Mic,
+        Action::Wifi,
+        Action::Bluetooth,
+        Action::Hz,
+        Action::Startup,
+    ] {
+        assert!(v.command(a, 60).is_some());
+    }
+    assert!(v.command(Action::WinKey, 0).is_none());
+    assert_eq!(ui.get_quick().row_data(3).unwrap().value, "需启动托盘");
+    v.session.tray = true;
+    v.render(app);
+    assert!(v.command(Action::WinKey, 0).is_some());
+    assert!(!ui.get_prefs().can_park);
+    assert_eq!(ui.get_quick().row_data(3).unwrap().value, "已关闭");
+    for a in [
+        Action::Balanced,
+        Action::Performance,
+        Action::Smart,
+        Action::BatterySmart,
+        Action::Smooth,
+    ] {
+        assert!(v.control(a).is_none());
+    }
+
+    // The demo supplies fixture data only. These are live presentation rules.
+    v.select(0);
+    v.demo.hotkey(&mut v.device, 1);
+    v.device.snapshot.as_mut().unwrap().device_generation = Some(3);
+    v.render(app);
+    assert_eq!(ui.get_status().model, "无界 14 MAX");
+    assert_eq!(ui.get_status().subtitle, "Dove4 · OLED");
+    assert!(ui.get_metrics().revision.ends_with(" · G3"));
+    assert_eq!(ui.get_metrics().key, "最近热键 · 触摸板 已开启 (0x31)");
+    for key in ["mode", "policy"] {
+        v.device.caps.get_mut(key).unwrap().writable = false;
+    }
+    v.device.caps.get_mut("dailySmooth").unwrap().reason =
+        Some("Restore saved power settings only".into());
+    v.device.caps.get_mut("mode").unwrap().reason = Some("Firmware mode unavailable".into());
+    v.device.caps.get_mut("chargeLimit").unwrap().reason = Some("KEEP_READ_ONLY: WMDA".into());
+    let s = v.device.snapshot.as_mut().unwrap();
+    s.mode = None;
+    s.mode_error = Some("Firmware mode unavailable".into());
+    s.daily_smooth = Some(true);
+    v.render(app);
+    assert_eq!(ui.get_status().model, "WUJIE Series");
+    assert_eq!(ui.get_status().feedback, "未能读取固件档位");
+    assert!(ui.get_status().can_smooth && !ui.get_status().can_smart);
+    assert_eq!(
+        ui.get_capabilities().row_data(0).unwrap().note,
+        "未能读取固件档位"
+    );
+    assert_eq!(
+        ui.get_capabilities().row_data(20).unwrap().note,
+        "仅支持查看限充状态"
+    );
+    assert!(v.report_text().contains("KEEP_READ_ONLY: WMDA"));
+    v.device.failed = true;
+    v.device.feedback = "ReadbackMismatch".into();
+    v.render(app);
+    assert_eq!(ui.get_status().feedback, "未确认，未重试");
 }
 
 #[test]

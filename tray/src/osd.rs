@@ -106,20 +106,39 @@ unsafe extern "system" {
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
 }
 
-fn render(card: &Card, scale: i32) -> Option<(Dib, Size)> {
+fn render(card: &Card, scale: i32, light: bool) -> Option<(Dib, Size)> {
+    use surface::{PAD_TOP, PAD_X};
     let px = |n: i32| (n * scale + 48) / 96;
-    let (w, h) = (px(surface::WIDTH), px(surface::HEIGHT));
+    let (w, h) = (px(surface::CANVAS_W), px(surface::CANVAS_H));
     let mut dib = Dib::new(w, h)?;
-    let line = |y1, y2| Rect {
-        left: px(30),
-        top: px(y1),
-        right: w - px(16),
-        bottom: px(y2),
+    let right = if card.level.is_some() {
+        surface::LEVEL_X - 10
+    } else {
+        surface::WIDTH - 16
     };
-    dib.text(card.title, px(13), 500, line(7, 32))?;
-    dib.text(&card.status, px(19), 600, line(32, 65))?;
-    surface::shade(dib.pixels(), w, scale, card.accent, card.level);
+    let line = |y1, y2| Rect {
+        left: px(PAD_X + 34),
+        top: px(PAD_TOP + y1),
+        right: px(PAD_X + right),
+        bottom: px(PAD_TOP + y2),
+    };
+    dib.text(card.title, px(12), 500, line(13, 31))?;
+    dib.text(
+        &card.status,
+        px(18),
+        700,
+        line(33, surface::STATUS_CENTER + 14),
+    )?;
+    surface::shade(dib.pixels(), w, scale, card.accent, card.level, light);
     Some((dib, Size { w, h }))
+}
+
+fn position(area: Rect, size: &Size, scale: i32) -> Point {
+    // Anchor the visible card, excluding the transparent shadow margin.
+    Point {
+        x: area.left + (area.right - area.left - size.w) / 2,
+        y: area.bottom - size.h - ((64 - surface::PAD_BOTTOM) * scale + 48) / 96,
+    }
 }
 
 struct Frame {
@@ -172,20 +191,17 @@ impl Osd {
     pub fn hide(&mut self) {
         self.0 = None;
     }
-    pub fn show(&mut self, owner: Hwnd, card: Card, duration: u32) {
+    pub fn show(&mut self, owner: Hwnd, card: Card, duration: u32, light: bool) {
         self.hide();
         let mut area = Rect::default();
         if unsafe { SystemParametersInfoW(48, 0, &mut area, 0) } == 0 {
             return;
         }
         let scale = unsafe { GetDpiForSystem() }.clamp(96, 384) as i32;
-        let Some((dib, size)) = render(&card, scale) else {
+        let Some((dib, size)) = render(&card, scale, light) else {
             return;
         };
-        let pos = Point {
-            x: area.left + (area.right - area.left - size.w) / 2,
-            y: area.bottom - size.h - 64 * scale / 96,
-        };
+        let pos = position(area, &size, scale);
         // WS_EX_LAYERED | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE
         let ex = 0x80000 | 0x20 | 8 | 0x80 | 0x08000000;
         let hwnd = unsafe {
@@ -264,14 +280,18 @@ mod tests {
                 GetGuiResources(GetCurrentProcess(), 1),
             ]
         };
-        let draw = |scale| {
-            let (mut dib, size) =
-                render(&Card::hotkey("keyboardBacklight", Some("high")), scale).unwrap();
+        let draw = |scale, light| {
+            let (mut dib, size) = render(
+                &Card::hotkey("keyboardBacklight", Some("high")),
+                scale,
+                light,
+            )
+            .unwrap();
             let pixels = dib.pixels();
             assert_eq!(pixels[0], 0);
             assert_eq!(pixels.len(), (size.w * size.h) as usize);
-            assert!(pixels.contains(&0xfff1f5f9));
-            assert!(pixels.contains(&0xff10b981));
+            assert!(pixels.contains(&if light { 0xff0f172a } else { 0xfff1f5f9 }));
+            assert!(pixels.contains(&if light { 0xff059669 } else { 0xff10b981 }));
             for pixel in pixels {
                 let [b, g, r, a] = pixel.to_le_bytes();
                 assert!(b <= a && g <= a && r <= a);
@@ -279,13 +299,14 @@ mod tests {
             let _icon = crate::gdi::Icon::create(crate::gdi::SKY).unwrap();
         };
         // Warm up GDI and both font sizes before taking the baseline.
-        for scale in [96, 144] {
-            draw(scale)
+        let scales = [96, 144, 192, 288, 384];
+        for scale in scales {
+            draw(scale, false)
         }
         let before = counts();
-        for _ in 0..8 {
-            for scale in [96, 144] {
-                draw(scale)
+        for light in [true, false] {
+            for scale in scales {
+                draw(scale, light)
             }
         }
         assert_eq!(counts(), before);
@@ -347,9 +368,21 @@ mod tests {
         assert_eq!(Card::hotkey("performanceMode", None).accent, MUTED);
     }
     #[test]
-    fn translucent_background_and_opaque_glyph() {
-        use crate::surface::{argb, composite};
-        assert_eq!(composite(0xffffff, 0), argb(0x0e131d, 240));
-        assert_eq!(composite(0xffffff, 255), 0xffffffff);
+    fn position_keeps_visible_card_centered_and_above_taskbar() {
+        for dpi in [96, 120, 144, 168, 192, 240, 288, 384] {
+            let area = Rect {
+                left: 48,
+                top: 0,
+                right: 2880,
+                bottom: 1700,
+            };
+            let size = Size {
+                w: 336 * dpi / 96,
+                h: 124 * dpi / 96,
+            };
+            let pos = position(area, &size, dpi);
+            assert_eq!(pos.x + size.w / 2, (48 + 2880) / 2);
+            assert_eq!(pos.y + (16 + 76) * dpi / 96, 1700 - 64 * dpi / 96);
+        }
     }
 }

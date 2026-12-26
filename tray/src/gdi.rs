@@ -244,25 +244,39 @@ impl Drop for Dib {
 
 pub use crate::surface::{AMBER, GRAY, SKY};
 fn badge(x: usize, y: usize, color: u32) -> u32 {
-    // Supersample the circular edge and the four strokes of the M.
-    let (mut circle, mut ink) = (0, 0);
+    let base: u32 = match color {
+        SKY => 0x0e1d2e,
+        AMBER => 0x241a0d,
+        _ => 0x141a24,
+    };
+    let (mut plate, mut ink) = (0, 0);
+    // Match Emblem's 64-unit path. Each icon pixel spans two units per
+    // axis. Fold about x=32 so each sample only tests two round-capped lines.
     for dy in 0..4 {
         for dx in 0..4 {
-            let px = (x * 8 + dx * 2 + 1) as i32 - 128;
-            let py = (y * 8 + dy * 2 + 1) as i32 - 128;
-            if px * px + py * py <= 124 * 124 {
-                circle += 1;
-                let u = px.abs();
-                if ((48..=74).contains(&u) && (-55..=60).contains(&py))
-                    || (u <= 66 && (-60..=23).contains(&py) && (py + u - 7).abs() <= 17)
-                {
-                    ink += 1;
-                }
+            let px = (x * 4 + dx) as f32 * 0.5 + 0.25;
+            let py = (y * 4 + dy) as f32 * 0.5 + 0.25;
+            let edge = crate::surface::inside(px - 4., py - 4., 56., 56., 14.);
+            if edge < -1.6 {
+                continue;
+            }
+            plate += 1;
+            let u = px.min(64. - px) - 21.5;
+            let v = py - 19.;
+            let stroke = |a: f32, b: f32| {
+                let t = ((u * a + v * b) / (a * a + b * b)).clamp(0., 1.);
+                (u - t * a).powi(2) + (v - t * b).powi(2) <= 2.6 * 2.6
+            };
+            if edge <= 1.6 || stroke(-6.5, 28.) || stroke(10.5, 16.5) {
+                ink += 1;
             }
         }
     }
-    let channel = |shift: u32| ((circle - ink) * ((color >> shift) & 255) + ink * 255 + 8) / 16;
-    (((circle * 255 + 8) / 16) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
+    // Average all 16 samples including transparent ones for premultiplied BGRA.
+    let channel = |shift: u32| {
+        ((plate - ink) * ((base >> shift) & 255) + ink * ((color >> shift) & 255) + 8) / 16
+    };
+    (((plate * 255 + 8) / 16) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
 pub struct Icon(Handle);
@@ -332,13 +346,23 @@ mod tests {
     }
     #[test]
     fn badge_edges_and_alpha() {
-        assert_eq!(badge(0, 0, SKY), 0);
-        assert_eq!(badge(16, 9, SKY), 0xff000000 | SKY);
-        assert_eq!(badge(8, 16, GRAY), 0xffffffff);
         assert_eq!(crate::surface::argb(0xffffff, 128), 0x80808080);
-        for i in 0..1024 {
-            let [b, g, r, a] = badge(i % 32, i / 32, AMBER).to_le_bytes();
-            assert!(b <= a && g <= a && r <= a)
+        for (accent, base) in [(SKY, 0x0e1d2e), (AMBER, 0x241a0d), (GRAY, 0x141a24)] {
+            for (x, y) in [(0, 0), (31, 0), (0, 31), (31, 31), (2, 2)] {
+                assert_eq!(badge(x, y, accent), 0);
+            }
+            assert_eq!(badge(16, 9, accent), 0xff000000 | base);
+            assert_eq!(badge(7, 7, accent), 0xff000000 | base);
+            // Antialiased border and the five vertices of the M.
+            assert_eq!(badge(16, 1, accent) >> 24, 191);
+            assert_eq!(badge(3, 4, accent), 0xff000000 | accent);
+            for (x, y) in [(7, 23), (10, 9), (16, 17), (21, 9), (24, 23)] {
+                assert_eq!(badge(x, y, accent), 0xff000000 | accent);
+            }
+            for i in 0..1024 {
+                let [b, g, r, a] = badge(i % 32, i / 32, accent).to_le_bytes();
+                assert!(b <= a && g <= a && r <= a)
+            }
         }
     }
 }

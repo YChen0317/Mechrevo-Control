@@ -1,5 +1,5 @@
 ﻿# Shared by the extracted package, installed uninstaller and offline tests.
-$InstallerVersion = '2.0.0'
+$InstallerVersion = '2.0.1'
 $ProductName = '机械革命控制台'
 $ArpSubKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -1058,6 +1058,7 @@ function Test-StartupUpdate($Current,$Dir,$Command) {
 function Set-InstallerLinks($Dir,[bool]$Common,[bool]$StartMenu,[bool]$Desktop,[switch]$MigrateOnly) {
     $folders = if ($Common) { 'CommonPrograms','CommonDesktopDirectory' } else { 'Programs','DesktopDirectory' }
     $enabled = @($StartMenu,$Desktop)
+    $saved = $false
     for ($i=0; $i -lt 2; $i++) {
         $folder = [Environment]::GetFolderPath($folders[$i])
         if (!$folder) { throw "无法定位快捷方式目录：$($folders[$i])" }
@@ -1073,10 +1074,12 @@ function Set-InstallerLinks($Dir,[bool]$Common,[bool]$StartMenu,[bool]$Desktop,[
                 if ($enabled[$i]) {
                     Set-ShortcutFields $link $Dir
                     $link.Save()
+                    $saved = $true
                 } else { Invoke-FileRetry { [IO.File]::Delete($path) } }
             } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($link) }
         } finally { [void][Runtime.InteropServices.Marshal]::FinalReleaseComObject($shell) }
     }
+    if ($saved) { [Mechrevo.Installer.Shell]::RefreshIcons() }
 }
 
 function Get-SessionFrontends {

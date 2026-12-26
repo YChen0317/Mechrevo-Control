@@ -122,6 +122,7 @@ pub struct Device {
     pub pending: bool,
     pub diagnostic: bool,
     tracker: RevisionTracker,
+    awaiting_caps: bool,
 }
 impl Device {
     pub fn online(&self) -> bool {
@@ -136,13 +137,17 @@ impl Device {
                 .as_ref()
                 .is_some_and(|s| c.permits(s, &self.caps))
     }
+    fn invalidate_caps(&mut self) {
+        self.caps.clear();
+        self.awaiting_caps = true;
+    }
     pub fn disconnected(&mut self, reason: String) {
         self.hotkeys = false;
         if !self.failed {
             self.feedback.clear();
         }
         self.stale = Some(reason);
-        self.caps.clear()
+        self.invalidate_caps()
     }
     /// A disconnect, resume or independent control change can race UI delivery.
     pub fn complete_write(&mut self, result: Result<Box<Snapshot>>, current: bool) {
@@ -164,7 +169,7 @@ impl Device {
         self.feedback = match checked {
             Ok(()) => "已完成 · 控制状态已读回确认".into(),
             Err(reason) => {
-                self.caps.clear();
+                self.invalidate_caps();
                 format!("未确认 · {reason} · 未重试")
             }
         };
@@ -195,6 +200,7 @@ impl Device {
             }
         }
         self.caps = caps;
+        self.awaiting_caps = false;
         self.stale = None;
         fresh
     }
@@ -233,9 +239,19 @@ impl Device {
         {
             self.feedback.clear();
         }
+        // If a status frame overtakes the requested snapshot, ask Live to
+        // coalesce one fresh read after the in-flight pair. Even an empty
+        // capability map is authoritative once confirm accepts it.
+        let refresh = result == Update::Refresh
+            || self.awaiting_caps
+            || self.stale.is_some()
+            || self
+                .snapshot
+                .as_ref()
+                .is_some_and(|old| !s.same_capabilities(old));
         self.snapshot = Some(s);
-        if result == Update::Refresh || self.stale.is_some() {
-            self.caps.clear();
+        if refresh {
+            self.invalidate_caps();
             return Update::Refresh;
         }
         result
@@ -268,7 +284,12 @@ impl Device {
     }
     pub fn heartbeat(&mut self, id: &str, available: bool) -> Update {
         let result = self.tracker.heartbeat(id);
+        let previous = self.hotkeys;
         self.hotkeys = available && result == Update::Apply && self.online();
-        result
+        if self.hotkeys != previous {
+            Update::Refresh
+        } else {
+            result
+        }
     }
 }

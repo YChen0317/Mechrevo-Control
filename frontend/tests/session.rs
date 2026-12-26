@@ -333,9 +333,9 @@ fn slider_reordering_and_cancellation() {
             batch,
             Command::Volume(20),
             Session::default(),
-            |_| Ok(())
+            |_| Ok(Command::Volume(20))
         ),
-        Some(Ok(()))
+        Some(Ok(Command::Volume(20)))
     );
     writes.reserve();
     assert!(!writes.current(next));
@@ -369,26 +369,31 @@ fn late_readback_feeds_only_the_same_in_flight_gesture() {
         let arrived = waiting.clone();
         let w = order.clone();
         let s = session.clone();
+        let confirmed = if matches!(first, Command::Brightness(_)) {
+            Command::Brightness(36)
+        } else {
+            first
+        };
         let worker = thread::spawn(move || {
             w.run(batch.first, batch, first, s, |expected| {
                 assert!(initial.matches(expected));
                 arrived.wait();
                 arrived.wait();
-                Ok(())
+                Ok(confirmed)
             })
         });
         waiting.wait();
         let seq = order.reserve();
         waiting.wait();
         let result = order.run(seq, batch, last, session.clone(), |expected| {
-            assert!(first.matches(expected));
-            Ok(())
+            assert!(confirmed.matches(expected));
+            Ok(last)
         });
-        assert_eq!(worker.join().unwrap(), Some(Ok(())));
-        assert_eq!(result, Some(Ok(())));
+        assert_eq!(worker.join().unwrap(), Some(Ok(confirmed)));
+        assert_eq!(result, Some(Ok(last)));
         assert!(!order.current(batch.first));
         let next = order.reserve();
-        session.apply_confirmed(first);
+        session.apply_confirmed(confirmed);
         assert_eq!(
             order.run(
                 next,
@@ -399,11 +404,11 @@ fn late_readback_feeds_only_the_same_in_flight_gesture() {
                 last,
                 session,
                 |expected| {
-                    assert!(first.matches(expected));
-                    Ok(())
+                    assert!(confirmed.matches(expected));
+                    Ok(last)
                 }
             ),
-            Some(Ok(()))
+            Some(Ok(last))
         );
     }
 }
@@ -432,9 +437,9 @@ fn uncertain_session_write_stops_the_gesture_without_retrying() {
         assert_eq!(
             order.run(order.reserve(), reconnected, cmd, s, |expected| {
                 assert_eq!(expected.volume, Some(37));
-                Ok(())
+                Ok(cmd)
             }),
-            Some(Ok(()))
+            Some(Ok(cmd))
         );
     }
 }
