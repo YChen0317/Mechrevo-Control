@@ -1,4 +1,4 @@
-# 机械革命控制台主窗 2.0.0
+# 机械革命控制台主窗 2.0.1
 
 `MechrevoControl.exe` 使用 x64 MSVC、Slint 1.19、winit 和 CPU 软件渲染。Made with Slint。窗口使用 PerMonitorV2、系统标题栏和跟随主题的 DWM 边框。控制台、传感与电池、能力与诊断共享同一份确认状态。
 
@@ -6,9 +6,9 @@
 
 普通用户可运行 `Start-Demo.cmd` 或 `MechrevoControl.exe --demo`。演示场景和 OSD 只存在于进程内。托盘用 `--window-only --open-token=<pid>-<seq>` 激活主窗，关窗退出主窗进程。独立模式支持 `--minimized` 和可选隐藏。管理员默认拒绝启动，`--allow-elevated` 强制只读。私有管道测试用 `--pipe=<name>`，实例、事件和锁按管道名隔离。
 
-`src/protocol.rs` 和 `src/device.rs` 实现 IPC v1 校验、代际及修订跟踪。写操作在跨进程互斥区使用同一个连接复核能力和快照，只发一次写请求，再读取实态。订阅断开后保留标有时间的旧值并锁定控制。未知值与零值分开处理。
+`src/protocol.rs` 和 `src/device.rs` 实现 IPC v1 校验、代际及修订跟踪。写操作在跨进程互斥区使用同一个连接复核能力和快照，只发一次写请求，再读取实态。常规状态帧直接更新显示，代际变化、跳号或能力与控制状态变动时才重新查询能力。断线时标明上次记录并锁定服务写入，本机控件与用户偏好仍可使用。未知值与零值分开处理。
 
-`src/native/` 包含窗口、单实例协议、异步管道、显示、CoreAudio、WMI、WinRT 无线电和外壳适配器。手动刷新才查询 SSID。偏好在 `%APPDATA%\MechrevoControl\settings.json`，通过同目录锁合并字段。保留托盘及未来版本的其他键。
+`src/native/` 包含窗口、单实例协议、异步管道、显示、CoreAudio、WMI、WinRT 无线电和外壳适配器。亮度只写一次，按驱动的 Level 档位核对异步读回，最长等待 800 毫秒。WinRT 枚举到的蓝牙无线电即使关闭也视为存在。手动刷新才查询 SSID。偏好在 `%APPDATA%\MechrevoControl\settings.json`，通过同目录锁合并字段。保留托盘及未来版本的其他键。
 
 ## 验证
 

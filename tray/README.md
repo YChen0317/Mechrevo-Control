@@ -1,4 +1,4 @@
-# MechrevoTray 2.0.0
+# MechrevoTray 2.0.1
 
 Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理托盘菜单、GDI OSD 和供电通知。后台线程负责 IPC，可写模式另有显示设置线程。启用 Win 键锁时，独立线程安装低级钩子并用 GetMessageW 接收回调和卸载请求。Slint 主窗口按需启动，关闭后常驻进程只保留原生托盘。
 
@@ -15,7 +15,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 
 ## 与主窗口配套运行
 
-2.0.0 统一包的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
+2.0.1 统一包的 `Setup.cmd` 将 `MechrevoTray.exe` 和 `MechrevoControl.exe` 安装到同一目录。普通用户登录自启使用无参数的托盘程序，桌面和开始菜单入口使用 `MechrevoTray.exe --open`。已有托盘时，重复启动会向常驻实例发送 `Open` 事件。独立前端 ZIP 不含托盘，仍可单独使用。
 
 ## 测量独立托盘
 
@@ -53,7 +53,7 @@ Windows x64 原生托盘只依赖 Rust 标准库和 Win32。隐藏窗口处理�
 | `HostReady.<key>` | 手动重置。只有可托管的托盘在初始化完成后置位，退出时清除。只读托盘只公开 Mutex 和 Exit。 |
 | `Exit.<key>` | 手动重置，通知托盘和工作线程退出。 |
 | `Open.<key>` | 自动重置，打开或激活主窗口。 |
-| `ReloadSettings.<key>` | 自动重置，重新读取 OSD 开关、时长和供电策略。 |
+| `ReloadSettings.<key>` | 自动重置，重新读取主题、OSD 开关、时长和供电策略。 |
 | `WinKeyOn.<key>`、`WinKeyOff.<key>` | 自动重置，分别请求锁定、解锁。重复请求相同目标不改变状态。 |
 | `WinKeyAck.<key>` | 自动重置。托盘发布实际状态后确认本次请求。 |
 | `WinKeyActive.<key>` | 手动重置，反映实际钩子状态。 |
@@ -78,6 +78,8 @@ $event = [Threading.EventWaitHandle]::OpenExisting("Local\MechrevoControl.Tray.E
 try { [void]$event.Set() } finally { $event.Dispose() }
 ~~~
 
-## OSD 表面
+## 图标与 OSD
 
-GDI 只绘制灰度字形蒙版。CPU 以预乘 BGRA 合成 288×76 逻辑像素的分层窗口，16 像素圆角、#0E131D 底色、240 透明度、#31405A 描边和顶沿高光。左侧 4×40 强调条与主窗共用平衡青、性能琥珀、开启翠绿和日用流畅靛蓝。背光状态仅来自热键流，以三个 20×6 圆角段显示。静态期间无绘制定时循环，最后 180 ms 淡出。
+托盘采用深色圆角方形 M 图标。平衡为青色，性能为琥珀色，离线或未知时为灰蓝色。
+
+GDI 只绘制灰度字形蒙版。CPU 在 336×124 逻辑像素的透明画布内以预乘 BGRA 合成 288×76 的卡片和下偏柔和阴影。卡片圆角为 16 像素，带细描边及顶沿高光，随 settings.json 中的 theme 切换深浅底色。左侧 4×40 强调条与主窗共用平衡青、性能琥珀、开启翠绿和日用流畅靛蓝。背光状态仅来自热键流，以三个 20×6 圆角段显示。静态期间无绘制定时循环，最后 180 ms 淡出。
