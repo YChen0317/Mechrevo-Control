@@ -1,14 +1,11 @@
-use crate::gdi::{Dib, argb};
+use crate::gdi::Dib;
+use crate::surface::{self, AMBER as ORANGE, EMERALD as GREEN, GRAY as MUTED, INDIGO, SKY as BLUE};
 use crate::win::{self, Handle, Hwnd, Point, Rect, layout, wide};
 use std::ptr::{null, null_mut};
 use std::time::Instant;
 
 pub const TIMER: usize = 1;
 const FADE: u32 = 180;
-const BLUE: u32 = 0x66c2ff;
-const GREEN: u32 = 0x51dfb1;
-const ORANGE: u32 = 0xffb55b;
-const MUTED: u32 = 0xa2b0c6;
 const UNKNOWN: &str = "已收到按键，状态未知";
 
 pub struct Card {
@@ -19,10 +16,17 @@ pub struct Card {
 }
 impl Card {
     pub fn message(title: &'static str, status: impl Into<String>) -> Self {
+        let status = status.into();
+        let accent = match (title, status.as_str()) {
+            ("日用流畅", _) => INDIGO,
+            (_, "智能选档" | "已开启") => GREEN,
+            (_, s) if s.contains("失败") || s.contains("未确认") => MUTED,
+            _ => BLUE,
+        };
         Self {
             title,
-            status: status.into(),
-            accent: BLUE,
+            status,
+            accent,
             level: None,
         }
     }
@@ -46,7 +50,7 @@ impl Card {
             ("keyboardBacklight", "high") => ("高亮", GREEN, Some(2)),
             ("performanceMode", "balanced") => ("平衡", BLUE, None),
             ("performanceMode", "performance") => ("性能", ORANGE, None),
-            ("fnLock" | "winKeyLock", "on") => ("已锁定", BLUE, None),
+            ("fnLock" | "winKeyLock", "on") => ("已锁定", ORANGE, None),
             ("fnLock" | "winKeyLock", "off") => ("已解锁", MUTED, None),
             ("microphoneMute", "muted" | "on") => ("已静音", ORANGE, None),
             ("microphoneMute", "unmuted" | "off") => ("已开启", GREEN, None),
@@ -102,15 +106,9 @@ unsafe extern "system" {
     fn SetWindowPos(hwnd: Hwnd, after: Hwnd, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32;
 }
 
-fn composite(rgb: u32, coverage: u32) -> u32 {
-    // White/gray glyph coverage over the translucent #141A24 surface.
-    let fg = argb(rgb, coverage);
-    fg + argb(0x141a24, (255 - coverage) * 237 / 255)
-}
-
 fn render(card: &Card, scale: i32) -> Option<(Dib, Size)> {
     let px = |n: i32| (n * scale + 48) / 96;
-    let (w, h) = (px(296), px(88));
+    let (w, h) = (px(surface::WIDTH), px(surface::HEIGHT));
     let mut dib = Dib::new(w, h)?;
     let line = |y1, y2| Rect {
         left: px(30),
@@ -118,39 +116,9 @@ fn render(card: &Card, scale: i32) -> Option<(Dib, Size)> {
         right: w - px(16),
         bottom: px(y2),
     };
-    dib.text(card.title, px(14), 500, line(10, 36))?;
-    dib.text(&card.status, px(20), 600, line(36, 76))?;
-    let r = px(18);
-    for (i, pixel) in dib.pixels().iter_mut().enumerate() {
-        let (x, y) = (i as i32 % w, i as i32 / w);
-        let dx = (r - x.min(w - 1 - x)).max(0);
-        let dy = (r - y.min(h - 1 - y)).max(0);
-        let dist = dx * dx + dy * dy;
-        let glyph = *pixel & 255;
-        *pixel = if dist > (r - 1) * (r - 1) {
-            let coverage = (r as f32 + 0.5 - (dist as f32).sqrt()).clamp(0., 1.);
-            argb(0x141a24, (237. * coverage) as u32)
-        } else if (px(13)..px(17)).contains(&x) && (px(20)..px(68)).contains(&y) {
-            argb(card.accent, 255)
-        } else if let Some(level) = card.level
-            && x >= px(178)
-            && x < px(277)
-            && (px(53)..px(59)).contains(&y)
-            && (x - px(178)) % px(34) < px(28)
-        {
-            let idx = (x - px(178)) / px(34);
-            argb(
-                if idx <= i32::from(level) {
-                    card.accent
-                } else {
-                    0x384252
-                },
-                255,
-            )
-        } else {
-            composite(if y < px(36) { 0xb9c7dc } else { 0xf6f9ff }, glyph)
-        };
-    }
+    dib.text(card.title, px(13), 500, line(7, 32))?;
+    dib.text(&card.status, px(19), 600, line(32, 65))?;
+    surface::shade(dib.pixels(), w, scale, card.accent, card.level);
     Some((dib, Size { w, h }))
 }
 
@@ -302,8 +270,8 @@ mod tests {
             let pixels = dib.pixels();
             assert_eq!(pixels[0], 0);
             assert_eq!(pixels.len(), (size.w * size.h) as usize);
-            assert!(pixels.contains(&0xfff6f9ff));
-            assert!(pixels.contains(&0xff51dfb1));
+            assert!(pixels.contains(&0xfff1f5f9));
+            assert!(pixels.contains(&0xff10b981));
             for pixel in pixels {
                 let [b, g, r, a] = pixel.to_le_bytes();
                 assert!(b <= a && g <= a && r <= a);
@@ -369,8 +337,19 @@ mod tests {
         }
     }
     #[test]
+    fn message_accents() {
+        assert_eq!(Card::message("日用流畅", "已开启").accent, INDIGO);
+        assert_eq!(Card::message("选档策略", "智能选档").accent, GREEN);
+        assert_eq!(
+            Card::hotkey("performanceMode", Some("performance")).accent,
+            ORANGE
+        );
+        assert_eq!(Card::hotkey("performanceMode", None).accent, MUTED);
+    }
+    #[test]
     fn translucent_background_and_opaque_glyph() {
-        assert_eq!(composite(0xffffff, 0), argb(0x141a24, 237));
+        use crate::surface::{argb, composite};
+        assert_eq!(composite(0xffffff, 0), argb(0x0e131d, 240));
         assert_eq!(composite(0xffffff, 255), 0xffffffff);
     }
 }

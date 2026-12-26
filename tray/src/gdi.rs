@@ -242,11 +242,7 @@ impl Drop for Dib {
     }
 }
 
-pub fn argb(rgb: u32, a: u32) -> u32 {
-    let channel = |shift: u32| (((rgb >> shift) & 255) * a + 127) / 255;
-    (a << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
-}
-
+pub use crate::surface::{AMBER, GRAY, SKY};
 fn badge(x: usize, y: usize, color: u32) -> u32 {
     // Supersample the circular edge and the four strokes of the M.
     let (mut circle, mut ink) = (0, 0);
@@ -269,9 +265,6 @@ fn badge(x: usize, y: usize, color: u32) -> u32 {
     (((circle * 255 + 8) / 16) << 24) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
 
-pub const SKY: u32 = 0x219fea;
-pub const AMBER: u32 = 0xee891d;
-pub const GRAY: u32 = 0x788392;
 pub struct Icon(Handle);
 impl Icon {
     pub fn handle(&self) -> Handle {
@@ -342,7 +335,7 @@ mod tests {
         assert_eq!(badge(0, 0, SKY), 0);
         assert_eq!(badge(16, 9, SKY), 0xff000000 | SKY);
         assert_eq!(badge(8, 16, GRAY), 0xffffffff);
-        assert_eq!(argb(0xffffff, 128), 0x80808080);
+        assert_eq!(crate::surface::argb(0xffffff, 128), 0x80808080);
         for i in 0..1024 {
             let [b, g, r, a] = badge(i % 32, i / 32, AMBER).to_le_bytes();
             assert!(b <= a && g <= a && r <= a)

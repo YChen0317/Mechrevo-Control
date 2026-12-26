@@ -1,4 +1,46 @@
-﻿# 项目协作分工与后续规划（2026-12-13）
+﻿# Mechrevo-Control 发布与实机验收
+
+## v2.0.0 原生 Rust 候选版
+
+维护者在 PR 中分别记录 Linux 检查、Windows 运行链接与附件摘要、机器型号和实测记录。下方 v1.1.0 及更早的验收数据只适用于当时的版本。当前产品与边界见[首页](../README.md)、[服务](../backend/README.md)、[托盘](../tray/README.md)、[主窗](../frontend/README.md)和 [IPC v1](../contracts/v1.json)。
+
+### 自动化范围
+
+- Linux 运行 Rust 格式、静态检查、可移植测试、Slint 无窗口绘制和脚本编码检查。
+- Windows CI 使用 GNU 构建服务与托盘，MSVC 构建 Slint 主窗。四套件、C# 5.0、PowerShell 5.1、PE、清单、图标与压缩包验证均由 Windows 执行。私有管道与故障注入覆盖拒绝和回滚路径。
+- 仅在全新的 GitHub 托管 Windows Server 上，[系统升级测试](../installer/Test-HostedUpgrade.ps1)会实际安装已核对摘要的 1.1.0，在新服务启动后注入卸载项写入故障，复核回滚的 16 个文件和原服务恢复策略。随后用候选包升级、重启服务和卸载。升级与卸载前分别启动新旧两版的真实托盘、演示主窗，检查退出事件和进程退出码。此项使用管理员静默入口和只读诊断参数，普通用户交接与硬件仍需单独验收。
+- 发布工作流重跑 Windows CI，生成包含三份 ZIP、SHA256SUMS.txt、变更说明与验收清单的草稿。所有者完成实机验收并核对草稿指向的提交后决定是否公开。
+
+### Dove4 Rev05 验收记录（本版待执行）
+
+环境要求为无界 14 MAX、Ultra 7 256V、OLED、BIOS `WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05`、零原厂 App。记录 Windows 版本、供电方式、显示缩放、设备驱动和 ZIP 的 SHA-256。确保重要数据已备份，硬件操作只在本机由用户主动发起。
+
+- [ ] 分别核对 0.6.0、1.0.0、1.1.0 的升级入口、服务配置、ARP 版本、桌面和开始菜单图标及登录自启。保留旧版电源备份，核查恢复后才卸载。故障回滚在隔离的安装器测试中验证。
+- [ ] 无写入启动 `Probe.cmd`。核对服务版本、实例 ID、代际、能力原因、合法零值与传感原始值。挂起和恢复后检查代际推进、事件重订阅和旧快照锁定。背光只按热键观察。
+- [ ] 插电并记录初始档位。关闭 Smart 和日用流畅后，确认手动切档、读回与恢复。检查持续高载、低载回落、离电保护。遇到未知结果立即停止，核查实态。
+- [ ] 记录初始电源方案和 AC/DC 值。检查旧备份可恢复、日用流畅启用和关闭后实态、未确认时保留记录。复核 `KEEP_READ_ONLY` 无变化。
+- [ ] 逐项检查亮度、音量、静音、麦克风、Wi-Fi、蓝牙、摄像头、Win 键锁和刷新率。无线电操作前保存网络工作，检查权限拒绝和读回。
+- [ ] 对照曜石与晨雾主题、不同 DPI、最小窗口、OSD、重复开关、断线重连和诊断报告。确认托管关窗后只剩服务和托盘。
+- [ ] 分开记录开窗与关窗静置状态，测专用工作集、句柄、线程及冷启动。保留原始样本、采样时间和测试条件。目标值列在[首页](../README.md#原生架构)。
+
+### 采集 v2.0.0 资源样本
+
+在源码根目录用普通权限 64 位 Windows PowerShell 5.1 运行 [Measure-Native.ps1](../analysis/Measure-Native.ps1)。先登录并确认托盘已就绪，主窗尚未启动。每次运行采集 5 组样本，间隔 2 秒。选择新的 CSV 文件名可以保留前一轮原始记录。
+
+```powershell
+.\analysis\Measure-Native.ps1 -Phase Idle | Export-Csv .\idle.csv -NoTypeInformation -NoClobber
+.\analysis\Measure-Native.ps1 -OpenWindow | Export-Csv .\open.csv -NoTypeInformation -NoClobber
+# 手动关闭主窗口，静置至少 30 秒后再执行下一行
+.\analysis\Measure-Native.ps1 -Phase Closed | Export-Csv .\closed.csv -NoTypeInformation -NoClobber
+```
+
+脚本通过服务进程 ID 与当前登录会话匹配三个组件，并读取 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate`。记录原始字节、MiB、句柄、线程和 UTC 时间。`Absent` 表示未发现进程，`NoCounter` 表示有进程但没有有效计数器。缺失的数值留空。关闭后应检查每组窗口行均为 `Absent`，并核对服务和托盘的进程 ID 未变。
+
+只有 `-OpenWindow` 会启动程序。它要求安装版本、托盘路径与生产 HostReady 信号匹配，且没有原有主窗。`LaunchToOpenedMs` 测量从启动新进程到该次 `Opened` 可见窗口确认所用的时间，包含 Win32 启动开销。脚本不会清理系统缓存、终止进程或自动重试。冷启动应在重新登录或重启后单独记录首次结果，后续重复结果另列。CI 中的隔离演示进程仅用于验证采样与退出检查。
+
+---
+
+## 历史协作记录（截至 2026-12-13）
 
 本文记录 Dove4 Rev05 的发布基线、无原厂组件独立运行实机验收结果、Gemini 与 Codex 的分工，以及阶段四固件审计结论。
 

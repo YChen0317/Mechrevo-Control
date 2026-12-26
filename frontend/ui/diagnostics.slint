@@ -1,0 +1,108 @@
+import { P, Ui, Action, Tile } from "state.slint";
+import { Label, Sub, Heading, Card, Pill, Hit, Button, Dot, Switch } from "controls.slint";
+
+component Matrix inherits Card {
+    private property <int> inspected: -1;
+    private property <Tile> item: Ui.capabilities[max(0,root.inspected)];
+    private property <string> reason: root.inspected < 0 ? "" : item.title + " · " + item.value + " · " + item.note;
+    Heading { x: 14px; y: 11px; text: "能力开放矩阵"; }
+    for item[i] in ["可写","只读","不可用"]: Rectangle {
+        x: parent.width - 204px + i * 62px; y: 11px; width: 62px; height: 21px;
+        Dot { x: 0; background: i == 0 ? P.emerald : i == 1 ? P.cyan : P.amber; }
+        Sub { x: 13px; text: item; }
+    }
+    Sub { x: 14px; y: 34px; width: parent.width - 28px; text: "IPC v1 实例 ID   " + Ui.status.instance; color: P.muted; }
+    for group[i] in ["核心功能", "扩展遥测", "只读固件", "本地会话"]: Label {
+        x: 14px; y: 61px + i * 53px; width: 66px; height: 48px; text: group; font-weight: 600; font-size: 11px;
+    }
+    for feature[i] in Ui.capabilities: Hit {
+        x: 78px + mod(i,4) * (self.width + 5px);
+        y: 60px + floor(i / 8) * 53px + mod(floor(i / 4),2) * 25px;
+        width: (parent.width - 107px) / 4; height: 22px;
+        name: feature.title + " · " + feature.value + " · " + feature.note;
+        Rectangle {
+            background: parent.hovered ? P.hover : P.elev; border-radius: 6px;
+            Dot { x: 8px; width: 6px; height: 6px; background: P.tone(feature.tone); }
+            Sub { x: 20px; width: parent.width - 24px; text: feature.title; color: P.ink; }
+        }
+        tap => { root.inspected = i; }
+        hover(inside) => { if (inside) { root.inspected = i; } }
+    }
+    Rectangle {
+        x: 14px; y: 275px; width: parent.width - 28px; height: parent.height - 287px; border-radius: 8px; background: P.track;
+        Sub {
+            x: 9px; width: parent.width - 18px; height: parent.height - 4px;
+            wrap: word-wrap; text: root.reason == "" ? "悬停或点选一项能力，查看当前权限依据。" : root.reason;
+        }
+    }
+}
+component PrefRow inherits Rectangle {
+    in property <string> title;
+    in property <bool> on;
+    in property <bool> available;
+    in property <Action> command;
+    height: 31px;
+    Label { x: 0; width: parent.width - 54px; text: root.title; font-size: 11px; }
+    Switch {
+        x: parent.width - self.width; name: root.title; on: root.on; enabled: root.available;
+        tap => { Ui.action(root.command,0); }
+    }
+}
+component Preferences inherits Card {
+    Heading { x: 14px; y: 12px; text: "运行与偏好设置"; }
+    Sub {
+        x: 14px; y: 36px; height: 35px; width: parent.width - 28px;
+        text: Ui.prefs.caption; wrap: word-wrap;
+    }
+    PrefRow {
+        x: 14px; y: 76px; width: parent.width - 28px;
+        title: "开机自动最小化启动（托盘静默）"; command: Action.startup; on: Ui.dock.startup; available: Ui.dock.can-startup;
+    }
+    PrefRow {
+        x: 14px; y: 107px; width: parent.width - 28px;
+        title: "关闭窗口隐藏到托盘"; command: Action.close-tray; on: Ui.prefs.can-park && Ui.prefs.close-tray; available: Ui.prefs.can-park && Ui.prefs.can-edit;
+    }
+    PrefRow {
+        x: 14px; y: 138px; width: parent.width - 28px;
+        title: "控制台显示 CPU 频率"; command: Action.frequency; on: Ui.prefs.frequency; available: Ui.prefs.can-edit;
+    }
+    PrefRow {
+        x: 14px; y: 169px; width: parent.width - 28px;
+        title: Ui.light ? "晨雾浅色外观" : "曜石暗色外观"; command: Action.theme; on: !Ui.light; available: true;
+    }
+    Button {
+        x: 14px; y: 209px; width: parent.width - 28px; height: 32px; text: "一键导出诊断报告"; selected: true;
+        enabled: !Ui.diagnostic; tap => { Ui.action(Action.report,0); }
+    }
+    Sub {
+        x: 14px; y: 246px; width: parent.width - 28px; height: 46px; wrap: char-wrap;
+        text: Ui.report == "" ? "UTF-8 · 保存到桌面，省略 Wi-Fi 名称" : Ui.report;
+        color: Ui.report == "" ? P.muted : P.sub;
+    }
+    Rectangle { x: 14px; y: parent.height - 41px; width: parent.width - 28px; height: 1px; background: P.line; }
+    Sub { x: 14px; y: parent.height - 30px; text: Ui.status.version + "   ·   Made with Slint"; }
+    Sub { x: parent.width - 89px; y: parent.height - 30px; text: "CPU 软件渲染"; color: P.muted; }
+}
+component Lab inherits Card {
+    border-color: P.violet.with-alpha(0.50);
+    Heading { x: 13px; y: 12px; text: "演示场景实验室"; }
+    Pill { x: parent.width - self.width - 13px; y: 11px; tone: 5; text: "--demo"; }
+    Sub { x: 13px; y: 37px; text: "切换场景后返回控制台查看 · 零硬件写入"; }
+    for scene[i] in Ui.scenes: Button {
+        width: (parent.width - 32px) / 2; height: 24px;
+        x: 13px + mod(i,2) * (self.width + 6px); y: 63px + floor(i / 2) * 28px;
+        text: scene; tone: 5; selected: i == Ui.scene;
+        tap => { Ui.action(Action.scene,i); }
+    }
+    Label { x: 13px; y: 236px; text: "热键与 OSD 预览"; color: P.sub; font-size: 11px; font-weight: 600; }
+    for key[i] in Ui.keys: Button {
+        width: (parent.width - (i < 4 ? 38px : 34px)) / (i < 4 ? 4 : 3); height: 24px;
+        x: 13px + mod(i,4) * (self.width + 4px); y: 262px + floor(i / 4) * 28px;
+        text: key; size: 10px; tap => { Ui.action(Action.hotkey,i); }
+    }
+}
+export component Diagnostics inherits Rectangle {
+    Matrix { y: 0; height: 334px; }
+    Preferences { x: 0; y: 344px; height: parent.height - self.y; width: Ui.demo ? (parent.width - 10px) / 2 : parent.width; }
+    if Ui.demo: Lab { x: parent.width / 2 + 5px; width: (parent.width - 10px) / 2; y: 344px; height: parent.height - self.y; }
+}

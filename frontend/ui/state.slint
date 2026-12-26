@@ -1,0 +1,95 @@
+// IPC vocabulary and permission decisions stay in Rust. Slint receives a
+// presentation model and emits a closed set of actions.
+export enum Action {
+    refresh, session-refresh, theme, balanced, performance, smart, battery-smart, smooth,
+    hz, auto-hz, brightness, volume, mute, wifi, bluetooth, mic, win-key, wifi-page,
+    bluetooth-page, osd, duration, startup, close-tray, frequency, report, scene, hotkey,
+}
+export struct Status {
+    model: string, subtitle: string, mode: string, mode-index: int, confirmed: string,
+    connection: string, online: bool, stale: bool, banner: string,
+    tray: string, hosted: bool, instance: string, version: string,
+    feedback: string, failed: bool, pending: bool, can-balance: bool, can-perform: bool,
+    policy: string, smart: bool, smart-known: bool, can-smart: bool, battery-smart: bool,
+    can-battery-smart: bool, smooth: bool, smooth-known: bool, can-smooth: bool,
+}
+export struct Metrics {
+    watts: string, cpu: string, mhz: string, range: string, y-17: float, y-30: float,
+    source: string, percent: string, battery: int, rate: string, temp: string,
+    revision: string, sampled: string, firmware: string, health: string,
+    stream: string, key: string, hot: bool,
+}
+export struct Dock {
+    enabled: bool, hz: int, brightness: int, volume: int, muted: bool, can-mute: bool,
+    can-startup: bool, startup: bool, can-auto: bool, can-query: bool, message: string,
+}
+export struct OptionsView {
+    osd: bool, duration: int, auto-hz: bool, frequency: bool, close-tray: bool, can-park: bool,
+    can-edit: bool, caption: string,
+}
+export struct Tile {
+    title: string, value: string, note: string, tone: int, enabled: bool,
+}
+export struct Osd {
+    title: string, value: string, level: int, tone: int,
+}
+export global Ui {
+    in-out property <Status> status;
+    in-out property <Metrics> metrics;
+    in-out property <Dock> dock;
+    in-out property <OptionsView> prefs;
+    in-out property <image> graph;
+    in-out property <[Tile]> quick;
+    in-out property <[int]> rates;
+    in-out property <[Tile]> health;
+    in-out property <[Tile]> sensors;
+    in-out property <[Tile]> capabilities;
+    in-out property <[string]> scenes;
+    in-out property <[string]> keys;
+    in-out property <int> scene;
+    in-out property <Osd> osd;
+    in-out property <string> report;
+    in-out property <bool> demo;
+    in-out property <bool> diagnostic;
+    in-out property <bool> light;
+    in-out property <int> page;
+    in-out property <string> hint;
+    callback action(Action,int);
+    callback dispatch();
+}
+
+export global P {
+    out property <color> frame: Ui.light ? #E8EEF5 : #090C11;
+    out property <color> rail: Ui.light ? #F1F5F9 : #0D1118;
+    out property <color> canvas: Ui.light ? #F8FAFC : #0B0E14;
+    out property <color> card: Ui.light ? #FFFFFF : #121722;
+    out property <color> elev: Ui.light ? #F1F5F9 : #171E2C;
+    out property <color> hover: Ui.light ? #E2E8F0 : #1D2638;
+    out property <color> line: Ui.light ? #DCE4EE : #212B3D;
+    out property <color> strong: Ui.light ? #CBD5E1 : #31405A;
+    out property <color> track: Ui.light ? #E2E8F0 : #0A0D13;
+    out property <color> ink: Ui.light ? #0F172A : #F1F5F9;
+    out property <color> sub: Ui.light ? #475569 : #94A3B8;
+    out property <color> muted: Ui.light ? #64748B : #6E809B;
+    out property <color> glint: Ui.light ? rgba(255,255,255,0.85) : rgba(255,255,255,0.05);
+    out property <color> cyan: Ui.light ? #0284C7 : #38BDF8;
+    out property <color> cyan-tint: Ui.light ? rgba(2,132,199,0.10) : rgba(56,189,248,0.13);
+    out property <color> amber: Ui.light ? #D97706 : #F59E0B;
+    out property <color> amber-tint: Ui.light ? rgba(217,119,6,0.11) : rgba(245,158,11,0.14);
+    out property <color> emerald: Ui.light ? #059669 : #10B981;
+    out property <color> emerald-tint: Ui.light ? rgba(5,150,105,0.10) : rgba(16,185,129,0.13);
+    out property <color> indigo: Ui.light ? #4F46E5 : #818CF8;
+    out property <color> indigo-tint: Ui.light ? rgba(79,70,229,0.10) : rgba(129,140,248,0.14);
+    out property <color> violet: Ui.light ? #7C3AED : #A855F7;
+    out property <color> violet-tint: Ui.light ? rgba(124,58,237,0.11) : rgba(168,85,247,0.15);
+    out property <color> rose: Ui.light ? #E11D48 : #F43F5E;
+    out property <color> rose-tint: Ui.light ? rgba(225,29,72,0.10) : rgba(244,63,94,0.14);
+    public pure function tint(t: int) -> color {
+        t == 1 ? cyan-tint : t == 2 ? amber-tint : t == 3 ? emerald-tint : t == 4 ? indigo-tint :
+        t == 5 ? violet-tint : t == 6 ? rose-tint : elev
+    }
+    public pure function tone(t: int) -> color {
+        t == 1 ? cyan : t == 2 ? amber : t == 3 ? emerald : t == 4 ? indigo :
+        t == 5 ? violet : t == 6 ? rose : sub
+    }
+}

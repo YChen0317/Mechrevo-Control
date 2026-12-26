@@ -1,5 +1,5 @@
 ﻿# Shared by the extracted package, installed uninstaller and offline tests.
-$InstallerVersion = '1.1.0'
+$InstallerVersion = '2.0.0'
 $ProductName = '机械革命控制台'
 $ArpSubKey = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\MechrevoControl'
 $RunKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
@@ -571,6 +571,7 @@ function Invoke-DesktopTask($Task,$Folder,$Name,$Session) {
         }
         if ($task.LastTaskResult -eq 23) { throw [IO.InvalidDataException]::new('DailySmooth 恢复未确认，请先恢复服务并关闭日用流畅。') }
         if ($task.LastTaskResult -eq 24) { throw [OperationCanceledException]::new('请从托盘退出旧版控制台后重试卸载。') }
+        if ($task.LastTaskResult -eq 25) { throw '[UserCleanupStage 25] 桌面令牌仍有管理员权限，未更改个人配置。' }
         if ($task.LastTaskResult -ne 0) { throw "桌面用户阶段失败（$($task.LastTaskResult)）。" }
     } finally {
         try { $folder.DeleteTask($name, 0) }
@@ -585,7 +586,7 @@ function Get-ResumeArguments($Exe,[string]$CommandLine) {
     $name = [IO.Path]::GetFileName($Exe)
     if ($Matches.exe -ne $Exe -and $Matches.exe -ne $name) { return }
     $tray = $name -eq 'MechrevoTray.exe'
-    $allowed = if ($tray) { '--open','--no-writes','--allow-elevated' } else { '--demo','--minimized','--allow-elevated' }
+    $allowed = if ($tray) { '--open','--no-writes','--allow-elevated' } else { '--demo','--minimized','--allow-elevated','--window-only' }
     $tokens = @($Matches.tail.Replace('"','') -split '[ \t]+' | Where-Object { $_ })
     $seen = @{}
     $result = @()
@@ -597,13 +598,15 @@ function Get-ResumeArguments($Exe,[string]$CommandLine) {
             $token = '--pipe=' + $tokens[$i]
         }
         if ($token -cmatch '\A--pipe=(?!\.)[A-Za-z0-9_.-]{1,200}(?<!\.)\z') { $key = '--pipe' }
+        elseif (!$tray -and $token -cmatch '\A--open-token=[0-9]{1,10}-[0-9]{1,10}\z') { $key = '--open-token' }
         elseif ($token -cmatch '\A--[a-z-]+\z' -and $allowed -ccontains $token) { $key = $token }
         else { return }
         if ($seen[$key]) { return }
         $seen[$key] = $true
-        if ($key -cne '--open') { $result += $token }
+        if ($key -cnotin @('--open','--open-token')) { $result += $token }
     }
-    if (!$tray -and !$seen['--minimized']) { $result += '--minimized' }
+    if ($seen['--open-token'] -and !$seen['--window-only']) { return }
+    if (!$tray -and !$seen['--window-only'] -and !$seen['--minimized']) { $result += '--minimized' }
     return ($result -join ' ')
 }
 
@@ -686,7 +689,7 @@ function Invoke-UninstallStages($ScriptPath, $Dir, $Ops, [switch]$RemoveUserData
                 catch [IO.InvalidDataException] { throw }
                 catch [OperationCanceledException] { throw }
                 catch {
-                    Write-Warning "用户阶段未完成：$_。请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。"
+                    Write-Warning "[UserCleanupStage] 用户阶段未完成。$_ 请检查当前桌面用户的开始菜单和桌面快捷方式、HKCU Run\MechrevoControl、%APPDATA%\MechrevoControl\settings.json 及日用流畅备份。"
                     return $false
                 }
             }

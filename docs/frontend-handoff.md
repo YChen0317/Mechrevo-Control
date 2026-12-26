@@ -1,5 +1,7 @@
 # Windows 前端重写交接
 
+> 历史设计与研究记录。v2.0.0 的运行方式、支持范围和验收入口见[当前说明](../README.md)。
+
 > [!NOTE]
 > **当前交付状态（2026-11-29）**：首版简体中文 WPF 前端（`0.4.0`）已在分支 `frontend/windows-wpf-v1`（[PR #5](https://github.com/YChen0317/Mechrevo-Control/pull/5)）完成重写与实机联调，模拟验证 `70 / 70` 通过，普通用户实机连接 `0.3.1` 完成读取、订阅及双向切档恢复验收。详见 [frontend/README.md](../frontend/README.md) 与 [项目协作分工与后续规划](collaboration-and-roadmap.md)。下文保留为首版基线规格参考。
 

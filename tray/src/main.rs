@@ -10,6 +10,7 @@ mod pipe;
 mod protocol;
 mod session;
 mod settings;
+mod surface;
 mod tray;
 mod win;
 

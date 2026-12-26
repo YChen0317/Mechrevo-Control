@@ -11,6 +11,10 @@ backend/tests/*.exe
 !/frontend/dist/
 !/frontend/dist/MechrevoControl-Frontend-1.0.0.zip
 !/frontend/dist/MechrevoControl-Frontend-1.1.0.zip
-/rust-proto/target/
 /tray/target/
 /tray/build/
+/backend/target/
+/frontend/target/
+/backend/dist/Mechrevo-2.*.zip
+/frontend/dist/MechrevoControl-Frontend-2.*.zip
+/SHA256SUMS.txt

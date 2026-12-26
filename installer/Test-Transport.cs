@@ -101,12 +101,12 @@ public static class InstallerTransportTests
                 if (requests == 1 || busyTimeout)
                     WriteReply(server, new { v=1, requestId=id, error=new { code=code, message=message } });
                 else
-                    WriteReply(server, new { v=1, requestId=id, result=new { serviceVersion="1.1.0" } });
+                    WriteReply(server, new { v=1, requestId=id, result=new { serviceVersion="2.0.0" } });
             }
         }
         try {
             string result = client.GetAwaiter().GetResult();
-            if (!busyThenReady || requests != 2 || result != "{\"serviceVersion\":\"1.1.0\"}")
+            if (!busyThenReady || requests != 2 || result != "{\"serviceVersion\":\"2.0.0\"}")
                 throw new InvalidDataException("Unexpected success or request count: " + requests);
         } catch (IOException ex) {
             if (!(disable || scenario == "accessDenied") || requests != 1
@@ -150,12 +150,12 @@ public static class InstallerTransportTests
                 if (scenario == "timeout") { Thread.Sleep(1200); return; }
                 if (scenario == "disconnect") return;
                 WriteReply(server, new { v=1, requestId=scenario == "wrongId" ? "wrong" : id,
-                    result=new { serviceVersion="1.1.0", dailySmooth=false } });
+                    result=new { serviceVersion="2.0.0", dailySmooth=false } });
             }
         });
         try {
             string data = Transport.Request(name, disable, scenario == "timeout" ? 600 : 3500);
-            if (scenario == "timeout" || scenario == "wrongId" || scenario == "disconnect" || !data.Contains("1.1.0"))
+            if (scenario == "timeout" || scenario == "wrongId" || scenario == "disconnect" || !data.Contains("2.0.0"))
                 throw new InvalidOperationException("Unexpected response");
         } catch (TimeoutException) {
             if (scenario != "timeout") throw;

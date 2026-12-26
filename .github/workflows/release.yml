@@ -1,0 +1,44 @@
+name: Draft Windows Release
+
+on:
+  push:
+    tags: ['v*']
+    # A release branch lets the owner test a draft before tagging or merging.
+    branches: ['release/v2.0.0']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: draft-mechrevo-v2.0.0
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  draft:
+    name: Verify Windows artifacts and prepare the owner-only draft
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          path: release-output
+      - name: Publish only to a draft and verify every attached byte
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\installer\New-Draft.ps1 -Root "$env:GITHUB_WORKSPACE\release-output"

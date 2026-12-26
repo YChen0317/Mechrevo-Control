@@ -1,4 +1,4 @@
-param([switch]$Elevated)
+﻿param([switch]$Elevated)
 $ErrorActionPreference = 'Stop'
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 if (-not ([Security.Principal.WindowsPrincipal]::new($identity)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
@@ -28,11 +28,24 @@ $initialServices = @()
 $originalProcesses = @()
 $labels = @('balanced','performance','balanced')
 $statusStream = $null
+$script:unconfirmedTarget = $null
 
 function Log($message) {
     $entry = '{0:o} {1}' -f [DateTimeOffset]::Now,$message
     Add-Content -LiteralPath $report -Value $entry -Encoding UTF8
     Write-Host $entry
+}
+
+function Invoke-Frame($Writer,$Reader,[string]$Method,[string]$Mode) {
+    $id = [Guid]::NewGuid().ToString('N')
+    $Writer.WriteLine((@{v=1;requestId=$id;method=$Method;mode=$Mode} | ConvertTo-Json -Compress))
+    $Writer.Flush()
+    $read = $Reader.ReadLineAsync()
+    if (-not $read.Wait(12000) -or -not $read.Result) { throw "$Method result unknown." }
+    $reply = $read.Result | ConvertFrom-Json
+    if ($reply.v -ne 1 -or $reply.requestId -cne $id) { throw 'Unexpected service response.' }
+    if ($reply.error) { throw "$($reply.error.code): $($reply.error.message)" }
+    $reply.result
 }
 
 function Request([string]$method,[string]$mode) {
@@ -48,20 +61,31 @@ function Request([string]$method,[string]$mode) {
         $writer.NewLine = [char]10
         $reader = [IO.StreamReader]::new($pipe,$utf8,$false,1024,$true)
         try {
-            $id = [Guid]::NewGuid().ToString('N')
-            $writer.WriteLine((@{v=1;requestId=$id;method=$method;mode=$mode} | ConvertTo-Json -Compress))
-            $writer.Flush()
-            $read = $reader.ReadLineAsync()
-            if (-not $read.Wait(32000) -or -not $read.Result) { throw "$method result unknown." }
-            $reply = $read.Result | ConvertFrom-Json
-            if ($reply.v -ne 1 -or $reply.requestId -ne $id) { throw 'Unexpected service response.' }
-            if ($reply.error) { throw "$($reply.error.code): $($reply.error.message)" }
+            if ($method -ceq 'setPerformanceMode') {
+                if ($mode -cnotin @('balanced','performance') -or $mode -ceq $script:unconfirmedTarget) { throw 'Unsafe or unconfirmed target.' }
+                $caps = Invoke-Frame $writer $reader 'getCapabilities' ''
+                $before = Invoke-Frame $writer $reader 'getSnapshot' ''
+                if ($caps.mode.writable -isnot [bool] -or !$caps.mode.writable -or $before.policy -cne 'manual' -or
+                    $before.dailySmooth -isnot [bool] -or $before.dailySmooth -or $before.instanceId -cne $statusStream.Instance -or
+                    $before.deviceGeneration -ne $statusStream.Generation -or $before.mode -cnotin @('balanced','performance')) {
+                    throw 'Device, manual policy or mode has changed.'
+                }
+                $script:unconfirmedTarget = $mode
+                $result = Invoke-Frame $writer $reader $method $mode
+                $after = Invoke-Frame $writer $reader 'getSnapshot' ''
+                if ($result.mode -cne $mode -or $after.mode -cne $mode -or $after.revision -lt $before.revision -or
+                    $after.instanceId -cne $before.instanceId -or $after.deviceGeneration -ne $before.deviceGeneration) {
+                    throw 'ReadbackMismatch. No automatic retry.'
+                }
+                return $result
+            }
+            $result = Invoke-Frame $writer $reader $method $mode
             if ($method -eq 'subscribeStatus') {
-                if ($reply.result.subscribed -ne $true) { throw 'Status subscription rejected.' }
+                if ($result.subscribed -ne $true) { throw 'Status subscription rejected.' }
                 $keepOpen = $true
                 return [pscustomobject]@{Pipe=$pipe;Reader=$reader;Instance=$null;Generation=$null;Revision=0L}
             }
-            $reply.result
+            $result
         } finally {
             if (-not $keepOpen) { $reader.Dispose() }
             $writer.Dispose()
@@ -104,10 +128,20 @@ function RequireMode([string]$expected) {
 }
 
 function SetMode([string]$target) {
-    Log "Service switch request: $target"
-    $result = Request 'setPerformanceMode' $target
-    if ($result.mode -ne $target) { throw "Service did not confirm $target" }
-    RequireMode $target
+    $mutex = [Threading.Mutex]::new($false,'Local\MechrevoControl.ControlWrite.mechrevo.control.v1')
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (!$owned) { throw 'Another client is changing controls.' }
+        Log "Service switch request: $target"
+        $result = Request 'setPerformanceMode' $target
+        if ($result.mode -cne $target) { throw "Service did not confirm $target" }
+        RequireMode $target
+        $script:unconfirmedTarget = $null
+    } finally {
+        if ($owned) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
 }
 
 function Get-OemProcesses {
@@ -174,7 +208,7 @@ function Capture-Phase([string]$round,[int]$step,[string]$mode) {
 
 try {
     $bios = (Get-CimInstance Win32_BIOS -OperationTimeoutSec 4).SMBIOSBIOSVersion
-    if ($bios -ne 'WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05') { throw "Unexpected BIOS: $bios" }
+    if ($bios -cne 'WUJIE14Max_Dove4_LNL326_MC_OLED_Rev05') { throw "Unexpected BIOS: $bios" }
     $backend = Get-Service -Name MechrevoControl
     Log "MechrevoControl initial state: $($backend.Status)"
     if ($backend.Status -eq 'Stopped') {

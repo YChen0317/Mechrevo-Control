@@ -27,11 +27,13 @@
   },
   "response": "{v,requestId,result} or {v,requestId,error:{code,message}}",
   "snapshot": {
+    "serviceVersion": "optional string, installer health probe checks the running version",
     "instanceId": "UUID per process",
     "revision": "increasing integer per sample",
     "timestamp": "UTC ISO 8601",
     "model": "string|null",
     "mode": "balanced|performance|null",
+    "modeError": "optional string|null describing a read or policy failure",
     "ac": "boolean|null",
     "batteryPercent": "0..100|null",
     "charging": "boolean|null",

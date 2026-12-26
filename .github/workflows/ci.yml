@@ -6,78 +6,80 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: windows-build-${{ github.event_name }}-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build-and-test:
-    name: Build & Test (Windows .NET 4.8 + Rust GNU + PS 5.1)
+    name: Native x64 / GNU + MSVC / Windows PowerShell 5.1
     runs-on: windows-latest
+    timeout-minutes: 100
     defaults:
       run:
         shell: powershell
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
 
-      - name: Check formatting, CMD CRLF, and PS 5.1 AST / UTF-8 BOM
+      - name: Check diff, strict CMD CRLF, UTF-8 BOM and PowerShell 5.1 AST
         run: |
           $ErrorActionPreference = 'Stop'
-          git diff --check
-          foreach ($cmd in Get-ChildItem -Recurse -File -Filter '*.cmd') {
-              $bytes = [IO.File]::ReadAllBytes($cmd.FullName)
-              for ($i = 0; $i -lt $bytes.Length; $i++) {
-                  if ($bytes[$i] -eq 0x0A -and ($i -eq 0 -or $bytes[$i - 1] -ne 0x0D)) {
-                      throw "Non-CRLF line ending in $($cmd.FullName)"
-                  }
-              }
+          git diff --check HEAD^1 HEAD
+          if ($LASTEXITCODE) { throw 'Whitespace check failed' }
+          & .\installer\Test-Syntax.ps1 -Root (Get-Location).Path
+
+      - name: Install stable GNU and MSVC with Clippy and rustfmt
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($tc in 'stable-x86_64-pc-windows-gnu','stable-x86_64-pc-windows-msvc') {
+              rustup toolchain install $tc --profile minimal --component clippy --component rustfmt
+              if ($LASTEXITCODE) { throw "Could not install $tc" }
+              rustup run $tc rustc --version --verbose
+              if ($LASTEXITCODE) { throw "Could not verify $tc" }
           }
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\installer\Test-Syntax.ps1 -Root (Get-Location).Path
-          if ($LASTEXITCODE) { throw "Test-Syntax.ps1 failed ($LASTEXITCODE)" }
-          Write-Host 'CRLF, UTF-8 BOM, and Windows PowerShell 5.1 AST checks passed.'
 
-      - name: Install Rust stable-x86_64-pc-windows-gnu toolchain
+      - name: Cache Slint dependency builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: frontend -> target
+          cache-on-failure: true
+          key: windows-msvc-static-v2
+
+      - name: Build native PEs and run backend, frontend, tray and installer suites
         run: |
           $ErrorActionPreference = 'Stop'
-          rustup toolchain install stable-x86_64-pc-windows-gnu --component clippy --component rustfmt --profile minimal
-          rustc +stable-x86_64-pc-windows-gnu --version
-          cargo +stable-x86_64-pc-windows-gnu --version
-
-      - name: Run full 4-suite Build-Release.ps1 (backend, frontend, tray, installer)
-        run: |
-          $ErrorActionPreference = 'Stop'
-          & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\Build-Release.ps1
+          # Each Rust Test.ps1 also runs cargo clippy --all-targets -- -D warnings
+          # and cargo fmt --check with the owning toolchain.
+          & "$PSHOME\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File .\Build-Release.ps1
           if ($LASTEXITCODE) { throw "Build-Release.ps1 failed ($LASTEXITCODE)" }
 
-      - name: Test and lint rust-proto (read-only backend prototype)
+      - name: Verify all three SHA-256 entries against the published ZIPs
         run: |
-          $ErrorActionPreference = 'Stop'
-          $env:RUSTUP_TOOLCHAIN = 'stable-x86_64-pc-windows-gnu'
-          $env:RUSTFLAGS = '-D warnings'
-          Push-Location .\rust-proto
-          try {
-              cargo test --frozen
-              if ($LASTEXITCODE) { throw "rust-proto cargo test failed ($LASTEXITCODE)" }
-              cargo clippy --all-targets --frozen -- -D warnings
-              if ($LASTEXITCODE) { throw "rust-proto cargo clippy failed ($LASTEXITCODE)" }
-              cargo fmt --check
-              if ($LASTEXITCODE) { throw "rust-proto cargo fmt failed ($LASTEXITCODE)" }
-          } finally {
-              Pop-Location
-          }
+          & .\installer\Verify-Packages.ps1 -Root (Get-Location).Path
 
-      - name: Upload CI-built release packages
-        uses: actions/upload-artifact@v4
+      - name: Test installed service, 1.1.0 rollback, upgrade and uninstall on a fresh hosted VM
+        timeout-minutes: 7
+        run: |
+          & .\installer\Test-HostedUpgrade.ps1
+
+      - name: Upload Windows acceptance packages
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: mechrevo-control-packages-${{ github.run_number }}
+          name: mechrevo-windows-2.0.0-${{ github.run_id }}
+          if-no-files-found: error
+          overwrite: true
           retention-days: 14
+          compression-level: 0
           path: |
-            dist/MechrevoControl-*.zip
-            backend/dist/Mechrevo-*.zip
-            frontend/dist/MechrevoControl-Frontend-*.zip
+            dist/MechrevoControl-2.0.0.zip
+            backend/dist/Mechrevo-2.0.0.zip
+            frontend/dist/MechrevoControl-Frontend-2.0.0.zip
+            SHA256SUMS.txt
