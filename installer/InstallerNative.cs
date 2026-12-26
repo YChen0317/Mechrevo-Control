@@ -269,6 +269,13 @@ namespace Mechrevo.Installer
         // event that preserved case and replaced dots with underscores.
         public static string[] ExitEvents(bool tray, string line, Version version)
         {
+            bool renderer;
+            return ExitEvents(tray, line, version, out renderer);
+        }
+
+        public static string[] ExitEvents(bool tray, string line, Version version, out bool renderer)
+        {
+            renderer = false;
             const string defaultPipe = "Mechrevo.Control.v1";
             const string frontend = @"Local\MechrevoControl.Frontend.Exit.";
             string pipe = defaultPipe;
@@ -280,6 +287,11 @@ namespace Mechrevo.Installer
             try {
                 for (int i = 1; i < count; i++) {
                     string arg = Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, i * IntPtr.Size));
+                    // The one-frame renderer never claims the main window's instance or exit event.
+                    if (!tray && i == 1 && arg == "--render-osd") {
+                        renderer = true;
+                        return new string[0];
+                    }
                     if (string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase)) demo = true;
                     if (string.Equals(arg, "--allow-elevated", StringComparison.OrdinalIgnoreCase)) diagnostic = true;
                     if (arg.StartsWith("--pipe=", StringComparison.OrdinalIgnoreCase)) pipe = arg.Substring(7);

@@ -1,11 +1,21 @@
-#Requires -Version 7.0
+﻿#Requires -Version 7.0
 # A private v1 peer for measuring the actual release process on the interactive desktop.
+# -VerifySlintOsd -BinaryDirectory <extracted v2 folder> tests a real hotkey
+# notification without activating any hook. Keep the same window in front.
 [CmdletBinding()]
-param([switch]$DemoOsd)
+param(
+    [switch]$DemoOsd,
+    [switch]$VerifySlintOsd,
+    [string]$BinaryDirectory = (Join-Path $PSScriptRoot 'build')
+)
 
 $ErrorActionPreference = 'Stop'
-$exe = Join-Path $PSScriptRoot 'build\MechrevoTray.exe'
+$BinaryDirectory = (Resolve-Path -LiteralPath $BinaryDirectory).ProviderPath
+$exe = Join-Path $BinaryDirectory 'MechrevoTray.exe'
 if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Build the release binary first.' }
+if ($VerifySlintOsd -and !(Test-Path -LiteralPath (Join-Path $BinaryDirectory 'MechrevoControl.exe') -PathType Leaf)) {
+    throw 'Provide a v2 directory containing both the tray and the Slint executable.'
+}
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
 if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     throw 'Use a non-elevated PowerShell session.'
@@ -36,6 +46,60 @@ public static class MechrevoTrayMeasurement {
             if ((pages[i].ToUInt64() & 0x100) == 0) count++;
         return count * Environment.SystemPageSize;
     }
+
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern uint GetWindowLongW(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] static extern IntPtr GetWindowDpiAwarenessContext(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool AreDpiAwarenessContextsEqual(IntPtr first, IntPtr second);
+    [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(Point point);
+    [StructLayout(LayoutKind.Sequential)] struct Point { public int x,y; }
+    [StructLayout(LayoutKind.Sequential)] struct Rect { public int left,top,right,bottom; }
+
+    public static IntPtr VisibleOsd(uint pid, string title) {
+        IntPtr w = IntPtr.Zero;
+        while ((w = FindWindowEx(IntPtr.Zero, w, "STATIC", title)) != IntPtr.Zero) {
+            uint owner;
+            GetWindowThreadProcessId(w, out owner);
+            if (owner == pid && IsWindowVisible(w)) return w;
+        }
+        return IntPtr.Zero;
+    }
+
+    public static uint VerifyOverlay(IntPtr w, IntPtr foreground) {
+        // WS_EX_LAYERED | TRANSPARENT | TOPMOST | TOOLWINDOW | NOACTIVATE
+        const uint required = 0x80000 | 0x20 | 8 | 0x80 | 0x08000000;
+        if ((GetWindowLongW(w, -20) & required) != required)
+            throw new Exception("Missing overlay style flags.");
+        if (MonitorFromWindow(w, 0) != MonitorFromWindow(foreground, 1))
+            throw new Exception("OSD is not on the active monitor.");
+        // Query in physical pixels regardless of the caller's DPI context.
+        IntPtr perMonitor = new IntPtr(-4);
+        if (!AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(w), perMonitor))
+            throw new Exception("OSD is not per-monitor DPI aware v2.");
+        IntPtr previous = SetThreadDpiAwarenessContext(perMonitor);
+        if (previous == IntPtr.Zero) throw new Exception("Per-monitor DPI v2 is unavailable.");
+        try {
+            uint dpi = GetDpiForWindow(w);
+            uint scale = Math.Max(96u, Math.Min(384u, dpi));
+            Rect rect;
+            if (dpi == 0 || !GetWindowRect(w, out rect) ||
+                rect.right - rect.left != (288 * scale + 48) / 96 ||
+                rect.bottom - rect.top != (76 * scale + 48) / 96)
+                throw new Exception("Unexpected physical OSD dimensions for the window DPI.");
+            var hit = WindowFromPoint(new Point { x=(rect.left+rect.right)/2, y=(rect.top+rect.bottom)/2 });
+            if (hit == w || hit == IntPtr.Zero) throw new Exception("OSD did not pass the hit test through.");
+            return dpi;
+        } finally { SetThreadDpiAwarenessContext(previous); }
+    }
 }
 '@
 }
@@ -63,10 +127,91 @@ function Get-TraySample($process, $phase) {
         Phase = $phase
         PrivateWorkingSetBytes = [MechrevoTrayMeasurement]::PrivateBytesResident($process.Handle)
         Handles = $process.HandleCount
+        Threads = $process.Threads.Count
         GDI = [MechrevoTrayMeasurement]::GuiCount($process.Handle, 0)
         USER = [MechrevoTrayMeasurement]::GuiCount($process.Handle, 1)
         UnexpectedModules = $modules -join ', '
     }
+}
+
+# Measure another frame after the tray exits. The renderer is already gone by
+# the time the layered window becomes visible. Total peak working set sampled
+# here includes shared pages and must not be added to the idle private sample.
+function Measure-SlintFrame([string]$Executable, [int]$Dpi) {
+    $width = 3 * $Dpi
+    $height = [int][Math]::Floor((76 * $Dpi + 48) / 96)
+    $size = $width * $height * 4
+    $start = [Diagnostics.ProcessStartInfo]::new($Executable)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardOutput = $true
+    $start.Arguments = "--render-osd $Dpi 3 2 键盘背光 高亮"
+    $frame = [byte[]]::new($size + 1)
+    $stream = [IO.MemoryStream]::new($frame)
+    $stream.SetLength(0)
+    $peak = $child = $null
+    try {
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $child = [Diagnostics.Process]::Start($start)
+        $copy = $child.StandardOutput.BaseStream.CopyToAsync($stream)
+        while (!$child.WaitForExit(5)) {
+            if ($clock.ElapsedMilliseconds -gt 3000) { throw 'Frame probe timed out.' }
+            try {
+                $child.Refresh()
+                $bytes = $child.PeakWorkingSet64
+                if ($bytes -gt 0 -and $bytes -gt $peak) { $peak = $bytes }
+            } catch { if (!$child.HasExited) { throw } }
+        }
+        if (!$copy.Wait(1000) -or $child.ExitCode -ne 0 -or $stream.Length -ne $size) {
+            throw 'Invalid Slint frame length or exit status.'
+        }
+        $clock.Stop()
+        $alpha = $frame[4 * ([int]($height / 2) * $width + 8 * $Dpi / 96) + 3]
+        if ($frame[3] -ne 0 -or $frame[$size - 1] -ne 0 -or $alpha -in 0,255) {
+            throw 'Expected transparent corners and a translucent panel.'
+        }
+        [pscustomobject]@{Phase='Standalone Slint renderer'; Dpi=$Dpi; FrameMs=$clock.ElapsedMilliseconds
+            SampledPeakWorkingSetBytes=$peak; PanelAlpha=$alpha}
+    } finally {
+        if ($child) {
+            if (!$child.HasExited) { $child.Kill() }
+            $child.Dispose()
+        }
+        $stream.Dispose()
+    }
+}
+
+function Test-SlintOsd($process, $pipe) {
+    $foreground = [MechrevoTrayMeasurement]::GetForegroundWindow()
+    if ($foreground -eq [IntPtr]::Zero) { throw 'A stable foreground window is required.' }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Send-MeasurementLine $pipe @{v=1;event='hotkey';instanceId=$instance;revision=1;data=@{
+        id="${instance}:1";timestamp=[DateTime]::UtcNow.ToString('o');action='keyboardBacklight';code=34;state='high'
+    }}
+    $window = [IntPtr]::Zero
+    do {
+        if ([MechrevoTrayMeasurement]::GetForegroundWindow() -ne $foreground) { throw 'Foreground window changed.' }
+        if ($window -eq [IntPtr]::Zero) {
+            if ([MechrevoTrayMeasurement]::VisibleOsd($process.Id, 'MechrevoControl.FallbackOSD') -ne [IntPtr]::Zero) {
+                throw 'The tray fell back to GDI.'
+            }
+            $window = [MechrevoTrayMeasurement]::VisibleOsd($process.Id, 'MechrevoControl.SlintOSD')
+            if ($window -ne [IntPtr]::Zero) {
+                $shown = $timer.ElapsedMilliseconds
+                $dpi = [MechrevoTrayMeasurement]::VerifyOverlay($window, $foreground)
+                Get-TraySample $process 'Slint OSD visible'
+            } elseif ($timer.ElapsedMilliseconds -gt 2500) { throw 'Slint OSD never appeared.' }
+        } elseif (![MechrevoTrayMeasurement]::IsWindow($window)) {
+            $lifetime = $timer.ElapsedMilliseconds - $shown
+            if ($lifetime -lt 1500 -or $lifetime -gt 2400) { throw "Expected 1800 ms including fade, got $lifetime ms." }
+            break
+        }
+        if ($timer.ElapsedMilliseconds -gt 5000) { throw 'OSD was not destroyed.' }
+        Start-Sleep -Milliseconds 10
+    } while ($true)
+    $filter = "ParentProcessId=$($process.Id) AND Name='MechrevoControl.exe'"
+    if (Get-CimInstance Win32_Process -Filter $filter) { throw 'OSD renderer was retained.' }
+    [pscustomobject]@{Phase='Slint OSD destroyed'; Dpi=$dpi; EventToVisibleMs=$shown; WindowLifetimeMs=$lifetime}
 }
 
 $arguments = @("--pipe=$name", '--no-writes', "--ui-exe=$name.missing.exe")
@@ -75,7 +220,17 @@ $process = $exitSignal = $null
 $pipes = [Collections.Generic.List[IO.Pipes.NamedPipeServerStream]]::new()
 try {
     $pipes.Add((New-MeasurementPipe))
-    $process = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList $arguments -PassThru
+    if ($VerifySlintOsd) {
+        # Use default OSD settings (enabled, 1800 ms) without touching the user's preferences.
+        $start = [Diagnostics.ProcessStartInfo]::new($exe)
+        $start.UseShellExecute = $false
+        $start.WindowStyle = 'Hidden'
+        $start.Arguments = $arguments -join ' '
+        [void]$start.Environment.Remove('APPDATA')
+        $process = [Diagnostics.Process]::Start($start)
+    } else {
+        $process = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList $arguments -PassThru
+    }
     $responses = [ordered]@{
         getSnapshot = @{instanceId=$instance;revision=900;deviceGeneration=1;timestamp=[DateTime]::UtcNow.ToString('o')
                         mode='balanced';packageW=0.0;policy='manual';dailySmooth=$false;smartOnBattery=$false}
@@ -109,10 +264,16 @@ try {
         if (-not $second.WaitForExit(3000) -or $second.ExitCode -ne 4) { throw 'Single instance check failed.' }
     } finally { $second.Dispose() }
     Start-Sleep -Milliseconds 5500
-    Get-TraySample $process 'Idle'
-    Send-MeasurementLine $pipe @{v=1;event='hotkeyHeartbeat';instanceId=$instance;revision=0;data=@{available=$true}}
+    $idle = Get-TraySample $process 'Idle'
+    $idle
+    if ($VerifySlintOsd) { Test-SlintOsd $process $pipe }
+    Send-MeasurementLine $pipe @{v=1;event='hotkeyHeartbeat';instanceId=$instance;revision=[int]$VerifySlintOsd.IsPresent;data=@{available=$true}}
     Start-Sleep -Milliseconds 2400
-    Get-TraySample $process 'After heartbeat'
+    $after = Get-TraySample $process 'After heartbeat'
+    $after
+    if ($VerifySlintOsd -and ($after.GDI -gt $idle.GDI -or $after.USER -gt $idle.USER)) {
+        throw 'GDI/USER object counts did not return to baseline.'
+    }
     if ($extra.IsCompleted) { throw 'Unexpected idle connection.' }
 } finally {
     try {
@@ -130,5 +291,11 @@ try {
         foreach ($p in $pipes) { $p.Dispose() }
         if ($exitSignal) { $exitSignal.Dispose() }
         if ($process) { $process.Dispose() }
+    }
+}
+
+if ($VerifySlintOsd) {
+    foreach ($scale in 96,144,192) {
+        Measure-SlintFrame (Join-Path $BinaryDirectory 'MechrevoControl.exe') $scale
     }
 }

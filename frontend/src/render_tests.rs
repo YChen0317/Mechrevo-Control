@@ -6,7 +6,7 @@ use mechrevo_control::{
 use slint::{
     LogicalPosition, Model, PhysicalSize, Rgb8Pixel, SharedPixelBuffer,
     platform::{
-        self, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+        self, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
         software_renderer::{MinimalSoftwareWindow, RepaintBufferType},
     },
 };
@@ -31,6 +31,27 @@ fn software_dashboard() {
     let ui = app.global::<Ui>();
     let capture = std::env::var_os("MECHREVO_RENDER_DIR").map(PathBuf::from);
     for (w, h, page, light, scene) in [
+        (960, 680, 0, false, 0),
+        (960, 680, 0, true, 0),
+        (960, 680, 0, false, 8),
+        (960, 680, 0, true, 9),
+        (1240, 880, 0, false, 0),
+        (960, 680, 0, true, 1),
+        (960, 680, 1, true, 0),
+        (960, 680, 2, false, 0),
+        (960, 680, 2, true, 0),
+        (960, 680, 2, true, 8),
+        (960, 680, 2, true, 9),
+        (960, 680, 3, true, 0),
+        (960, 680, 4, false, 0),
+        (780, 560, 0, false, 0),
+        (780, 560, 0, true, 2),
+        (780, 560, 0, false, 3),
+        (780, 560, 0, true, 6),
+        (780, 560, 1, false, 0),
+        (780, 560, 2, true, 0),
+        (780, 560, 3, false, 0),
+        (780, 560, 4, true, 7),
         (880, 620, 0, false, 0),
         (880, 620, 0, true, 1),
         (780, 560, 0, false, 7),
@@ -40,18 +61,52 @@ fn software_dashboard() {
         (880, 620, 2, true, 0),
         (880, 740, 2, true, 1),
         (780, 560, 0, true, 4),
+        // Hosted-window fixtures render with the demo data, without starting the live client.
+        (960, 680, 0, true, 5),
+        (780, 560, 3, true, 5),
+        (780, 560, 0, false, 5),
     ] {
         win.set_size(PhysicalSize::new(w, h));
         ui.set_page(page);
         v.prefs.light = light;
         v.select(scene);
-        ui.set_osd(if page == 2 && scene == 1 {
-            view::osd(&v.demo.hotkey(&mut v.device, 4).unwrap())
-        } else {
-            Osd::default()
+        if scene == 5 {
+            v.opt.demo = false;
+            v.session.tray = true;
+        }
+        if scene == 1 && page == 0 {
+            let c = v.control(Action::Performance).unwrap();
+            v.demo.apply(&mut v.device, c).unwrap();
+            v.demo.advance(&mut v.device, &mut v.history);
+        }
+        if scene == 2 {
+            let c = v.control(Action::Performance).unwrap();
+            v.device.feedback = v.demo.apply(&mut v.device, c).unwrap_err();
+            v.device.failed = true;
+        }
+        ui.set_osd(match (page, scene) {
+            (2, 1 | 8 | 9) => {
+                let key = match scene {
+                    8 => 2,
+                    9 => 3,
+                    _ => 4,
+                };
+                view::osd(&v.demo.hotkey(&mut v.device, key).unwrap())
+            }
+            _ => Osd::default(),
         });
         v.render(&app);
         platform::update_timers_and_animations();
+        let pressed = (w, h, page, light, scene) == (960, 680, 2, true, 0);
+        let position = LogicalPosition::new(434., 153.);
+        let button = PointerEventButton::Left;
+        if pressed {
+            app.window()
+                .dispatch_event(WindowEvent::PointerMoved { position });
+            app.window()
+                .dispatch_event(WindowEvent::PointerPressed { position, button });
+            platform::update_timers_and_animations();
+        }
         win.request_redraw();
         let mut pixels = SharedPixelBuffer::<Rgb8Pixel>::new(w, h);
         assert!(win.draw_if_needed(|r| {
@@ -75,12 +130,31 @@ fn software_dashboard() {
             write!(file, "P6\n{w} {h}\n255\n").unwrap();
             file.write_all(bytes).unwrap();
         }
+        if pressed {
+            app.window()
+                .dispatch_event(WindowEvent::PointerReleased { position, button });
+            app.window().dispatch_event(WindowEvent::PointerExited);
+        }
+        if matches!(scene, 2 | 3 | 4 | 6) {
+            assert!(!ui.get_status().banner.is_empty());
+            assert!(!ui.get_status().can_perform && !ui.get_status().can_balance);
+            assert!(!ui.get_dock().can_lock && !ui.get_dock().can_auto && !ui.get_prefs().can_edit);
+        }
+        if scene == 2 {
+            assert!(!ui.get_status().banner.contains("ReadbackMismatch"));
+            assert!(ui.get_status().banner.contains("刷新"));
+        }
+        if scene == 5 {
+            assert!(ui.get_status().subtitle.is_empty());
+            assert_eq!(ui.get_status().connection, "已连接");
+            assert!(!ui.get_prefs().caption.contains("OSD"));
+        }
         if scene == 7 {
             assert_eq!(ui.get_metrics().watts, "0.0 W");
             assert_eq!(ui.get_metrics().mhz, "0 MHz");
             assert_eq!(ui.get_metrics().percent, "0%");
-            assert_eq!(ui.get_dock().volume, 0);
-            assert_eq!(ui.get_dock().brightness, 0);
+            assert_eq!(v.session.volume, Some(0));
+            assert_eq!(v.session.brightness, Some(0));
             assert_eq!(ui.get_metrics().rate, "0.0 W 未充电");
             assert!(ui.get_metrics().firmware.contains("触摸板 关闭"));
             for i in [0, 1, 2, 4] {
@@ -90,14 +164,15 @@ fn software_dashboard() {
         if scene == 6 {
             assert_eq!(ui.get_metrics().watts, "不可用");
             assert_eq!(ui.get_metrics().mhz, "不可用");
-            assert_eq!(ui.get_dock().volume, -1);
-            assert_eq!(ui.get_dock().brightness, -1);
+            assert_eq!(v.session.volume, None);
+            assert_eq!(v.session.brightness, None);
             assert_eq!(ui.get_metrics().percent, "不可用");
             for i in [0, 1, 2, 4] {
                 assert_eq!(ui.get_sensors().row_data(i).unwrap().value, "不可用");
             }
         }
     }
+    v.opt.demo = true;
     assert!(!v.report_text().contains("Studio_5G"));
     exercise_dashboard(&win, &app, &mut v);
     let mut diagnostic =
@@ -109,11 +184,18 @@ fn software_dashboard() {
         assert!(
             !status.can_balance && !status.can_perform && !status.can_smart && !status.can_smooth
         );
-        assert!(!ui.get_dock().enabled && !ui.get_dock().can_startup);
-        assert!(ui.get_quick().iter().all(|tile| !tile.enabled));
+        assert!(!ui.get_dock().can_lock && !ui.get_dock().can_startup);
+        assert!(!ui.get_dock().can_auto && !ui.get_status().can_battery_smart);
         assert!(ui.get_capabilities().iter().all(|tile| tile.tone != 3));
         assert!(!ui.get_prefs().can_edit && !ui.get_prefs().can_park);
     }
+    let mut readonly = View::new(Options::parse([]).unwrap());
+    readonly.select(3);
+    readonly.device.feedback.clear();
+    readonly.render(&app);
+    assert!(ui.get_status().banner.contains("BIOS"));
+    assert!(!ui.get_dock().can_lock && !ui.get_dock().can_startup && !ui.get_dock().can_auto);
+    assert!(!ui.get_prefs().can_edit && !ui.get_prefs().can_park);
     app.hide().unwrap();
 }
 
@@ -154,82 +236,90 @@ fn exercise_dashboard(win: &MinimalSoftwareWindow, app: &Dashboard, v: &mut View
     assert_eq!(ui.get_capabilities().row_count(), 32);
     assert_eq!(ui.get_health().row_count(), 4);
     assert_eq!(ui.get_sensors().row_count(), 8);
-    let quick = ui.get_quick();
+    let sensors = ui.get_sensors();
     let graph = ui.get_graph();
     v.session.volume = Some(20);
     v.render(app);
-    assert!(quick == ui.get_quick());
+    assert!(sensors == ui.get_sensors());
     assert!(graph == ui.get_graph());
-    for (x, y, action, val) in [
-        (300, 155, Action::Balanced, 0),
-        (470, 155, Action::Performance, 0),
-        (820, 115, Action::Smart, 0),
-        (820, 205, Action::Smooth, 0),
-        (615, 440, Action::Hz, 60),
-        (680, 440, Action::Hz, 120),
-        (736, 440, Action::AutoHz, 0),
-        (841, 440, Action::SessionRefresh, 0),
-        (234, 499, Action::Brightness, 0),
-        (528, 499, Action::Brightness, 100),
-        (556, 499, Action::Volume, 0),
-        (792, 499, Action::Volume, 100),
-        (830, 486, Action::Mute, 0),
-        (264, 544, Action::Wifi, 0),
-        (414, 544, Action::Bluetooth, 0),
-        (577, 544, Action::Mic, 0),
-        (756, 544, Action::WinKey, 0),
-        (176, 592, Action::Theme, 0),
-        (170, 545, Action::Refresh, 0),
+    for (x, y, action) in [
+        (655, 316, Action::Balanced),
+        (789, 316, Action::Performance),
+        (819, 371, Action::Smart),
+        (819, 456, Action::Smooth),
+        (819, 523, Action::AutoHz),
+        (819, 578, Action::WinKey),
+        (838, 38, Action::Theme),
+        (769, 38, Action::Refresh),
     ] {
-        assert_eq!(click(x, y), vec![(action, val)], "click at {x},{y}");
+        assert_eq!(click(x, y), vec![(action, 0)], "click at {x},{y}");
     }
-    // System settings affordances in a demo must not launch anything.
-    assert!(click(368, 532).is_empty());
-    assert!(click(523, 532).is_empty());
+    assert!(click(308, 409).is_empty());
+    v.select(8);
+    v.render(app);
+    repaint(620);
+    assert_eq!(click(308, 409), vec![(Action::BatterySmart, 0)]);
+
     v.select(4);
     v.render(app);
     repaint(620);
-    assert!(ui.get_status().stale && !ui.get_dock().enabled);
-    for (x, y) in [
-        (470, 155),
-        (820, 115),
-        (820, 205),
-        (615, 440),
-        (250, 499),
-        (414, 544),
-    ] {
+    assert!(ui.get_status().stale && !ui.get_dock().can_lock);
+    assert!(!ui.get_status().can_perform && !ui.get_prefs().can_edit);
+    for (x, y) in [(789, 337), (819, 389), (819, 470), (819, 532)] {
         assert!(click(x, y).is_empty(), "stale control at {x},{y}");
     }
+    assert_eq!(click(769, 38), vec![(Action::Refresh, 0)]);
     v.select(5);
     v.render(app);
     assert!(ui.get_status().online);
-    click(82, 169);
+    click(82, 155);
     assert_eq!(ui.get_page(), 1);
     repaint(620);
-    assert_eq!(click(830, 482), vec![(Action::Osd, 0)]);
-    for (x, ms) in [(333, 1200), (410, 1800), (485, 2500)] {
-        assert_eq!(click(x, 530), vec![(Action::Duration, ms)]);
+    assert_eq!(click(786, 265), vec![(Action::SessionRefresh, 0)]);
+    click(82, 581);
+    assert_eq!(ui.get_page(), 3);
+    repaint(620);
+    assert_eq!(click(819, 139), vec![(Action::Osd, 0)]);
+    for (x, ms) in [(630, 1200), (714, 1800), (798, 2500)] {
+        assert_eq!(click(x, 200), vec![(Action::Duration, ms)]);
     }
-    click(82, 217);
+    assert_eq!(click(819, 314), vec![(Action::Startup, 0)]);
+    assert!(click(819, 376).is_empty()); // demo never parks a window
+    assert_eq!(click(819, 437), vec![(Action::Frequency, 0)]);
+    assert_eq!(click(819, 499), vec![(Action::Theme, 0)]);
+    click(82, 203);
     assert_eq!(ui.get_page(), 2);
+    repaint(740);
+    assert_eq!(click(777, 675), vec![(Action::Report, 0)]);
+    click(82, 249);
+    assert_eq!(ui.get_page(), 4);
     repaint(740);
     for i in 0..12 {
         assert_eq!(
-            click(631 + 149 * (i % 2), 469 + 28 * (i / 2)),
+            click(325 + 214 * (i % 3), 166 + 52 * (i / 3)),
             vec![(Action::Scene, i)]
         );
     }
     for i in 0..7 {
-        let (x, y) = if i < 4 {
-            (594 + 74 * i, 668)
-        } else {
-            (606 + 98 * (i - 4), 696)
-        };
-        assert_eq!(click(x, y), vec![(Action::Hotkey, i)]);
+        assert_eq!(
+            click(296 + 160 * (i % 4), 431 + 44 * (i / 4)),
+            vec![(Action::Hotkey, i)]
+        );
     }
-    assert_eq!(click(360, 620), vec![(Action::Report, 0)]);
-    click(80, 122);
+    click(80, 112);
     assert_eq!(ui.get_page(), 0);
+    repaint(620);
+    let key = |k: Key| {
+        app.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: k.into() });
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: k.into() });
+        platform::update_timers_and_animations();
+    };
+    key(Key::Tab);
+    key(Key::Tab);
+    key(Key::Return);
+    assert_eq!(ui.get_page(), 1, "navigate by keyboard");
 }
 
 #[test]

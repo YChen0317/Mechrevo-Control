@@ -46,7 +46,14 @@ pub fn shade(pixels: &mut [u32], width: i32, dpi: i32, accent: u32, level: Optio
         {
             let n = ((x - 198.) / 25.).floor() as u8;
             let coverage = alpha(inside(x - 199. - f32::from(n) * 25., y - 45., 20., 6., 3.));
-            composite(if n <= level { accent } else { 0x31405a }, coverage)
+            composite(
+                if level > 0 && n <= level {
+                    accent
+                } else {
+                    0x31405a
+                },
+                coverage,
+            )
         } else {
             composite(if y < 32. { 0x94a3b8 } else { 0xf1f5f9 }, *pixel & 255)
         };
@@ -83,7 +90,7 @@ mod tests {
             assert_ne!(at(13, 18), argb(accent, 255));
             for n in 0..3 {
                 let x = 199 + n * 25;
-                let expected = if n as usize <= level {
+                let expected = if n < [0, 2, 3][level] {
                     accent
                 } else {
                     0x31405a

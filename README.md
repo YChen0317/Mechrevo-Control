@@ -24,9 +24,11 @@
 | [MechrevoTray.exe](tray/README.md) | stable-x86_64-pc-windows-gnu，零外部 crate | 1.0–1.7 MB，句柄 <220 |
 | [MechrevoControl.exe](frontend/README.md) | stable-x86_64-pc-windows-msvc，Slint 1.19、serde、serde_json、windows | 8–18 MB，冷启动 <150 ms，托管关窗后进程退出 |
 
-在目标机上可按[采样步骤](docs/collaboration-and-roadmap.md#采集-v200-资源样本)运行 `analysis/Measure-Native.ps1`，分别记录静置、首次开窗和关窗后的数据。脚本默认只读取进程计数器。
+在目标机上可按[采样步骤](docs/collaboration-and-roadmap.md#采集-v200-资源样本)运行 `analysis/Measure-Native.ps1`，分别记录静置、首次开窗和关窗后的数据。脚本将采到的短时 OSD 渲染进程单列为 `OsdRenderer`。托盘与 OSD 的专项检查见[测量独立托盘](tray/README.md#测量独立托盘)。
 
-主窗采用 winit 与 Slint CPU 软件渲染，默认曜石暗色，可切换晨雾浅色。控制台显示最近 60 个采样、供电状态和会话控件。传感页提供电池、只读寄存器和 OSD 设置。诊断页显示能力原因、偏好和报告导出。**Made with [Slint](https://slint.dev/)**。
+主窗采用 winit 与 Slint CPU 软件渲染，支持深浅两种外观。「控制台」并排显示当前档位、CPU 封装功耗和供电状态，保留最近 60 次功耗采样。可直接切换平衡与性能模式，调整智能选档、日用流畅、随供电切换刷新率和 Win 键锁。「传感与电池」提供电池健康、原始读数与热键记录。「能力与诊断」说明权限依据并支持导出报告。「设置」管理屏幕提示、启动行为与外观。**Made with [Slint](https://slint.dev/)**。
+
+常驻托盘保留 Windows 原生菜单。需要屏幕提示时，托盘调用同目录的 `MechrevoControl.exe`。子进程使用 Slint 离屏渲染一帧后退出，不打开或激活主窗。受限诊断或渲染失败时使用 [GDI 备用提示](tray/README.md#osd-表面)。
 
 ## 控制边界
 

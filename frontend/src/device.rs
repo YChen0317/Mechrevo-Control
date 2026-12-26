@@ -131,6 +131,7 @@ impl Device {
         self.online()
             && !self.diagnostic
             && !self.pending
+            && !self.failed
             && self
                 .snapshot
                 .as_ref()
@@ -170,6 +171,11 @@ impl Device {
         };
     }
     pub fn confirm(&mut self, s: Snapshot, caps: Caps) -> bool {
+        self.confirm_read(s, caps, false)
+    }
+    /// Only a user-requested read that passed the revision and identity checks
+    /// can dismiss a failed write. An automatic status update never retries it.
+    pub fn confirm_read(&mut self, s: Snapshot, caps: Caps, manual: bool) -> bool {
         let fresh = self.tracker.status(&s, true) != Update::Ignore;
         if fresh {
             if self
@@ -196,6 +202,10 @@ impl Device {
         }
         self.caps = caps;
         self.stale = None;
+        if manual && self.failed {
+            self.failed = false;
+            self.feedback.clear();
+        }
         fresh
     }
     pub fn observe(&mut self, s: Snapshot) -> Update {

@@ -610,8 +610,14 @@ function Get-ResumeArguments($Exe,[string]$CommandLine) {
     return ($result -join ' ')
 }
 
+function Get-ResumeCandidates($Ops) {
+    # The renderer shares the window image, but has no session to resume.
+    # Keep it in the normal shutdown and file-in-use checks.
+    & $Ops.SessionApps | Where-Object { !$_.PSObject.Properties['Renderer'] -or !$_.Renderer }
+}
+
 function Get-RunningEntries($Dir,$Ops) {
-    $apps = @(& $Ops.SessionApps)
+    $apps = @(Get-ResumeCandidates $Ops)
     foreach ($name in 'MechrevoTray.exe','MechrevoControl.exe') {
         $exe = Join-Path $Dir $name
         $running = @($apps | Where-Object { $_.Path -eq $exe })
@@ -636,7 +642,7 @@ function Resume-InstalledEntries($Entries,$Dir,$Ops) {
         if (![IO.File]::Exists($entry.Path) -or (Get-FileHash -LiteralPath $entry.Path).Hash -ne $entry.Hash) { return }
     }
     foreach ($entry in $Entries) {
-        if (@(& $Ops.SessionApps | Where-Object { $_.Path -eq $entry.Path }).Count) { continue }
+        if (@(Get-ResumeCandidates $Ops | Where-Object { $_.Path -eq $entry.Path }).Count) { continue }
         if ($null -eq $entry.Arguments) {
             Write-Warning "无法确认原启动模式或管道，已跳过自动恢复：$($entry.Path)。请按原参数手动启动。"
             continue
@@ -1091,12 +1097,15 @@ function Get-SessionFrontends {
                 if ($info.FileVersion) { $version = [version]::new($info.FileMajorPart,$info.FileMinorPart,$info.FileBuildPart) }
             } catch { $version = $null }
         }
+        $renderer = $false
+        $events = [Mechrevo.Installer.Desktop]::ExitEvents($tray,$p.CommandLine,$version,[ref]$renderer)
         [pscustomobject]@{
             Id=$p.ProcessId
             Path=$p.ExecutablePath
             CreationDate=$p.CreationDate
             CommandLine=$p.CommandLine
-            Events=[Mechrevo.Installer.Desktop]::ExitEvents($tray,$p.CommandLine,$version)
+            Events=$events
+            Renderer=$renderer
             DemoOsd=($tray -and $p.CommandLine -match '(?:^|\s)"?--demo-osd"?(?:\s|$)')
         }
     }

@@ -1,43 +1,27 @@
 import { P, Ui, Action } from "state.slint";
+import { Icon, Icons } from "icons.slint";
 
 export component Label inherits Text {
-    height: 18px;
-    color: P.ink;
-    font-size: 12px;
-    overflow: elide;
-    wrap: no-wrap;
-    horizontal-alignment: left;
-    vertical-alignment: center;
+    height: 21px;
+    color: P.ink; font-size: 14px;
+    overflow: elide; wrap: no-wrap;
+    horizontal-alignment: left; vertical-alignment: center;
 }
-export component Sub inherits Label { color: P.sub; font-size: 11px; }
-export component Heading inherits Label { font-weight: 700; font-size: 14px; height: 21px; }
-export component Card inherits Rectangle {
+export component Sub inherits Label {
+    color: P.sub; font-size: 12px; height: 19px;
+}
+export component Heading inherits Label {
+    font-size: 15px; font-weight: 600; height: 23px;
+}
+export component Panel inherits Rectangle {
     background: P.card;
-    border-width: 1px;
-    border-color: P.line;
-    border-radius: 16px;
-    Rectangle { x: 14px; y: 1px; height: 1px; width: parent.width - 28px; background: P.glint; }
-    @children
+    border-width: 1px; border-color: P.line; border-radius: 8px;
 }
-export component Well inherits Rectangle {
-    background: P.elev;
-    border-width: 1px;
-    border-color: P.line;
-    border-radius: 12px;
+export component Rule inherits Rectangle {
+    background: P.line; height: 1px;
 }
 export component Dot inherits Rectangle {
-    width: 7px; height: 7px; border-radius: 4px;
-}
-export component Pill inherits Rectangle {
-    in property <int> tone;
-    in property <string> text;
-    width: label.preferred-width + 16px; height: 22px;
-    background: P.tint(tone); border-radius: 11px;
-    label := Label {
-        width: parent.width - 8px; x: 4px;
-        text: root.text; font-size: 11px; font-weight: 600;
-        color: P.tone(root.tone); horizontal-alignment: center;
-    }
+    width: 8px; height: 8px; border-radius: 4px;
 }
 export component Hit inherits FocusScope {
     in property <string> name;
@@ -57,7 +41,7 @@ export component Hit inherits FocusScope {
         return reject;
     }
     @children
-    if root.has-focus: Rectangle { border-color: P.cyan; border-width: 1px; border-radius: 8px; }
+    if root.has-focus: Rectangle { border-color: P.ink; border-width: 2px; border-radius: 6px; }
     area := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
@@ -67,116 +51,87 @@ export component Hit inherits FocusScope {
 }
 export component Button inherits Hit {
     in property <string> text;
+    in property <string> symbol;
     in property <bool> selected;
-    in property <int> tone: 1;
-    in property <length> size: 11px;
+    in property <bool> primary;
     name: text;
-    height: 28px;
-    opacity: self.enabled ? 1 : 0.55;
+    height: 34px;
+    opacity: self.enabled ? 1 : 0.57;
     Rectangle {
-        border-radius: 8px;
-        background: root.pressed ? P.strong : root.selected ? P.tint(root.tone) : root.hovered ? P.hover : P.elev;
-        border-width: 1px;
-        border-color: root.selected ? P.tone(root.tone) : root.hovered ? P.strong : P.line;
-        animate background { duration: 100ms; }
+        border-radius: 5px;
+        background: root.pressed ? P.pressed : root.hovered ? P.hover :
+            root.primary ? P.accent : root.selected ? P.selected : P.card;
+        border-width: 1px; border-color: root.selected || root.primary ? P.accent : P.line;
+        if root.symbol != "": Icon {
+            width: 16px; x: root.text == "" ? (parent.width - self.width) / 2 : 12px;
+            ink: P.ink; commands: root.symbol;
+        }
         Label {
-            width: parent.width - 6px; font-size: root.size; text: root.text;
-            color: root.selected ? P.tone(root.tone) : P.ink;
-            horizontal-alignment: center; font-weight: 600;
+            x: root.symbol == "" ? 4px : 27px; width: parent.width - self.x - 4px;
+            font-size: 13px; text: root.text;
+            color: root.primary && !root.hovered && !root.pressed ? P.on-accent : root.selected ? P.accent : P.ink;
+            horizontal-alignment: center; font-weight: root.selected || root.primary ? 600 : 400;
         }
     }
 }
 export component Switch inherits Hit {
     in property <bool> on;
-    in property <int> tone: 1;
     in property <bool> known: true;
-    accessible-checkable: true;
-    accessible-checked: on;
-    width: 42px; height: 22px;
-    opacity: self.enabled ? 1 : 0.55;
+    width: 96px; height: 34px;
+    accessible-checkable: true; accessible-checked: on && known;
+    accessible-value: state.text;
+    state := Sub {
+        x: 0; width: 43px; horizontal-alignment: right;
+        text: !root.known ? "未知" : root.on ? "开" : "关";
+    }
     Rectangle {
-        border-radius: 11px;
-        background: root.on ? P.tint(root.tone) : root.hovered ? P.hover : P.track;
-        border-color: root.on ? P.tone(root.tone) : P.strong; border-width: 1px;
+        x: parent.width - 41px; width: 40px; height: 20px;
+        border-radius: 10px; border-width: 1px;
+        opacity: root.enabled ? 1 : 0.56;
+        border-color: root.on && root.known ? P.accent : root.hovered ? P.ink : P.edge;
+        background: root.on && root.known ? P.accent : root.hovered ? P.hover : P.canvas;
         Rectangle {
-            height: 16px; width: 16px; border-radius: 8px;
-            x: !root.known ? 13px : root.on ? 23px : 3px;
-            background: root.on ? P.tone(root.tone) : P.sub;
-            animate x, background { duration: 150ms; easing: ease-out; }
-            if !root.known: Label { text: "?"; horizontal-alignment: center; color: P.track; font-weight: 700; }
+            width: root.pressed || root.hovered ? 14px : 12px; height: self.width; border-radius: 7px;
+            x: (!root.known ? 20px : root.on ? 30px : 10px) - self.width / 2;
+            background: root.on && root.known ? P.on-accent : P.sub;
+            animate x { duration: 130ms; easing: ease-out; }
         }
+    }
+}
+export component Setting inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <string> symbol;
+    in property <bool> on;
+    in property <bool> known: true;
+    in property <bool> available;
+    in property <Action> command;
+    Icon { x: 17px; ink: P.ink; commands: root.symbol; }
+    Label {
+        x: 52px; width: parent.width - 171px;
+        y: (parent.height - self.height) / 2 - (root.note == "" ? 0px : 10px);
+        text: root.title;
+    }
+    if root.note != "": Sub {
+        x: 52px; width: parent.width - 171px; y: parent.height / 2 + 1px; text: root.note;
+    }
+    Switch {
+        x: parent.width - self.width - 18px; name: root.title;
+        on: root.on; known: root.known; enabled: root.available;
+        tap => { Ui.action(root.command, 0); }
     }
 }
 export component Check inherits Hit {
     in property <string> text;
     in property <bool> on;
-    name: text; height: 22px;
-    accessible-checkable: true;
-    accessible-checked: on;
-    opacity: self.enabled ? 1 : 0.52;
+    name: text; height: 26px;
+    accessible-checkable: true; accessible-checked: on;
     Rectangle {
-        x: 0; width: 14px; height: 14px; border-radius: 4px;
-        border-color: root.on ? P.cyan : root.hovered ? P.sub : P.strong;
-        border-width: 1px; background: root.on ? P.cyan : P.track;
-        if root.on: Path {
-            width: 10px; height: 8px; stroke: P.card; stroke-width: 1.7px;
-            commands: "M1 4L4 7L9 1";
-        }
+        x: 0; width: 16px; height: 16px; border-radius: 4px;
+        opacity: root.enabled ? 1 : 0.55;
+        border-color: root.on ? P.accent : root.hovered ? P.ink : P.edge;
+        border-width: 1px; background: root.on ? P.accent : P.canvas;
+        if root.on: Icon { width: 15px; ink: P.on-accent; commands: Icons.check; stroke-width: 1.8px; }
     }
-    Sub { x: 20px; width: parent.width - 20px; text: root.text; }
-}
-export component Glyph inherits Path {
-    in property <color> ink: P.sub;
-    width: 17px; height: 17px;
-    viewbox-width: 24; viewbox-height: 24;
-    fill: transparent; stroke: ink; stroke-width: 1.6px;
-}
-export component Refresh inherits Hit {
-    width: 26px; height: 26px;
-    name: "立即刷新";
-    Rectangle { background: root.hovered ? P.hover : transparent; border-radius: 8px; }
-    Glyph { ink: root.hovered ? P.cyan : P.sub; commands: "M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6"; }
-}
-export component Knob inherits FocusScope {
-    in property <string> title;
-    in property <int> value;
-    callback moved(int);
-    height: 48px;
-    accessible-role: slider;
-    accessible-label: title;
-    accessible-enabled: self.enabled;
-    accessible-value: value >= 0 ? value + "%" : "不可用";
-    accessible-value-minimum: 0;
-    accessible-value-maximum: 100;
-    accessible-action-increment => { if (root.enabled) { root.moved(min(100,root.value + 1)); } }
-    accessible-action-decrement => { if (root.enabled) { root.moved(max(0,root.value - 1)); } }
-    key-pressed(ev) => {
-        if (root.enabled && (ev.text == Key.RightArrow || ev.text == Key.UpArrow)) {root.moved(min(100,root.value + 1));return accept;}
-        if (root.enabled && (ev.text == Key.LeftArrow || ev.text == Key.DownArrow)) {root.moved(max(0,root.value - 1));return accept;}
-        return reject;
-    }
-    Label { x: 0; y: 0; text: root.title; font-weight: 600; }
-    Label { x: parent.width - 68px; y: 0; width: 68px; text: root.accessible-value; color: root.enabled ? P.cyan : P.muted; horizontal-alignment: right; font-weight: 600; }
-    Rectangle {
-        x: 0; y: 30px; width: parent.width; height: 6px;
-        background: P.track; border-radius: 3px; border-color: root.has-focus ? P.cyan : P.line; border-width: 1px;
-        Rectangle { x: 0; width: parent.width * max(root.value,0) / 100; height: 6px; background: P.cyan; border-radius: 3px; }
-        if root.value >= 0: Rectangle {
-            x: (parent.width - self.width) * root.value / 100;
-            width: area.has-hover && root.enabled ? 18px : 16px; height: self.width;
-            background: root.enabled ? P.cyan : P.muted;
-            border-color: P.card; border-width: 2px; border-radius: 9px;
-        }
-    }
-    area := TouchArea {
-        y: 16px; height: 32px; enabled: root.enabled;
-        mouse-cursor: pointer;
-        function update() {
-            root.moved(round(clamp((self.mouse-x - 8px) / (self.width - 16px) * 100,0,100)));
-        }
-        pointer-event(ev) => {
-            if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) { root.focus(); self.update(); }
-        }
-        moved => { if (self.pressed) { self.update(); } }
-    }
+    Sub { x: 23px; width: parent.width - 23px; text: root.text; color: root.enabled ? P.ink : P.muted; }
 }

@@ -641,3 +641,20 @@ fn subscription_events_cannot_also_be_rpc_replies() {
         assert!(Frame::parse(f).is_err());
     }
 }
+
+#[test]
+fn failed_write_requires_an_accepted_manual_read_before_unlocking() {
+    let mut d = Device::default();
+    let c = Control::Mode(Mode::Performance);
+    let mut s = sample();
+    s.revision = 3;
+    d.confirm(s.clone(), capabilities(caps()).unwrap());
+    assert!(d.can_write(c));
+    d.complete_write(Err("ReadbackMismatch".into()), true);
+    d.confirm(s.clone(), capabilities(caps()).unwrap());
+    assert!(!d.can_write(c) && d.feedback.contains("ReadbackMismatch"));
+    d.confirm_read(sample(), capabilities(caps()).unwrap(), true);
+    assert!(!d.can_write(c) && d.failed);
+    d.confirm_read(s, capabilities(caps()).unwrap(), true);
+    assert!(d.can_write(c) && d.feedback.is_empty());
+}

@@ -1,0 +1,714 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-26T09:19:46Z",
+  "title": "Design System: 机械革命控制台 v2",
+  "extensions": {
+    "colorMeta": {
+      "canvas": {
+        "role": "neutral",
+        "displayName": "画布",
+        "canonical": "#f3f5f8",
+        "tonalRamp": [
+          "oklch(15% 0.001 258.3)",
+          "oklch(26% 0.002 258.3)",
+          "oklch(38% 0.003 258.3)",
+          "oklch(49% 0.004 258.3)",
+          "oklch(61% 0.005 258.3)",
+          "oklch(72% 0.004 258.3)",
+          "oklch(84% 0.002 258.3)",
+          "oklch(95% 0.001 258.3)"
+        ]
+      },
+      "canvas-dark": {
+        "role": "neutral",
+        "displayName": "画布（深色）",
+        "canonical": "#1d2026",
+        "tonalRamp": [
+          "oklch(15% 0.003 264.3)",
+          "oklch(26% 0.006 264.3)",
+          "oklch(38% 0.009 264.3)",
+          "oklch(49% 0.011 264.3)",
+          "oklch(61% 0.012 264.3)",
+          "oklch(72% 0.010 264.3)",
+          "oklch(84% 0.005 264.3)",
+          "oklch(95% 0.002 264.3)"
+        ]
+      },
+      "card": {
+        "role": "neutral",
+        "displayName": "面板",
+        "canonical": "#fdfdfe",
+        "tonalRamp": [
+          "oklch(15% 0.000 286.4)",
+          "oklch(26% 0.001 286.4)",
+          "oklch(38% 0.001 286.4)",
+          "oklch(49% 0.001 286.4)",
+          "oklch(61% 0.001 286.4)",
+          "oklch(72% 0.001 286.4)",
+          "oklch(84% 0.001 286.4)",
+          "oklch(95% 0.000 286.4)"
+        ]
+      },
+      "card-dark": {
+        "role": "neutral",
+        "displayName": "面板（深色）",
+        "canonical": "#292d34",
+        "tonalRamp": [
+          "oklch(15% 0.003 261.7)",
+          "oklch(26% 0.007 261.7)",
+          "oklch(38% 0.010 261.7)",
+          "oklch(49% 0.013 261.7)",
+          "oklch(61% 0.014 261.7)",
+          "oklch(72% 0.011 261.7)",
+          "oklch(84% 0.006 261.7)",
+          "oklch(95% 0.002 261.7)"
+        ]
+      },
+      "line": {
+        "role": "neutral",
+        "displayName": "分隔线",
+        "canonical": "#dfe3e9",
+        "tonalRamp": [
+          "oklch(15% 0.002 258.3)",
+          "oklch(26% 0.004 258.3)",
+          "oklch(38% 0.007 258.3)",
+          "oklch(49% 0.009 258.3)",
+          "oklch(61% 0.009 258.3)",
+          "oklch(72% 0.007 258.3)",
+          "oklch(84% 0.004 258.3)",
+          "oklch(95% 0.001 258.3)"
+        ]
+      },
+      "line-dark": {
+        "role": "neutral",
+        "displayName": "分隔线（深色）",
+        "canonical": "#3b4049",
+        "tonalRamp": [
+          "oklch(15% 0.004 262.3)",
+          "oklch(26% 0.008 262.3)",
+          "oklch(38% 0.013 262.3)",
+          "oklch(49% 0.016 262.3)",
+          "oklch(61% 0.017 262.3)",
+          "oklch(72% 0.013 262.3)",
+          "oklch(84% 0.007 262.3)",
+          "oklch(95% 0.003 262.3)"
+        ]
+      },
+      "edge": {
+        "role": "neutral",
+        "displayName": "控件边线",
+        "canonical": "#848e9c",
+        "tonalRamp": [
+          "oklch(15% 0.006 256.8)",
+          "oklch(26% 0.011 256.8)",
+          "oklch(38% 0.018 256.8)",
+          "oklch(49% 0.022 256.8)",
+          "oklch(61% 0.024 256.8)",
+          "oklch(72% 0.019 256.8)",
+          "oklch(84% 0.011 256.8)",
+          "oklch(95% 0.004 256.8)"
+        ]
+      },
+      "edge-dark": {
+        "role": "neutral",
+        "displayName": "控件边线（深色）",
+        "canonical": "#9ca7b6",
+        "tonalRamp": [
+          "oklch(15% 0.006 256.1)",
+          "oklch(26% 0.012 256.1)",
+          "oklch(38% 0.019 256.1)",
+          "oklch(49% 0.023 256.1)",
+          "oklch(61% 0.025 256.1)",
+          "oklch(72% 0.020 256.1)",
+          "oklch(84% 0.011 256.1)",
+          "oklch(95% 0.004 256.1)"
+        ]
+      },
+      "hover": {
+        "role": "neutral",
+        "displayName": "悬停",
+        "canonical": "#e6eaf0",
+        "tonalRamp": [
+          "oklch(15% 0.002 258.3)",
+          "oklch(26% 0.004 258.3)",
+          "oklch(38% 0.007 258.3)",
+          "oklch(49% 0.009 258.3)",
+          "oklch(61% 0.009 258.3)",
+          "oklch(72% 0.007 258.3)",
+          "oklch(84% 0.004 258.3)",
+          "oklch(95% 0.001 258.3)"
+        ]
+      },
+      "hover-dark": {
+        "role": "neutral",
+        "displayName": "悬停（深色）",
+        "canonical": "#373c45",
+        "tonalRamp": [
+          "oklch(15% 0.004 262.3)",
+          "oklch(26% 0.008 262.3)",
+          "oklch(38% 0.013 262.3)",
+          "oklch(49% 0.016 262.3)",
+          "oklch(61% 0.017 262.3)",
+          "oklch(72% 0.013 262.3)",
+          "oklch(84% 0.007 262.3)",
+          "oklch(95% 0.003 262.3)"
+        ]
+      },
+      "pressed": {
+        "role": "neutral",
+        "displayName": "按下",
+        "canonical": "#dae0ea",
+        "tonalRamp": [
+          "oklch(15% 0.004 260.7)",
+          "oklch(26% 0.007 260.7)",
+          "oklch(38% 0.011 260.7)",
+          "oklch(49% 0.014 260.7)",
+          "oklch(61% 0.015 260.7)",
+          "oklch(72% 0.012 260.7)",
+          "oklch(84% 0.007 260.7)",
+          "oklch(95% 0.002 260.7)"
+        ]
+      },
+      "pressed-dark": {
+        "role": "neutral",
+        "displayName": "按下（深色）",
+        "canonical": "#414751",
+        "tonalRamp": [
+          "oklch(15% 0.004 260.7)",
+          "oklch(26% 0.009 260.7)",
+          "oklch(38% 0.014 260.7)",
+          "oklch(49% 0.017 260.7)",
+          "oklch(61% 0.019 260.7)",
+          "oklch(72% 0.015 260.7)",
+          "oklch(84% 0.008 260.7)",
+          "oklch(95% 0.003 260.7)"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "正文",
+        "canonical": "#161c25",
+        "tonalRamp": [
+          "oklch(15% 0.005 258.3)",
+          "oklch(26% 0.009 258.3)",
+          "oklch(38% 0.015 258.3)",
+          "oklch(49% 0.018 258.3)",
+          "oklch(61% 0.020 258.3)",
+          "oklch(72% 0.015 258.3)",
+          "oklch(84% 0.009 258.3)",
+          "oklch(95% 0.003 258.3)"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "正文（深色）",
+        "canonical": "#f5f7fb",
+        "tonalRamp": [
+          "oklch(15% 0.001 264.5)",
+          "oklch(26% 0.003 264.5)",
+          "oklch(38% 0.004 264.5)",
+          "oklch(49% 0.005 264.5)",
+          "oklch(61% 0.006 264.5)",
+          "oklch(72% 0.004 264.5)",
+          "oklch(84% 0.003 264.5)",
+          "oklch(95% 0.001 264.5)"
+        ]
+      },
+      "sub": {
+        "role": "neutral",
+        "displayName": "说明",
+        "canonical": "#535f70",
+        "tonalRamp": [
+          "oklch(15% 0.008 257.1)",
+          "oklch(26% 0.015 257.1)",
+          "oklch(38% 0.023 257.1)",
+          "oklch(49% 0.029 257.1)",
+          "oklch(61% 0.031 257.1)",
+          "oklch(72% 0.024 257.1)",
+          "oklch(84% 0.014 257.1)",
+          "oklch(95% 0.005 257.1)"
+        ]
+      },
+      "sub-dark": {
+        "role": "neutral",
+        "displayName": "说明（深色）",
+        "canonical": "#bac4d2",
+        "tonalRamp": [
+          "oklch(15% 0.005 256.7)",
+          "oklch(26% 0.011 256.7)",
+          "oklch(38% 0.017 256.7)",
+          "oklch(49% 0.021 256.7)",
+          "oklch(61% 0.023 256.7)",
+          "oklch(72% 0.018 256.7)",
+          "oklch(84% 0.010 256.7)",
+          "oklch(95% 0.003 256.7)"
+        ]
+      },
+      "muted": {
+        "role": "neutral",
+        "displayName": "注释",
+        "canonical": "#606b79",
+        "tonalRamp": [
+          "oklch(15% 0.006 254.5)",
+          "oklch(26% 0.012 254.5)",
+          "oklch(38% 0.019 254.5)",
+          "oklch(49% 0.024 254.5)",
+          "oklch(61% 0.026 254.5)",
+          "oklch(72% 0.020 254.5)",
+          "oklch(84% 0.011 254.5)",
+          "oklch(95% 0.004 254.5)"
+        ]
+      },
+      "muted-dark": {
+        "role": "neutral",
+        "displayName": "注释（深色）",
+        "canonical": "#a8b4c3",
+        "tonalRamp": [
+          "oklch(15% 0.006 254.0)",
+          "oklch(26% 0.012 254.0)",
+          "oklch(38% 0.019 254.0)",
+          "oklch(49% 0.024 254.0)",
+          "oklch(61% 0.025 254.0)",
+          "oklch(72% 0.020 254.0)",
+          "oklch(84% 0.011 254.0)",
+          "oklch(95% 0.004 254.0)"
+        ]
+      },
+      "accent": {
+        "role": "primary",
+        "displayName": "控制蓝",
+        "canonical": "#0064b6",
+        "tonalRamp": [
+          "oklch(15% 0.036 252.2)",
+          "oklch(26% 0.071 252.2)",
+          "oklch(38% 0.113 252.2)",
+          "oklch(49% 0.141 252.2)",
+          "oklch(61% 0.151 252.2)",
+          "oklch(72% 0.118 252.2)",
+          "oklch(84% 0.066 252.2)",
+          "oklch(95% 0.023 252.2)"
+        ]
+      },
+      "accent-dark": {
+        "role": "primary",
+        "displayName": "控制蓝（深色）",
+        "canonical": "#76ceff",
+        "tonalRamp": [
+          "oklch(15% 0.026 234.7)",
+          "oklch(26% 0.052 234.7)",
+          "oklch(38% 0.082 234.7)",
+          "oklch(49% 0.102 234.7)",
+          "oklch(61% 0.110 234.7)",
+          "oklch(72% 0.085 234.7)",
+          "oklch(84% 0.048 234.7)",
+          "oklch(95% 0.016 234.7)"
+        ]
+      },
+      "selected": {
+        "role": "primary",
+        "displayName": "选中底",
+        "canonical": "#deecfc",
+        "tonalRamp": [
+          "oklch(15% 0.006 251.7)",
+          "oklch(26% 0.012 251.7)",
+          "oklch(38% 0.020 251.7)",
+          "oklch(49% 0.025 251.7)",
+          "oklch(61% 0.026 251.7)",
+          "oklch(72% 0.021 251.7)",
+          "oklch(84% 0.012 251.7)",
+          "oklch(95% 0.004 251.7)"
+        ]
+      },
+      "selected-dark": {
+        "role": "primary",
+        "displayName": "选中底（深色）",
+        "canonical": "#233f55",
+        "tonalRamp": [
+          "oklch(15% 0.012 243.6)",
+          "oklch(26% 0.024 243.6)",
+          "oklch(38% 0.039 243.6)",
+          "oklch(49% 0.048 243.6)",
+          "oklch(61% 0.051 243.6)",
+          "oklch(72% 0.040 243.6)",
+          "oklch(84% 0.023 243.6)",
+          "oklch(95% 0.008 243.6)"
+        ]
+      },
+      "on-accent": {
+        "role": "primary",
+        "displayName": "强调色上文字",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(15% 0.000 0.0)",
+          "oklch(26% 0.000 0.0)",
+          "oklch(38% 0.000 0.0)",
+          "oklch(49% 0.000 0.0)",
+          "oklch(61% 0.000 0.0)",
+          "oklch(72% 0.000 0.0)",
+          "oklch(84% 0.000 0.0)",
+          "oklch(95% 0.000 0.0)"
+        ]
+      },
+      "on-accent-dark": {
+        "role": "primary",
+        "displayName": "强调色上文字（深色）",
+        "canonical": "#122337",
+        "tonalRamp": [
+          "oklch(15% 0.011 253.5)",
+          "oklch(26% 0.021 253.5)",
+          "oklch(38% 0.033 253.5)",
+          "oklch(49% 0.041 253.5)",
+          "oklch(61% 0.045 253.5)",
+          "oklch(72% 0.035 253.5)",
+          "oklch(84% 0.020 253.5)",
+          "oklch(95% 0.007 253.5)"
+        ]
+      },
+      "amber": {
+        "role": "secondary",
+        "displayName": "性能琥珀",
+        "canonical": "#995000",
+        "tonalRamp": [
+          "oklch(15% 0.030 57.1)",
+          "oklch(26% 0.058 57.1)",
+          "oklch(38% 0.092 57.1)",
+          "oklch(49% 0.115 57.1)",
+          "oklch(61% 0.123 57.1)",
+          "oklch(72% 0.096 57.1)",
+          "oklch(84% 0.054 57.1)",
+          "oklch(95% 0.018 57.1)"
+        ]
+      },
+      "amber-dark": {
+        "role": "secondary",
+        "displayName": "性能琥珀（深色）",
+        "canonical": "#ffbb71",
+        "tonalRamp": [
+          "oklch(15% 0.029 67.3)",
+          "oklch(26% 0.057 67.3)",
+          "oklch(38% 0.090 67.3)",
+          "oklch(49% 0.112 67.3)",
+          "oklch(61% 0.120 67.3)",
+          "oklch(72% 0.094 67.3)",
+          "oklch(84% 0.053 67.3)",
+          "oklch(95% 0.018 67.3)"
+        ]
+      },
+      "positive": {
+        "role": "secondary",
+        "displayName": "正常青绿",
+        "canonical": "#00765d",
+        "tonalRamp": [
+          "oklch(15% 0.024 171.3)",
+          "oklch(26% 0.046 171.3)",
+          "oklch(38% 0.074 171.3)",
+          "oklch(49% 0.091 171.3)",
+          "oklch(61% 0.098 171.3)",
+          "oklch(72% 0.077 171.3)",
+          "oklch(84% 0.043 171.3)",
+          "oklch(95% 0.015 171.3)"
+        ]
+      },
+      "positive-dark": {
+        "role": "secondary",
+        "displayName": "正常青绿（深色）",
+        "canonical": "#55dec0",
+        "tonalRamp": [
+          "oklch(15% 0.030 175.8)",
+          "oklch(26% 0.059 175.8)",
+          "oklch(38% 0.095 175.8)",
+          "oklch(49% 0.118 175.8)",
+          "oklch(61% 0.126 175.8)",
+          "oklch(72% 0.099 175.8)",
+          "oklch(84% 0.056 175.8)",
+          "oklch(95% 0.019 175.8)"
+        ]
+      },
+      "error": {
+        "role": "secondary",
+        "displayName": "故障红",
+        "canonical": "#ae2443",
+        "tonalRamp": [
+          "oklch(15% 0.041 14.1)",
+          "oklch(26% 0.081 14.1)",
+          "oklch(38% 0.130 14.1)",
+          "oklch(49% 0.161 14.1)",
+          "oklch(61% 0.173 14.1)",
+          "oklch(72% 0.135 14.1)",
+          "oklch(84% 0.076 14.1)",
+          "oklch(95% 0.026 14.1)"
+        ]
+      },
+      "error-dark": {
+        "role": "secondary",
+        "displayName": "故障红（深色）",
+        "canonical": "#ff9eac",
+        "tonalRamp": [
+          "oklch(15% 0.028 10.7)",
+          "oklch(26% 0.055 10.7)",
+          "oklch(38% 0.087 10.7)",
+          "oklch(49% 0.108 10.7)",
+          "oklch(61% 0.116 10.7)",
+          "oklch(72% 0.091 10.7)",
+          "oklch(84% 0.051 10.7)",
+          "oklch(95% 0.017 10.7)"
+        ]
+      },
+      "indigo": {
+        "role": "secondary",
+        "displayName": "演示紫",
+        "canonical": "#5749ac",
+        "tonalRamp": [
+          "oklch(15% 0.037 285.5)",
+          "oklch(26% 0.072 285.5)",
+          "oklch(38% 0.114 285.5)",
+          "oklch(49% 0.142 285.5)",
+          "oklch(61% 0.152 285.5)",
+          "oklch(72% 0.119 285.5)",
+          "oklch(84% 0.067 285.5)",
+          "oklch(95% 0.023 285.5)"
+        ]
+      },
+      "indigo-dark": {
+        "role": "secondary",
+        "displayName": "演示紫（深色）",
+        "canonical": "#b8b2ff",
+        "tonalRamp": [
+          "oklch(15% 0.026 287.2)",
+          "oklch(26% 0.051 287.2)",
+          "oklch(38% 0.081 287.2)",
+          "oklch(49% 0.101 287.2)",
+          "oklch(61% 0.108 287.2)",
+          "oklch(72% 0.084 287.2)",
+          "oklch(84% 0.048 287.2)",
+          "oklch(95% 0.016 287.2)"
+        ]
+      },
+      "mark": {
+        "role": "primary",
+        "displayName": "标志蓝",
+        "canonical": "#0875d1",
+        "tonalRamp": [
+          "oklch(15% 0.040 252.2)",
+          "oklch(26% 0.078 252.2)",
+          "oklch(38% 0.124 252.2)",
+          "oklch(49% 0.154 252.2)",
+          "oklch(61% 0.165 252.2)",
+          "oklch(72% 0.129 252.2)",
+          "oklch(84% 0.073 252.2)",
+          "oklch(95% 0.025 252.2)"
+        ]
+      },
+      "toast": {
+        "role": "neutral",
+        "displayName": "提示底",
+        "canonical": "#20252bf2",
+        "tonalRamp": [
+          "oklch(15% 0.003 253.1)",
+          "oklch(26% 0.006 253.1)",
+          "oklch(38% 0.010 253.1)",
+          "oklch(49% 0.012 253.1)",
+          "oklch(61% 0.013 253.1)",
+          "oklch(72% 0.010 253.1)",
+          "oklch(84% 0.006 253.1)",
+          "oklch(95% 0.002 253.1)"
+        ]
+      },
+      "toast-value": {
+        "role": "neutral",
+        "displayName": "提示结果",
+        "canonical": "#f7faff",
+        "tonalRamp": [
+          "oklch(15% 0.002 260.7)",
+          "oklch(26% 0.003 260.7)",
+          "oklch(38% 0.006 260.7)",
+          "oklch(49% 0.007 260.7)",
+          "oklch(61% 0.007 260.7)",
+          "oklch(72% 0.006 260.7)",
+          "oklch(84% 0.003 260.7)",
+          "oklch(95% 0.001 260.7)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "watts": {
+        "displayName": "功耗",
+        "purpose": "CPU 封装功耗。"
+      },
+      "title": {
+        "displayName": "标题",
+        "purpose": "页名、档位和电量。"
+      },
+      "toast-value": {
+        "displayName": "提示结果",
+        "purpose": "短提示的状态。"
+      },
+      "reading": {
+        "displayName": "读数",
+        "purpose": "电池和传感器读数。"
+      },
+      "heading": {
+        "displayName": "组名",
+        "purpose": "分组标题和设备型号。"
+      },
+      "label": {
+        "displayName": "标签",
+        "purpose": "设置名与常规导航。"
+      },
+      "button": {
+        "displayName": "按钮",
+        "purpose": "常规按钮。"
+      },
+      "button-selected": {
+        "displayName": "强调按钮",
+        "purpose": "主操作和选中按钮。"
+      },
+      "sub": {
+        "displayName": "说明",
+        "purpose": "辅助说明、注释与连接状态。"
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "switch",
+        "value": "130ms ease-out",
+        "purpose": "开关滑块水平移动。"
+      },
+      {
+        "name": "tray-fade",
+        "value": "180ms cubic-bezier(0.333333,0,0.666667,1)",
+        "purpose": "托盘提示在显示时长的最后阶段淡出。"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "window-width",
+        "value": "880px"
+      },
+      {
+        "name": "window-height",
+        "value": "610px"
+      },
+      {
+        "name": "overview-width",
+        "value": "620px"
+      },
+      {
+        "name": "console-height",
+        "value": "520px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "常规按钮",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "工具栏刷新设备状态。",
+      "html": "<button class=\"ds-button\"><svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M21 12a9 9 0 1 1-2.64-6.36 M21 3v6h-6\"/></svg>刷新</button>",
+      "css": ".ds-button{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-button{height:34px;width:86px;gap:10px;padding:0 4px;border:1px solid #dfe3e9;border-radius:5px;background:#fdfdfe;color:#161c25;font-size:13px;font-weight:400}.ds-button:enabled:hover{background:#e6eaf0;color:#161c25}.ds-button:enabled:active{background:#dae0ea}.ds-button:disabled{opacity:.57;cursor:default}.ds-button:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "主操作",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "诊断页导出报告。",
+      "html": "<button class=\"ds-button-primary\">导出报告</button>",
+      "css": ".ds-button-primary{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-button-primary{height:34px;width:118px;gap:10px;padding:0 4px;border:1px solid #0064b6;border-radius:5px;background:#0064b6;color:white;font-size:13px;font-weight:600}.ds-button-primary:enabled:hover{background:#e6eaf0;color:#161c25}.ds-button-primary:enabled:active{background:#dae0ea}.ds-button-primary:disabled{opacity:.57;cursor:default}.ds-button-primary:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "选中按钮",
+      "kind": "button",
+      "refersTo": "button-selected",
+      "description": "当前选择的提示时长。",
+      "html": "<button class=\"ds-button-selected\" aria-pressed=\"true\">1.8 秒</button>",
+      "css": ".ds-button-selected{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-button-selected{height:34px;width:78px;gap:10px;padding:0 4px;border:1px solid #0064b6;border-radius:5px;background:#deecfc;color:#0064b6;font-size:13px;font-weight:600}.ds-button-selected:enabled:hover{background:#e6eaf0;color:#0064b6}.ds-button-selected:enabled:active{background:#dae0ea}.ds-button-selected:disabled{opacity:.57;cursor:default}.ds-button-selected:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "侧栏当前页",
+      "kind": "nav",
+      "refersTo": "nav",
+      "description": "选中时保留蓝底和加粗文字。",
+      "html": "<button class=\"ds-nav\" aria-current=\"page\"><svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M13 2L4 14h7l-1 8 10-12h-7l1-8z\"/></svg>控制台</button>",
+      "css": ".ds-nav{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-nav{justify-content:flex-start;width:192px;height:42px;padding:0 15px;gap:14px;border:none;border-radius:6px;background:transparent;color:#161c25;font-size:14px}.ds-nav:hover{background:#e6eaf0}.ds-nav[aria-current]{color:#0064b6;font-weight:600;background:#deecfc}.ds-nav:active{background:#dae0ea}.ds-nav:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "档位选择",
+      "kind": "button",
+      "refersTo": "mode",
+      "description": "固件确认平衡档后显示勾选标记。",
+      "html": "<button class=\"ds-mode\" aria-pressed=\"true\"><svg aria-hidden=\"true\" width=\"18\" height=\"18\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M5 18C0 6 14 6 20 3C22 15 16 22 5 18ZM3 21L15 10\"/></svg>平衡<svg aria-hidden=\"true\" width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M4 12l5 5L20 6\"/></svg></button>",
+      "css": ".ds-mode{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-mode{width:136px;height:35px;gap:8px;padding:0 10px 0 14px;border:1px solid #dfe3e9;border-radius:5px;background:#f3f5f8;color:#161c25;font-size:14px}.ds-mode:hover{border-color:#848e9c;background:#e6eaf0}.ds-mode[aria-pressed=true]{background:#deecfc;border-color:#0064b6;color:#0064b6;font-weight:600}.ds-mode svg:last-child{margin-left:auto}.ds-mode:active{background:#dae0ea}.ds-mode:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "开关",
+      "kind": "input",
+      "refersTo": "switch",
+      "description": "文字与滑块同时标明状态。",
+      "html": "<button class=\"ds-switch\" role=\"switch\" aria-label=\"智能选档\" aria-checked=\"true\">开<span></span></button>",
+      "css": ".ds-switch{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-switch{width:96px;height:34px;border:0;border-radius:6px;justify-content:flex-end;gap:12px;padding:0 1px;background:transparent;font-size:12px;color:#535f70}.ds-switch span{width:40px;height:20px;border-radius:10px;background:#0064b6;position:relative}.ds-switch span:before{content:\"\";position:absolute;width:12px;height:12px;left:30px;top:50%;transform:translate(-50%,-50%);border-radius:7px;background:white;transition:left 130ms ease-out}.ds-switch:hover span:before,.ds-switch:active span:before{width:14px;height:14px}.ds-switch:disabled span{opacity:.56}.ds-switch:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "电池选项",
+      "kind": "input",
+      "refersTo": "check",
+      "description": "紧随智能选档开关。",
+      "html": "<button class=\"ds-check\" role=\"checkbox\" aria-checked=\"true\"><svg aria-hidden=\"true\" width=\"15\" height=\"15\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><path d=\"M4 12l5 5L20 6\"/></svg>使用电池时也允许自动升至性能模式</button>",
+      "css": ".ds-check{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-check{gap:7px;height:26px;padding:0;border:0;background:transparent;color:#161c25;font-size:12px;border-radius:6px}.ds-check svg{width:16px;height:16px;border-radius:4px;border:1px solid #848e9c;box-sizing:border-box;background:#f3f5f8;color:transparent}.ds-check:hover svg,.ds-check:active svg{border-color:#161c25}.ds-check[aria-checked=true] svg{color:white;background:#0064b6;border-color:#0064b6}.ds-check:disabled svg{opacity:.55}.ds-check:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "设置面板",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "左侧说明，右侧为对应的开关。",
+      "html": "<div class=\"ds-panel\"><svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\"><path d=\"M4 9a8.5 8.5 0 0 1 15-2l1 2m0-5v5h-5M20 15a8.5 8.5 0 0 1-15 2l-1-2m0 5v-5h5\"/></svg><div>智能选档<small>持续高负载时切到性能模式，空闲后回到平衡模式</small></div><button class=\"ds-switch\" role=\"switch\" aria-label=\"智能选档\" aria-checked=\"true\">开<span></span></button></div>",
+      "css": ".ds-switch{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-switch{width:96px;height:34px;border:0;border-radius:6px;justify-content:flex-end;gap:12px;padding:0 1px;background:transparent;font-size:12px;color:#535f70}.ds-switch span{width:40px;height:20px;border-radius:10px;background:#0064b6;position:relative}.ds-switch span:before{content:\"\";position:absolute;width:12px;height:12px;left:30px;top:50%;transform:translate(-50%,-50%);border-radius:7px;background:white;transition:left 130ms ease-out}.ds-switch:hover span:before,.ds-switch:active span:before{width:14px;height:14px}.ds-switch:disabled span{opacity:.56}.ds-switch:focus-visible{outline:2px solid #161c25;outline-offset:-2px}.ds-panel{display:flex;gap:15px;align-items:center;box-sizing:border-box;padding:10px 18px 10px 17px;background:#fdfdfe;color:#161c25;border:1px solid #dfe3e9;border-radius:8px;font:14px 'Microsoft YaHei UI',sans-serif}.ds-panel small{display:block;font-size:12px;line-height:19px;color:#535f70}.ds-panel .ds-switch{flex:none;margin-left:auto}.ds-panel svg{flex:none}"
+    },
+    {
+      "name": "能力项",
+      "kind": "button",
+      "refersTo": "capability",
+      "description": "按下时状态和名称都用正文色。",
+      "html": "<button class=\"ds-capability\" aria-pressed=\"true\">性能档位<span>可写</span></button>",
+      "css": ".ds-capability{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;font-family:'Microsoft YaHei UI',sans-serif;cursor:pointer}.ds-capability{width:134px;height:46px;padding:0 7px;justify-content:space-between;border:0;border-radius:5px;font-size:12px;background:transparent;color:#161c25}.ds-capability span{color:#00765d}.ds-capability:hover{background:#e6eaf0}.ds-capability[aria-pressed=true]{background:#deecfc}.ds-capability:active{background:#dae0ea}.ds-capability:active span{color:#161c25}.ds-capability:focus-visible{outline:2px solid #161c25;outline-offset:-2px}"
+    },
+    {
+      "name": "屏幕提示",
+      "kind": "custom",
+      "refersTo": "toast",
+      "description": "背光关闭时三格全暗，半亮和高亮分别点亮两格、三格。",
+      "html": "<div class=\"ds-toast\" role=\"status\"><svg aria-hidden=\"true\" width=\"28\" height=\"28\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.8\"><path d=\"M4 6h16q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8q0-2 2-2ZM5 10h2m2 0h2m2 0h2m2 0h2M5 13h2m2 0h2m2 0h2m2 0h2M8 16h8\"/></svg><div>键盘背光<b>半亮</b></div><span aria-hidden=\"true\"><i></i><i></i><i></i></span></div>",
+      "css": ".ds-toast{display:flex;box-sizing:border-box;align-items:center;gap:15px;padding:0 20px 0 16px;width:288px;height:76px;border:1px solid #ffffff32;border-radius:12px;background:#20252bf2;color:#c5d0db;font:13px/20px 'Microsoft YaHei UI',sans-serif}.ds-toast svg{color:#76ceff}.ds-toast b{display:block;font-size:18px;line-height:30px;font-weight:600;color:#f7faff}.ds-toast span{display:flex;gap:5px;margin-left:auto}.ds-toast i{width:22px;height:6px;border-radius:3px;background:#76ceff}.ds-toast i:last-child{background:#586574}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Windows 设置里的设备面板",
+    "overview": "沿用 Windows 11 设置和 Microsoft PowerToys 设置的阅读顺序。左侧选页，右侧先读设备状态，再用成组的设置行调整档位和策略。保留系统标题栏、蓝底白 M、原生托盘菜单和 Made with Slint 署名。\n\n切档需要等待固件读回。用户在等待时仍能看到上次确认值，遇到故障也能在原处找到原因和刷新入口。",
+    "keyCharacteristics": [
+      "档位、CPU 封装功耗和供电并排显示。",
+      "文字说明状态，颜色和图标辅助识别。",
+      "托盘按需调用 Slint 绘制一帧提示，保留前台焦点。"
+    ],
+    "rules": [
+      {
+        "name": "The Confirmed State Rule",
+        "body": "档位文字和勾选以读回结果为准。仅确认性能档时整条功耗曲线变为琥珀色。历史采样只记录功耗。",
+        "section": "colors"
+      }
+    ],
+    "dos": [
+      "Do 在旧快照旁标出时间和原因。写入未确认时锁定写入，保留手动刷新，禁止自动重试。",
+      "Do 如实显示 0 和 0.0 W，缺失值标明「未知」或「不可用」。"
+    ],
+    "donts": [
+      "Don't 把 17 W 或 30 W 当成功耗上限，或给未标定的风扇、EC 和 VBUS 原值添加推测单位。",
+      "Don't 在主窗重复 Windows 的亮度、音量和无线电开关，或把只读固件项画成可写控件。"
+    ]
+  },
+  "designMdFingerprint": {
+    "algorithm": "sha256",
+    "normalization": "lf-v1",
+    "digest": "8e6aee27236c9e8cfb2f5ea8d42a3b22be25b10d1b560bb199a89d1a20813716"
+  }
+}

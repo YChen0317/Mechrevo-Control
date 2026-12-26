@@ -44,11 +44,11 @@ pub fn style(window: &Window, light: bool) -> bool {
             (DWMWA_WINDOW_CORNER_PREFERENCE, 2u32),
             (
                 DWMWA_CAPTION_COLOR,
-                color(if light { 0xe8eef5 } else { 0x090c11 }),
+                color(if light { 0xf3f5f8 } else { 0x1d2026 }),
             ),
             (
                 DWMWA_BORDER_COLOR,
-                color(if light { 0xcbd5e1 } else { 0x31405a }),
+                color(if light { 0xdfe3e9 } else { 0x3b4049 }),
             ),
         ] {
             // Older Windows builds may not implement individual preferences.

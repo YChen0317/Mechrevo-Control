@@ -13,7 +13,12 @@ $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 
 function Get-ControlProcesses {
     $filter = "SessionId=$session AND (Name='MechrevoTray.exe' OR Name='MechrevoControl.exe')"
-    Get-CimInstance -ClassName Win32_Process -Filter $filter -Property Name,ProcessId,ExecutablePath
+    # The short-lived Slint renderer shares the window's executable. Check
+    # only argv[1] and never include the command line in exported samples.
+    Get-CimInstance -ClassName Win32_Process -Filter $filter -Property Name,ProcessId,ExecutablePath,CommandLine |
+        Select-Object Name,ProcessId,ExecutablePath,@{Name='Renderer';Expression={
+            $_.Name -eq 'MechrevoControl.exe' -and $_.CommandLine -cmatch '^\s*(?:"[^"]+"|\S+)\s+--render-osd(?:\s|$)'
+        }}
 }
 
 function Start-MeasuredWindow {
@@ -22,7 +27,7 @@ function Start-MeasuredWindow {
     if ($principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
         throw 'Open the installed window from a non-elevated interactive console.'
     }
-    $apps = @(Get-ControlProcesses)
+    $apps = @(Get-ControlProcesses | Where-Object { !$_.Renderer })
     $tray = @($apps | Where-Object Name -eq 'MechrevoTray.exe')
     if ($tray.Count -ne 1 -or $apps.Count -ne 1) {
         throw 'Start one installed tray and close every control window first.'
@@ -78,7 +83,8 @@ for ($i = 1; $i -le $Samples; $i++) {
     $roles = [ordered]@{
         Service = @($service | Where-Object { $_ -and $_.ProcessId -gt 0 })
         Tray = @($apps | Where-Object Name -eq 'MechrevoTray.exe')
-        Window = @($apps | Where-Object Name -eq 'MechrevoControl.exe')
+        Window = @($apps | Where-Object { $_.Name -eq 'MechrevoControl.exe' -and !$_.Renderer })
+        OsdRenderer = @($apps | Where-Object { $_.Renderer })
     }
     $filters = @(foreach ($role in $roles.Keys) {
         foreach ($app in $roles[$role]) { 'IDProcess=' + [int]$app.ProcessId }
