@@ -6,7 +6,7 @@ use crate::{
     policy::Mode,
     protocol, service,
     win::{self, Library, Ptr, wide},
-    wmi::Wmi,
+    wmi::{InvokeError, Wmi},
 };
 use std::{
     fs::OpenOptions,
@@ -300,14 +300,16 @@ pub fn run(test: bool) -> io::Result<()> {
     };
     let stop = Event::new()?;
     let wmi = Wmi::start(&stop);
-    let independent = wmi.as_ref().and_then(Wmi::mode).unwrap_or("unavailable");
-    let oem = wmi
-        .as_ref()
-        .and_then(Wmi::diagnostic_oem_mode)
-        .unwrap_or("unavailable");
+    let describe = |result: Option<Result<&str, InvokeError>>| match result {
+        Some(Ok(mode)) => mode.to_owned(),
+        Some(Err(error)) => format!("unavailable ({error})"),
+        None => "unavailable (WMI startup failed)".to_owned(),
+    };
+    let independent = describe(wmi.as_ref().map(Wmi::diagnostic_mode));
+    let oem = describe(wmi.as_ref().map(Wmi::diagnostic_oem_mode));
     drop(wmi);
     log.push_str(&format!(
-        "Independent WMI root/wmi (current user): {independent}\nOEM read-only mode (03 09): {oem}\n"
+        "Independent WMI root/wmi (current user) GetPowerPlanMode: {independent}\nOEM read-only mode OemWMIfun (03 09): {oem}\n"
     ));
     crate::report::finish(
         test,
